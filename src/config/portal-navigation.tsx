@@ -884,6 +884,34 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
     ],
   },
   {
+    id: 'survei-evaluasi',
+    label: 'Survei Evaluasi',
+    icon: <ClipboardCheck className="w-4 h-4" />,
+    items: [
+      {
+        href: '/portal/survei/manajemen',
+        path: '/portal/survei/manajemen',
+        label: 'Manajemen Periode Survei',
+        icon: <Settings className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.SURVEI_MANAGE,
+      },
+      {
+        href: '/portal/survei/monitoring',
+        path: '/portal/survei/monitoring',
+        label: 'Monitoring Ketuntasan',
+        icon: <UserCheck className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.SURVEI_MONITOR_PARTICIPATION,
+      },
+      {
+        href: '/portal/survei/laporan',
+        path: '/portal/survei/laporan',
+        label: 'Laporan Mutu & Triangulasi',
+        icon: <Award className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.SURVEI_REPORT_VIEW,
+      },
+    ],
+  },
+  {
     id: 'portal-siswa',
     label: 'Menu Siswa',
     icon: <GraduationCap className="w-4 h-4" />,
@@ -965,6 +993,13 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         icon: <BookOpenCheck className="w-3.5 h-3.5" />,
         allowedRoles: ['SISWA'],
       },
+      {
+        href: '/portal/siswa/survei',
+        path: '/portal/siswa/survei',
+        label: 'Survei Evaluasi Semester',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
     ],
   },
   {
@@ -1042,6 +1077,13 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         icon: <MessageSquare className="w-3.5 h-3.5" />,
         allowedRoles: ['ORANG_TUA'],
       },
+      {
+        href: '/portal/orang-tua/survei',
+        path: '/portal/orang-tua/survei',
+        label: 'Survei Evaluasi Semester',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
     ],
   },
   {
@@ -1089,6 +1131,13 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         path: '/portal/gtk/persuratan',
         label: 'Layanan Surat & SK Saya',
         icon: <FileText className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+      {
+        href: '/portal/gtk/survei',
+        path: '/portal/gtk/survei',
+        label: 'Survei Evaluasi Semester',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
         allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
       },
     ],
@@ -1349,6 +1398,12 @@ export const PAGE_TITLES: Record<string, string> = {
   '/portal/akun/kata-sandi': 'Ganti Kata Sandi',
   '/portal/akun/mfa': 'Manajemen MFA',
   '/portal/akun/keamanan': 'Keamanan Sesi & Log Audit',
+  '/portal/survei/manajemen': 'Survei Evaluasi 360° — Manajemen Periode',
+  '/portal/survei/monitoring': 'Survei Evaluasi 360° — Monitoring Ketuntasan',
+  '/portal/survei/laporan': 'Survei Evaluasi 360° — Laporan Mutu & Triangulasi',
+  '/portal/siswa/survei': 'Survei Evaluasi Akhir Semester (Siswa)',
+  '/portal/orang-tua/survei': 'Survei Evaluasi Akhir Semester (Orang Tua / Wali)',
+  '/portal/gtk/survei': 'Survei Evaluasi Akhir Semester (GTK)',
 };
 
 export function buildDynamicPenilaianGroups(

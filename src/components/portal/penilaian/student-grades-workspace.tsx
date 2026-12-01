@@ -1,12 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   Award,
   BookOpen,
   CheckCircle2,
+  ClipboardCheck,
+  Clock,
   FileSpreadsheet,
   FileText,
+  Lock,
   Search,
   X,
 } from 'lucide-react';
@@ -100,6 +104,14 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
   } | null>(null);
   const [subjects, setSubjects] = useState<SubjectGrades[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [surveyGate, setSurveyGate] = useState<{
+    blocked: boolean;
+    missingStudentSurvey: boolean;
+    missingParentSurvey: boolean;
+    message: string | null;
+    periodTitle: string | null;
+    surveyPath?: string;
+  } | null>(null);
 
   const applyGradesData = useCallback((data: Record<string, unknown>) => {
     setAcademicYear(data.academicYear as { name: string; semester: string } | null);
@@ -122,10 +134,22 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
     try {
       const params = new URLSearchParams({ scope });
       if (requestedStudentId) params.set('studentId', requestedStudentId);
-      const res = await fetch(`/api/penilaian/student-view?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memuat data nilai.');
+      const [data, gateData] = await Promise.all([
+        fetch(`/api/penilaian/student-view?${params.toString()}`).then(
+          async (res) => {
+            const json = await res.json();
+            if (!res.ok) throw new Error(json.error || 'Gagal memuat data nilai.');
+            return json;
+          }
+        ),
+        fetch(`/api/survei/completion-check?${params.toString()}`, {
+          cache: 'no-store',
+        })
+          .then(async (res) => (res.ok ? res.json() : null))
+          .catch(() => null),
+      ]);
       applyGradesData(data);
+      setSurveyGate(gateData && gateData.blocked ? gateData : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
     } finally {
@@ -137,16 +161,24 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
     let active = true;
     const params = new URLSearchParams({ scope });
     if (requestedStudentId) params.set('studentId', requestedStudentId);
-    fetch(`/api/penilaian/student-view?${params.toString()}`)
-      .then(async (res) => {
+
+    Promise.all([
+      fetch(`/api/penilaian/student-view?${params.toString()}`).then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Gagal memuat data nilai.');
         return data;
+      }),
+      fetch(`/api/survei/completion-check?${params.toString()}`, {
+        cache: 'no-store',
       })
-      .then((data) => {
+        .then(async (res) => (res.ok ? res.json() : null))
+        .catch(() => null),
+    ])
+      .then(([data, gateData]) => {
         if (!active) return;
         setError(null);
         applyGradesData(data);
+        setSurveyGate(gateData && gateData.blocked ? gateData : null);
       })
       .catch((err) => {
         if (!active) return;
@@ -283,7 +315,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
             </div>
           )}
 
-          {subjects.length > 0 && (
+          {subjects.length > 0 && !surveyGate?.blocked && (
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -305,6 +337,97 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
           )}
         </div>
       </div>
+
+      {/* Gerbang Blokir Sementara Survei Evaluasi Akhir Semester */}
+      {surveyGate?.blocked ? (
+        <div className="rounded-2xl border border-amber-200 bg-white p-6 shadow-sm space-y-5">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-50 text-amber-600">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-amber-700">
+                Prasyarat Administrasi Survei Evaluasi
+              </p>
+              <h2 className="mt-0.5 text-base font-bold text-slate-900">
+                {surveyGate.periodTitle || 'Survei Evaluasi Akhir Semester'}
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">{surveyGate.message}</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div
+              className={`flex items-center justify-between rounded-xl border px-4 py-3 text-sm ${
+                surveyGate.missingStudentSurvey
+                  ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+              }`}
+            >
+              <span className="font-semibold">Survei Evaluasi Siswa</span>
+              <span className="inline-flex items-center gap-1 text-xs font-bold">
+                {surveyGate.missingStudentSurvey ? (
+                  <>
+                    <Clock className="h-3.5 w-3.5" /> Belum Tuntas
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Tuntas
+                  </>
+                )}
+              </span>
+            </div>
+
+            {scope === 'orang-tua' && (
+              <div
+                className={`flex items-center justify-between rounded-xl border px-4 py-3 text-sm ${
+                  surveyGate.missingParentSurvey
+                    ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                }`}
+              >
+                <span className="font-semibold">Survei Orang Tua / Wali</span>
+                <span className="inline-flex items-center gap-1 text-xs font-bold">
+                  {surveyGate.missingParentSurvey ? (
+                    <>
+                      <Clock className="h-3.5 w-3.5" /> Belum Tuntas
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Tuntas
+                    </>
+                  )}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            {((scope === 'siswa' && surveyGate.missingStudentSurvey) ||
+              (scope === 'orang-tua' && surveyGate.missingParentSurvey)) && (
+              <Link
+                href={
+                  surveyGate.surveyPath ||
+                  (scope === 'siswa'
+                    ? '/portal/siswa/survei'
+                    : '/portal/orang-tua/survei')
+                }
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
+              >
+                <ClipboardCheck className="h-4 w-4" />
+                {scope === 'siswa'
+                  ? 'Isi Survei Siswa Sekarang'
+                  : 'Isi Survei Orang Tua Sekarang'}
+              </Link>
+            )}
+            <p className="text-xs text-slate-500">
+              Halaman nilai & rapor akan langsung terbuka otomatis segera setelah
+              status berubah menjadi <strong>TUNTAS</strong>.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <>
 
       {/* Summary Stats & Search */}
       {subjects.length > 0 && (
@@ -582,6 +705,8 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );

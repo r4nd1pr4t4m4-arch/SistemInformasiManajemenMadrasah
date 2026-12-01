@@ -818,6 +818,48 @@ export const PERMISSIONS = {
     'ORANG_TUA',
     'SISWA',
   ] as AppRole[],
+
+  // Survei Evaluasi Akhir Semester 360° & Quality Control
+  SURVEI_MANAGE: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'WAKA_KESISWAAN',
+    'KEPALA_TU',
+  ] as AppRole[],
+  SURVEI_MONITOR_PARTICIPATION: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'WAKA_KESISWAAN',
+    'WAKA_HUMAS',
+    'WAKA_SARPRAS',
+    'KEPALA_TU',
+    'STAF_TU',
+    'WALI_KELAS',
+  ] as AppRole[],
+  SURVEI_REPORT_VIEW: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'WAKA_KESISWAAN',
+    'WAKA_HUMAS',
+    'WAKA_SARPRAS',
+    'KEPALA_TU',
+  ] as AppRole[],
+  SURVEI_REPORT_PEER_SENSITIVE: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+  ] as AppRole[],
+  SURVEI_QC_REVIEW: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+  ] as AppRole[],
 };
 
 export function hasRolePermission(
@@ -964,9 +1006,16 @@ const EXACT_ROUTE_RULES: Record<string, AppRole[]> = {
   '/portal/cms/sarana-prasarana': PERMISSIONS.CMS_SARPRAS_VIEW,
   '/portal/akun/manajemen-pengguna': PERMISSIONS.USER_MANAGEMENT_VIEW,
   '/portal/notifikasi/kelola': PERMISSIONS.NOTIFIKASI_DASHBOARD,
+  '/portal/survei/manajemen': PERMISSIONS.SURVEI_MANAGE,
+  '/portal/survei/monitoring': PERMISSIONS.SURVEI_MONITOR_PARTICIPATION,
+  '/portal/survei/laporan': PERMISSIONS.SURVEI_REPORT_VIEW,
+  '/portal/siswa/survei': ['SISWA', 'SUPERADMIN'],
+  '/portal/orang-tua/survei': ['ORANG_TUA', 'SUPERADMIN'],
+  '/portal/gtk/survei': PERMISSIONS.GTK_PERSONAL_VIEW,
 };
 
 const PREFIX_ROUTE_RULES: Array<[string, AppRole[]]> = [
+  ['/portal/survei', PERMISSIONS.SURVEI_MONITOR_PARTICIPATION],
   ['/portal/cms', PERMISSIONS.CMS_VIEW],
   ['/portal/akademik/buku-induk', PERMISSIONS.BUKU_INDUK_PAGE_VIEW],
   ['/portal/akademik/kelas-jadwal', PERMISSIONS.KELAS_JADWAL_VIEW],
