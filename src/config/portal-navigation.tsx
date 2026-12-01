@@ -14,8 +14,10 @@ import {
   GraduationCap,
   HeartHandshake,
   KeyRound,
+  Library,
   LogOut,
   MapPin,
+  Megaphone,
   MessageSquare,
   Newspaper,
   Percent,
@@ -33,7 +35,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { AppRole } from '@/types/database';
-import { PERMISSIONS } from '@/lib/auth/rbac';
+import { PERMISSIONS, hasRolePermission } from '@/lib/auth/rbac';
 import {
   formatChapterLabel,
   sortClassroomsAsc,
@@ -56,98 +58,599 @@ export type TeacherDutyRequirement =
   | 'PICKET_OR_COMMITTEE'
   | 'SUPERVISOR_OR_COMMITTEE';
 
-export interface NavItem {
+export type SidebarSectionId =
+  | 'pribadi'
+  | 'penilaian'
+  | 'tugas_tambahan'
+  | 'manajemen'
+  | 'layanan'
+  | 'akun';
+
+export interface SidebarSectionMeta {
+  id: SidebarSectionId;
+  label: string;
+}
+
+export const SIDEBAR_SECTION_META: ReadonlyArray<SidebarSectionMeta> = [
+  { id: 'pribadi', label: 'Ruang Pribadi & Aktivitas' },
+  { id: 'penilaian', label: 'Penilaian Mata Pelajaran' },
+  { id: 'tugas_tambahan', label: 'Tugas Tambahan & Operasional' },
+  { id: 'manajemen', label: 'Manajemen Lembaga' },
+  { id: 'layanan', label: 'Layanan & Informasi' },
+  { id: 'akun', label: 'Akun & Keamanan' },
+];
+
+export interface NavAccessRule {
+  allowedRoles?: AppRole[];
+  requireTeacherDuty?: TeacherDutyRequirement;
+}
+
+export interface NavItem extends NavAccessRule {
   id?: string;
   href?: string;
   path?: string;
   label: string;
   icon: React.ReactNode;
-  allowedRoles?: AppRole[];
-  requireTeacherDuty?: TeacherDutyRequirement;
   children?: NavItem[];
 }
 
-export interface AccordionGroup {
+export interface AccordionGroup extends NavAccessRule {
   id: string;
+  section: SidebarSectionId;
   label: string;
+  badge?: string;
   icon: React.ReactNode;
   items: NavItem[];
 }
 
+export interface SidebarSection {
+  id: SidebarSectionId;
+  label: string;
+  groups: AccordionGroup[];
+}
+
+export interface TeacherDutyContext {
+  isPicketTeacher?: boolean;
+  isExamSupervisor?: boolean;
+  isExamCommittee?: boolean;
+  taughtSubjects?: TaughtSubjectMenu[];
+}
+
+const ADMIN_OPS_ROLES: AppRole[] = [
+  'SUPERADMIN',
+  'OPERATOR',
+  'KEPALA_LEMBAGA',
+  'WAKA_KURIKULUM',
+  'WAKA_KESISWAAN',
+  'KEPALA_TU',
+  'STAF_TU',
+];
+
+const SURVEI_MONITOR_NON_WALI_ROLES: AppRole[] =
+  PERMISSIONS.SURVEI_MONITOR_PARTICIPATION.filter((role) => role !== 'WALI_KELAS');
+
+const PIKET_KELAS_NON_WALI_ROLES: AppRole[] =
+  PERMISSIONS.PIKET_KELAS_MANAGE.filter((role) => role !== 'WALI_KELAS');
+
 export const ACCORDION_GROUPS: AccordionGroup[] = [
+  // =========================================================================
+  // 1. RUANG PRIBADI & AKTIVITAS UTAMA (Sesuai Peran Utama Pengguna)
+  // =========================================================================
   {
-    id: 'publikasi',
-    label: 'Publikasi & PPDB',
-    icon: <Newspaper className="w-4 h-4" />,
+    id: 'gtk-mengajar',
+    section: 'pribadi',
+    label: 'Pengajaran & KBM',
+    icon: <BookOpenCheck className="w-4 h-4" />,
+    allowedRoles: Array.from(
+      new Set([
+        ...PERMISSIONS.PRESENSI_VIEW,
+        ...PERMISSIONS.PENILAIAN_TEACHER,
+        ...PERMISSIONS.JURNAL_ACARA_VIEW,
+      ])
+    ),
     items: [
       {
-        href: '/portal/cms/profil',
-        path: '/portal/cms/profil',
-        label: 'Profil & Lembaga',
-        icon: <Settings className="w-3.5 h-3.5" />,
-        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'WAKA_HUMAS', 'KEPALA_TU', 'STAF_TU'],
+        href: '/portal/akademik/presensi/gps',
+        path: '/portal/akademik/presensi/gps',
+        label: 'Presensi Guru (GPS)',
+        icon: <MapPin className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.PRESENSI_VIEW,
       },
       {
-        href: '/portal/cms/berita',
-        path: '/portal/cms/berita',
-        label: 'Berita & Artikel',
-        icon: <Newspaper className="w-3.5 h-3.5" />,
-        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'WAKA_HUMAS', 'KEPALA_TU', 'STAF_TU'],
-      },
-      {
-        href: '/portal/cms/ppdb',
-        path: '/portal/cms/ppdb',
-        label: 'Verifikasi PPDB',
-        icon: <Users className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.CMS_PPDB_VIEW,
-      },
-      {
-        href: '/portal/cms/manajemen-ppdb',
-        path: '/portal/cms/manajemen-ppdb',
-        label: 'Manajemen PPDB',
-        icon: <CalendarRange className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.CMS_PPDB_VIEW,
-      },
-      {
-        href: '/portal/cms/sarana-prasarana',
-        path: '/portal/cms/sarana-prasarana',
-        label: 'Sarana & Prasarana',
-        icon: <Building2 className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.CMS_SARPRAS_VIEW,
-      },
-      {
-        href: '/portal/cms/galeri',
-        path: '/portal/cms/galeri',
-        label: 'Galeri & Multimedia',
+        href: '/portal/akademik/presensi/jurnal',
+        path: '/portal/akademik/presensi/jurnal',
+        label: 'Jurnal Pembelajaran',
         icon: <BookOpen className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.CMS_VIEW,
+        allowedRoles: PERMISSIONS.PRESENSI_VIEW,
       },
       {
-        href: '/portal/cms/prestasi',
-        path: '/portal/cms/prestasi',
-        label: 'Prestasi & Penghargaan',
-        icon: <Award className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.CMS_VIEW,
+        href: '/portal/pembelajaran',
+        path: '/portal/pembelajaran',
+        label: 'Ruang Belajar (LMS & CBT)',
+        icon: <BookOpenCheck className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.PENILAIAN_TEACHER,
       },
       {
-        href: '/portal/cms/faq',
-        path: '/portal/cms/faq',
-        label: 'Manajemen FAQ',
+        href: '/portal/akademik/jurnal-acara',
+        path: '/portal/akademik/jurnal-acara',
+        label: 'Input Jurnal Acara',
         icon: <FileText className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.CMS_VIEW,
+        allowedRoles: PERMISSIONS.JURNAL_ACARA_VIEW,
       },
       {
-        href: '/portal/cms/pengaduan',
-        path: '/portal/cms/pengaduan',
-        label: 'Pengaduan & Aspirasi',
-        icon: <ShieldAlert className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.CMS_VIEW,
+        href: '/portal/akademik/presensi/qr-gerbang',
+        path: '/portal/akademik/presensi/qr-gerbang',
+        label: 'Scanner QR Gerbang',
+        icon: <QrCode className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.PRESENSI_VIEW,
       },
     ],
   },
   {
-    id: 'akademik',
-    label: 'Akademik',
+    id: 'portal-gtk',
+    section: 'pribadi',
+    label: 'Aktivitas & Hak GTK',
+    icon: <Briefcase className="w-4 h-4" />,
+    allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+    items: [
+      {
+        href: '/portal/gtk/jadwal-mengajar',
+        path: '/portal/gtk/jadwal-mengajar',
+        label: 'Jadwal Mengajar Saya',
+        icon: <Calendar className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+      {
+        href: '/portal/gtk/jadwal-piket',
+        path: '/portal/gtk/jadwal-piket',
+        label: 'Jadwal Piket GTK Saya',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+      {
+        href: '/portal/gtk/presensi-saya',
+        path: '/portal/gtk/presensi-saya',
+        label: 'Riwayat Presensi Saya',
+        icon: <MapPin className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+      {
+        href: '/portal/sdm/gtk-kinerja',
+        path: '/portal/sdm/gtk-kinerja',
+        label: 'Cuti, PKG & ID Card GTK',
+        icon: <UserCheck className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+      {
+        href: '/portal/gtk/tabungan',
+        path: '/portal/gtk/tabungan',
+        label: 'Tabungan Digital Saya',
+        icon: <PiggyBank className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+      {
+        href: '/portal/gtk/honorarium',
+        path: '/portal/gtk/honorarium',
+        label: 'Slip Honorarium Saya',
+        icon: <Wallet className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+      {
+        href: '/portal/gtk/persuratan',
+        path: '/portal/gtk/persuratan',
+        label: 'Layanan Surat & SK Saya',
+        icon: <FileText className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+      {
+        href: '/portal/gtk/survei',
+        path: '/portal/gtk/survei',
+        label: 'Survei Evaluasi Semester',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
+      },
+    ],
+  },
+  {
+    id: 'portal-siswa-akademik',
+    section: 'pribadi',
+    label: 'Akademik & Belajar',
+    icon: <GraduationCap className="w-4 h-4" />,
+    allowedRoles: ['SISWA'],
+    items: [
+      {
+        href: '/portal/pembelajaran',
+        path: '/portal/pembelajaran',
+        label: 'Ruang Belajar (LMS & CBT)',
+        icon: <BookOpenCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/jadwal-pelajaran',
+        path: '/portal/siswa/jadwal-pelajaran',
+        label: 'Jadwal Pelajaran',
+        icon: <Calendar className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/jadwal-piket',
+        path: '/portal/siswa/jadwal-piket',
+        label: 'Jadwal Piket Kelas',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/ujian',
+        path: '/portal/siswa/ujian',
+        label: 'Jadwal & Ruang Ujian',
+        icon: <FileCheck2 className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/nilai',
+        path: '/portal/siswa/nilai',
+        label: 'Nilai & Penilaian',
+        icon: <Award className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/absensi',
+        path: '/portal/siswa/absensi',
+        label: 'Riwayat Absensi',
+        icon: <UserCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/survei',
+        path: '/portal/siswa/survei',
+        label: 'Survei Evaluasi Semester',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+    ],
+  },
+  {
+    id: 'portal-siswa-layanan',
+    section: 'pribadi',
+    label: 'Keuangan & Pembinaan',
+    icon: <Wallet className="w-4 h-4" />,
+    allowedRoles: ['SISWA'],
+    items: [
+      {
+        href: '/portal/siswa/spp',
+        path: '/portal/siswa/spp',
+        label: 'Tagihan & SPP',
+        icon: <Receipt className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/tabungan',
+        path: '/portal/siswa/tabungan',
+        label: 'Tabungan Digital',
+        icon: <PiggyBank className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/guru-wali',
+        path: '/portal/siswa/guru-wali',
+        label: 'Bimbingan Guru Wali',
+        icon: <HeartHandshake className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/bk',
+        path: '/portal/siswa/bk',
+        label: 'Catatan BK',
+        icon: <ShieldAlert className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+      {
+        href: '/portal/siswa/persuratan',
+        path: '/portal/siswa/persuratan',
+        label: 'Layanan Surat & Izin',
+        icon: <FileText className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA'],
+      },
+    ],
+  },
+  {
+    id: 'portal-orang-tua-akademik',
+    section: 'pribadi',
+    label: 'Pemantauan Akademik Anak',
+    icon: <GraduationCap className="w-4 h-4" />,
+    allowedRoles: ['ORANG_TUA'],
+    items: [
+      {
+        href: '/portal/orang-tua/jadwal-pelajaran',
+        path: '/portal/orang-tua/jadwal-pelajaran',
+        label: 'Jadwal Pelajaran Anak',
+        icon: <Calendar className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/orang-tua/jadwal-piket',
+        path: '/portal/orang-tua/jadwal-piket',
+        label: 'Jadwal Piket Kelas Anak',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/orang-tua/absensi',
+        path: '/portal/orang-tua/absensi',
+        label: 'Riwayat Absensi Anak',
+        icon: <UserCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/orang-tua/nilai',
+        path: '/portal/orang-tua/nilai',
+        label: 'Nilai & Penilaian Anak',
+        icon: <Award className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/orang-tua/survei',
+        path: '/portal/orang-tua/survei',
+        label: 'Survei Evaluasi Semester',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+    ],
+  },
+  {
+    id: 'portal-orang-tua-layanan',
+    section: 'pribadi',
+    label: 'Keuangan, Pembinaan & Komunikasi',
+    icon: <HeartHandshake className="w-4 h-4" />,
+    allowedRoles: ['ORANG_TUA'],
+    items: [
+      {
+        href: '/portal/orang-tua/spp',
+        path: '/portal/orang-tua/spp',
+        label: 'Tagihan & SPP Anak',
+        icon: <Receipt className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/orang-tua/tabungan',
+        path: '/portal/orang-tua/tabungan',
+        label: 'Tabungan Digital Anak',
+        icon: <PiggyBank className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/orang-tua/guru-wali',
+        path: '/portal/orang-tua/guru-wali',
+        label: 'Bimbingan Guru Wali Anak',
+        icon: <HeartHandshake className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/orang-tua/bk',
+        path: '/portal/orang-tua/bk',
+        label: 'Catatan BK Anak',
+        icon: <ShieldAlert className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/komunikasi',
+        path: '/portal/komunikasi',
+        label: 'Pesan Guru & Izin Cepat Anak',
+        icon: <MessageSquare className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+      {
+        href: '/portal/orang-tua/persuratan',
+        path: '/portal/orang-tua/persuratan',
+        label: 'Surat, Izin Anak & Edaran',
+        icon: <FileText className="w-3.5 h-3.5" />,
+        allowedRoles: ['ORANG_TUA'],
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 2. TUGAS TAMBAHAN & OPERASIONAL HARIAN
+  // =========================================================================
+  {
+    id: 'tugas-piket',
+    section: 'tugas_tambahan',
+    label: 'Operasional Piket Harian',
+    badge: 'Piket',
+    icon: <ShieldCheck className="w-4 h-4" />,
+    allowedRoles: ADMIN_OPS_ROLES,
+    requireTeacherDuty: 'PICKET_OR_COMMITTEE',
+    items: [
+      {
+        href: '/portal/akademik/presensi/konfirmasi',
+        path: '/portal/akademik/presensi/konfirmasi',
+        label: 'Konfirmasi Kehadiran Guru',
+        icon: <ShieldCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'PICKET',
+      },
+      {
+        href: '/portal/akademik/presensi/pengganti',
+        path: '/portal/akademik/presensi/pengganti',
+        label: 'Guru Pengganti',
+        icon: <Users className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'PICKET',
+      },
+      {
+        href: '/portal/akademik/presensi/absensi-siswa',
+        path: '/portal/akademik/presensi/absensi-siswa',
+        label: 'Absensi Siswa Reguler',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'PICKET',
+      },
+      {
+        href: '/portal/akademik/presensi/jam-manual',
+        path: '/portal/akademik/presensi/jam-manual',
+        label: 'Jam Masuk & Pulang',
+        icon: <Calendar className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'PICKET_OR_COMMITTEE',
+      },
+      {
+        href: '/portal/akademik/presensi/izin-keluar',
+        path: '/portal/akademik/presensi/izin-keluar',
+        label: 'Izin Keluar Sebentar',
+        icon: <LogOut className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'PICKET_OR_COMMITTEE',
+      },
+      {
+        href: '/portal/akademik/acara/konfirmasi',
+        path: '/portal/akademik/acara/konfirmasi',
+        label: 'Konfirmasi Kehadiran Acara',
+        icon: <ShieldCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'PICKET',
+      },
+      {
+        href: '/portal/akademik/presensi/laporan-piket',
+        path: '/portal/akademik/presensi/laporan-piket',
+        label: 'Laporan Harian Piket',
+        icon: <FileText className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'PICKET',
+      },
+      {
+        href: '/portal/akademik/rekap-absensi/siswa-harian',
+        path: '/portal/akademik/rekap-absensi/siswa-harian',
+        label: 'Rekap Siswa Harian',
+        icon: <Users className="w-3.5 h-3.5" />,
+        requireTeacherDuty: 'PICKET',
+      },
+    ],
+  },
+  {
+    id: 'tugas-wali-kelas',
+    section: 'tugas_tambahan',
+    label: 'Tugas Wali Kelas',
+    badge: 'Wali Kelas',
+    icon: <UserCheck className="w-4 h-4" />,
+    allowedRoles: ['WALI_KELAS'],
+    items: [
+      {
+        href: '/portal/akademik/presensi/absensi-siswa',
+        path: '/portal/akademik/presensi/absensi-siswa',
+        label: 'Absensi Siswa Reguler',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['WALI_KELAS'],
+      },
+      {
+        href: '/portal/akademik/rekap-absensi/siswa-harian',
+        path: '/portal/akademik/rekap-absensi/siswa-harian',
+        label: 'Rekap Siswa Harian',
+        icon: <Users className="w-3.5 h-3.5" />,
+        allowedRoles: ['WALI_KELAS'],
+      },
+      {
+        href: '/portal/akademik/kelas-jadwal/piket-kelas',
+        path: '/portal/akademik/kelas-jadwal/piket-kelas',
+        label: 'Jadwal Piket Kelas',
+        icon: <Calendar className="w-3.5 h-3.5" />,
+        allowedRoles: ['WALI_KELAS'],
+      },
+      {
+        href: '/portal/penilaian/leger',
+        path: '/portal/penilaian/leger',
+        label: 'Leger & E-Raport Kelas',
+        icon: <FileCheck2 className="w-3.5 h-3.5" />,
+        allowedRoles: ['WALI_KELAS'],
+      },
+      {
+        href: '/portal/survei/monitoring',
+        path: '/portal/survei/monitoring',
+        label: 'Monitoring Survei Kelas',
+        icon: <Award className="w-3.5 h-3.5" />,
+        allowedRoles: ['WALI_KELAS'],
+      },
+    ],
+  },
+  {
+    id: 'akademik-ujian',
+    section: 'tugas_tambahan',
+    label: 'Ujian & Kepanitiaan',
+    badge: 'Ujian',
+    icon: <ClipboardCheck className="w-4 h-4" />,
+    allowedRoles: [...PERMISSIONS.UJIAN_VIEW, 'WAKA_KESISWAAN'],
+    requireTeacherDuty: 'SUPERVISOR_OR_COMMITTEE',
+    items: [
+      {
+        href: '/portal/akademik/ujian/periode',
+        path: '/portal/akademik/ujian/periode',
+        label: 'Periode Ujian',
+        icon: <CalendarRange className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.UJIAN_VIEW,
+      },
+      {
+        href: '/portal/akademik/ujian/pengawas',
+        path: '/portal/akademik/ujian/pengawas',
+        label: 'Pengawas Ruang',
+        icon: <Users className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.UJIAN_VIEW,
+      },
+      {
+        href: '/portal/akademik/ujian/panitia',
+        path: '/portal/akademik/ujian/panitia',
+        label: 'Panitia Ujian',
+        icon: <Users className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.UJIAN_VIEW,
+      },
+      {
+        href: '/portal/akademik/ujian/konfirmasi-pengawas',
+        path: '/portal/akademik/ujian/konfirmasi-pengawas',
+        label: 'Konfirmasi Pengawas',
+        icon: <ShieldCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'EXAM_COMMITTEE',
+      },
+      {
+        href: '/portal/akademik/ujian/bap',
+        path: '/portal/akademik/ujian/bap',
+        label: 'Berita Acara (BAP)',
+        icon: <FileCheck2 className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'SUPERVISOR_OR_COMMITTEE',
+      },
+      {
+        href: '/portal/akademik/ujian/pengganti',
+        path: '/portal/akademik/ujian/pengganti',
+        label: 'Pengawas & Panitia Pengganti',
+        icon: <User className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'EXAM_COMMITTEE',
+      },
+      {
+        href: '/portal/akademik/ujian/absensi-siswa',
+        path: '/portal/akademik/ujian/absensi-siswa',
+        label: 'Absensi Siswa Ujian',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+        allowedRoles: [...ADMIN_OPS_ROLES, 'WALI_KELAS'],
+        requireTeacherDuty: 'SUPERVISOR_OR_COMMITTEE',
+      },
+      {
+        href: '/portal/akademik/ujian/lpj-panitia',
+        path: '/portal/akademik/ujian/lpj-panitia',
+        label: 'LPJ Harian Panitia',
+        icon: <FileText className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'EXAM_COMMITTEE',
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 3. MANAJEMEN LEMBAGA (Dikelompokkan per Bidang / Fungsi Manajemen)
+  // =========================================================================
+  {
+    id: 'kurikulum-akademik',
+    section: 'manajemen',
+    label: 'Kurikulum & Akademik',
     icon: <BookOpenCheck className="w-4 h-4" />,
     items: [
       {
@@ -211,305 +714,16 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
             path: '/portal/akademik/kelas-jadwal/piket-kelas',
             label: 'Jadwal Piket Kelas',
             icon: <ClipboardCheck className="w-3 h-3" />,
-            allowedRoles: PERMISSIONS.PIKET_KELAS_MANAGE,
+            allowedRoles: PIKET_KELAS_NON_WALI_ROLES,
           },
         ],
       },
       {
-        id: 'akademik-presensi',
-        label: 'Presensi GPS & Delegasi',
-        icon: <MapPin className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.PRESENSI_VIEW,
-        children: [
-          {
-            href: '/portal/akademik/presensi/gps',
-            path: '/portal/akademik/presensi/gps',
-            label: 'Presensi Guru (GPS)',
-            icon: <MapPin className="w-3 h-3" />,
-          },
-          {
-            href: '/portal/akademik/presensi/jurnal',
-            path: '/portal/akademik/presensi/jurnal',
-            label: 'Jurnal Pembelajaran',
-            icon: <BookOpen className="w-3 h-3" />,
-          },
-          {
-            href: '/portal/akademik/presensi/konfirmasi',
-            path: '/portal/akademik/presensi/konfirmasi',
-            label: 'Konfirmasi Kehadiran',
-            icon: <ShieldCheck className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'PICKET',
-          },
-          {
-            href: '/portal/akademik/presensi/pengganti',
-            path: '/portal/akademik/presensi/pengganti',
-            label: 'Guru Pengganti',
-            icon: <Users className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'PICKET',
-          },
-          {
-            href: '/portal/akademik/presensi/absensi-siswa',
-            path: '/portal/akademik/presensi/absensi-siswa',
-            label: 'Absensi Siswa Reguler',
-            icon: <ClipboardCheck className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-              'WALI_KELAS',
-            ],
-            requireTeacherDuty: 'PICKET',
-          },
-          {
-            href: '/portal/akademik/presensi/laporan-piket',
-            path: '/portal/akademik/presensi/laporan-piket',
-            label: 'Laporan Harian Piket',
-            icon: <FileText className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'PICKET',
-          },
-          {
-            href: '/portal/akademik/presensi/jam-manual',
-            path: '/portal/akademik/presensi/jam-manual',
-            label: 'Jam Masuk & Pulang',
-            icon: <Calendar className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'PICKET_OR_COMMITTEE',
-          },
-          {
-            href: '/portal/akademik/presensi/izin-keluar',
-            path: '/portal/akademik/presensi/izin-keluar',
-            label: 'Izin Keluar Sebentar',
-            icon: <LogOut className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'PICKET_OR_COMMITTEE',
-          },
-          {
-            href: '/portal/akademik/presensi/qr-gerbang',
-            path: '/portal/akademik/presensi/qr-gerbang',
-            label: 'Scanner QR Gerbang',
-            icon: <QrCode className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-              'GURU',
-              'WALI_KELAS',
-            ],
-          },
-        ],
-      },
-      {
-        href: '/portal/pembelajaran',
-        path: '/portal/pembelajaran',
-        label: 'Ruang Belajar (LMS & CBT)',
-        icon: <BookOpenCheck className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.PENILAIAN_TEACHER,
-      },
-      {
-        id: 'akademik-ujian',
-        label: 'Periode Ujian (JTM)',
-        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
-        allowedRoles: [...PERMISSIONS.UJIAN_VIEW, 'WAKA_KESISWAAN'],
-        children: [
-          {
-            href: '/portal/akademik/ujian/periode',
-            path: '/portal/akademik/ujian/periode',
-            label: 'Periode Ujian',
-            icon: <CalendarRange className="w-3 h-3" />,
-            allowedRoles: PERMISSIONS.UJIAN_VIEW,
-          },
-          {
-            href: '/portal/akademik/ujian/pengawas',
-            path: '/portal/akademik/ujian/pengawas',
-            label: 'Pengawas Ruang',
-            icon: <Users className="w-3 h-3" />,
-            allowedRoles: PERMISSIONS.UJIAN_VIEW,
-          },
-          {
-            href: '/portal/akademik/ujian/panitia',
-            path: '/portal/akademik/ujian/panitia',
-            label: 'Panitia Ujian',
-            icon: <Users className="w-3 h-3" />,
-            allowedRoles: PERMISSIONS.UJIAN_VIEW,
-          },
-          {
-            href: '/portal/akademik/ujian/konfirmasi-pengawas',
-            path: '/portal/akademik/ujian/konfirmasi-pengawas',
-            label: 'Konfirmasi Pengawas',
-            icon: <ShieldCheck className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'EXAM_COMMITTEE',
-          },
-          {
-            href: '/portal/akademik/ujian/bap',
-            path: '/portal/akademik/ujian/bap',
-            label: 'Berita Acara (BAP)',
-            icon: <ClipboardCheck className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'SUPERVISOR_OR_COMMITTEE',
-          },
-          {
-            href: '/portal/akademik/ujian/pengganti',
-            path: '/portal/akademik/ujian/pengganti',
-            label: 'Pengawas & Panitia Pengganti',
-            icon: <User className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'EXAM_COMMITTEE',
-          },
-          {
-            href: '/portal/akademik/ujian/absensi-siswa',
-            path: '/portal/akademik/ujian/absensi-siswa',
-            label: 'Absensi Siswa Ujian',
-            icon: <ClipboardCheck className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-              'WALI_KELAS',
-            ],
-            requireTeacherDuty: 'SUPERVISOR_OR_COMMITTEE',
-          },
-          {
-            href: '/portal/akademik/ujian/lpj-panitia',
-            path: '/portal/akademik/ujian/lpj-panitia',
-            label: 'LPJ Harian Panitia',
-            icon: <FileText className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-            ],
-            requireTeacherDuty: 'EXAM_COMMITTEE',
-          },
-        ],
-      },
-      {
-        id: 'akademik-acara',
-        label: 'Manajemen Acara & Kegiatan',
+        href: '/portal/akademik/tahun-ajaran',
+        path: '/portal/akademik/tahun-ajaran',
+        label: 'Tahun Ajaran & Kenaikan',
         icon: <CalendarRange className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.ACARA_VIEW,
-        children: [
-          {
-            href: '/portal/akademik/acara/kegiatan',
-            path: '/portal/akademik/acara/kegiatan',
-            label: 'Daftar & Tambah Acara',
-            icon: <CalendarRange className="w-3 h-3" />,
-          },
-          {
-            href: '/portal/akademik/acara/konfirmasi',
-            path: '/portal/akademik/acara/konfirmasi',
-            label: 'Konfirmasi Kehadiran',
-            icon: <ShieldCheck className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-              'PEMBINA_OSIM',
-              'PEMBINA_EKSTRAKURIKULER',
-            ],
-            requireTeacherDuty: 'PICKET',
-          },
-          {
-            href: '/portal/akademik/acara/upacara',
-            path: '/portal/akademik/acara/upacara',
-            label: 'Upacara Bendera Senin',
-            icon: <Users className="w-3 h-3" />,
-          },
-        ],
-      },
-      {
-        href: '/portal/akademik/jurnal-acara',
-        path: '/portal/akademik/jurnal-acara',
-        label: 'Input Jurnal Acara',
-        icon: <FileText className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.JURNAL_ACARA_VIEW,
+        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'WAKA_KURIKULUM', 'KEPALA_TU'],
       },
       {
         href: '/portal/akademik/kkm',
@@ -530,20 +744,13 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         path: '/portal/penilaian/leger',
         label: 'Leger & E-Raport Kelas',
         icon: <FileCheck2 className="w-3.5 h-3.5" />,
-        allowedRoles: [...PERMISSIONS.PENILAIAN_ADMIN_READ, 'WALI_KELAS'],
-      },
-      {
-        href: '/portal/akademik/tahun-ajaran',
-        path: '/portal/akademik/tahun-ajaran',
-        label: 'Tahun Ajaran & Kenaikan',
-        icon: <CalendarRange className="w-3.5 h-3.5" />,
-        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'WAKA_KURIKULUM', 'KEPALA_TU'],
+        allowedRoles: PERMISSIONS.PENILAIAN_ADMIN_READ,
       },
       {
         id: 'akademik-rekap-absensi',
         label: 'Rekapitulasi Absensi',
         icon: <ClipboardCheck className="w-3.5 h-3.5" />,
-        allowedRoles: [...PERMISSIONS.REKAP_ABSENSI_VIEW, 'GURU_WALI'],
+        allowedRoles: PERMISSIONS.REKAP_ABSENSI_VIEW,
         children: [
           {
             href: '/portal/akademik/rekap-absensi/guru',
@@ -557,19 +764,7 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
             path: '/portal/akademik/rekap-absensi/siswa-harian',
             label: 'Rekap Siswa Harian',
             icon: <Users className="w-3 h-3" />,
-            allowedRoles: [
-              'SUPERADMIN',
-              'OPERATOR',
-              'KEPALA_LEMBAGA',
-              'WAKA_KURIKULUM',
-              'WAKA_KESISWAAN',
-              'KEPALA_TU',
-              'STAF_TU',
-              'WALI_KELAS',
-              'GURU_BK',
-              'GURU_WALI',
-            ],
-            requireTeacherDuty: 'PICKET',
+            allowedRoles: [...ADMIN_OPS_ROLES, 'GURU_BK'],
           },
           {
             href: '/portal/akademik/rekap-absensi/siswa-mapel',
@@ -580,24 +775,103 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
           },
         ],
       },
+    ],
+  },
+  {
+    id: 'kesiswaan-pembinaan',
+    section: 'manajemen',
+    label: 'Kesiswaan & Pembinaan',
+    icon: <HeartHandshake className="w-4 h-4" />,
+    items: [
       {
-        id: 'akademik-kalender',
-        label: 'Kalender Pendidikan',
-        icon: <Calendar className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.KALENDER_VIEW,
+        id: 'kesiswaan-bk',
+        label: 'Bimbingan Konseling (BK)',
+        icon: <ShieldAlert className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.BK_VIEW,
         children: [
           {
-            href: '/portal/akademik/kalender/agenda',
-            path: '/portal/akademik/kalender/agenda',
-            label: 'Agenda Kalender',
-            icon: <Calendar className="w-3 h-3" />,
+            href: '/portal/layanan/bk',
+            path: '/portal/layanan/bk',
+            label: 'Poin & Catatan BK',
+            icon: <ShieldAlert className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.BK_VIEW,
           },
           {
-            href: '/portal/akademik/kalender/log-jtm',
-            path: '/portal/akademik/kalender/log-jtm',
-            label: 'Log JTM Libur Berbayar',
-            icon: <Calculator className="w-3 h-3" />,
-            allowedRoles: PERMISSIONS.KALENDER_LOG_JTM_VIEW,
+            href: '/portal/layanan/bk/kasus',
+            path: '/portal/layanan/bk/kasus',
+            label: 'Kasus BK, SP1–SP3 & Home Visit',
+            icon: <FileText className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.BK_KASUS_ACCESS,
+          },
+        ],
+      },
+      {
+        id: 'kesiswaan-guru-wali',
+        label: 'Guru Wali & Tahfidz',
+        icon: <HeartHandshake className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.GURU_WALI_VIEW,
+        children: [
+          {
+            href: '/portal/layanan/guru-wali',
+            path: '/portal/layanan/guru-wali',
+            label: 'Manajemen Guru Wali',
+            icon: <HeartHandshake className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.GURU_WALI_VIEW,
+          },
+          {
+            href: '/portal/layanan/guru-wali/tahfidz',
+            path: '/portal/layanan/guru-wali/tahfidz',
+            label: "Tracker Tahfidz & Tasmi'",
+            icon: <BookOpenCheck className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.GURU_WALI_VIEW,
+          },
+          {
+            href: '/portal/akademik/rekap-absensi/siswa-harian',
+            path: '/portal/akademik/rekap-absensi/siswa-harian',
+            label: 'Rekap Siswa Harian',
+            icon: <Users className="w-3 h-3" />,
+            allowedRoles: ['GURU_WALI'],
+          },
+        ],
+      },
+      {
+        id: 'kesiswaan-acara-ekskul',
+        label: 'Acara, OSIM & Ekskul',
+        icon: <CalendarRange className="w-3.5 h-3.5" />,
+        allowedRoles: Array.from(
+          new Set([
+            ...PERMISSIONS.ACARA_VIEW,
+            ...PERMISSIONS.EKSTRAKURIKULER_STAFF_VIEW,
+          ])
+        ),
+        children: [
+          {
+            href: '/portal/akademik/acara/kegiatan',
+            path: '/portal/akademik/acara/kegiatan',
+            label: 'Daftar & Tambah Acara',
+            icon: <CalendarRange className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.ACARA_VIEW,
+          },
+          {
+            href: '/portal/akademik/acara/konfirmasi',
+            path: '/portal/akademik/acara/konfirmasi',
+            label: 'Konfirmasi Kehadiran Acara',
+            icon: <ShieldCheck className="w-3 h-3" />,
+            allowedRoles: ['PEMBINA_OSIM', 'PEMBINA_EKSTRAKURIKULER'],
+          },
+          {
+            href: '/portal/akademik/acara/upacara',
+            path: '/portal/akademik/acara/upacara',
+            label: 'Upacara Bendera Senin',
+            icon: <Users className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.ACARA_VIEW,
+          },
+          {
+            href: '/portal/layanan/ekstrakurikuler',
+            path: '/portal/layanan/ekstrakurikuler',
+            label: 'Ekskul & Portofolio Prestasi',
+            icon: <Award className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.EKSTRAKURIKULER_STAFF_VIEW,
           },
         ],
       },
@@ -605,7 +879,8 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
   },
   {
     id: 'sdm',
-    label: 'SDM',
+    section: 'manajemen',
+    label: 'SDM & Kepegawaian',
     icon: <Users className="w-4 h-4" />,
     items: [
       {
@@ -616,6 +891,13 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         allowedRoles: PERMISSIONS.SDM_GTK_VIEW,
       },
       {
+        href: '/portal/sdm/gtk-kinerja',
+        path: '/portal/sdm/gtk-kinerja',
+        label: 'Cuti, PKG & ID Card GTK',
+        icon: <UserCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['SUPERADMIN', 'OPERATOR'],
+      },
+      {
         label: 'Manajemen Siswa',
         href: '/portal/sdm/siswa',
         path: '/portal/sdm/siswa',
@@ -623,7 +905,7 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         allowedRoles: PERMISSIONS.SDM_SISWA_VIEW,
       },
       {
-        label: 'Manajemen Orang Tua/Wali Siswa',
+        label: 'Manajemen Orang Tua / Wali',
         href: '/portal/sdm/orang-tua',
         path: '/portal/sdm/orang-tua',
         icon: <HeartHandshake className="w-3.5 h-3.5" />,
@@ -655,7 +937,8 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
   },
   {
     id: 'keuangan',
-    label: 'Keuangan & Honor',
+    section: 'manajemen',
+    label: 'Keuangan & Honorarium',
     icon: <Wallet className="w-4 h-4" />,
     items: [
       {
@@ -737,7 +1020,7 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         id: 'keuangan-honorarium',
         label: 'Honorarium Guru',
         icon: <Calculator className="w-3.5 h-3.5" />,
-        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'BENDAHARA', 'KEPALA_TU'],
+        allowedRoles: PERMISSIONS.HONORARIUM_VIEW,
         children: [
           {
             href: '/portal/keuangan/honorarium/tarif-jam',
@@ -770,88 +1053,250 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         path: '/portal/keuangan/kas-rkas',
         label: 'Buku Kas Umum & BOS/RKAS',
         icon: <Wallet className="w-3.5 h-3.5" />,
-        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'BENDAHARA', 'BENDAHARA_KOMITE', 'KEPALA_TU'],
+        allowedRoles: [
+          'SUPERADMIN',
+          'OPERATOR',
+          'KEPALA_LEMBAGA',
+          'BENDAHARA',
+          'BENDAHARA_KOMITE',
+          'KEPALA_TU',
+        ],
       },
     ],
   },
   {
-    id: 'layanan',
-    label: 'Layanan & Arsip',
+    id: 'persuratan',
+    section: 'manajemen',
+    label: 'Tata Usaha & Persuratan',
     icon: <FileText className="w-4 h-4" />,
+    allowedRoles: PERMISSIONS.PERSURATAN_VIEW,
     items: [
       {
         href: '/portal/layanan/persuratan',
         path: '/portal/layanan/persuratan',
         label: 'Persuratan & Kartu',
         icon: <FileText className="w-3.5 h-3.5" />,
-        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'KEPALA_TU', 'STAF_TU'],
+        allowedRoles: PERMISSIONS.PERSURATAN_VIEW,
       },
       {
         href: '/portal/layanan/persuratan/template',
         path: '/portal/layanan/persuratan/template',
         label: 'Template & Mail Merge Surat',
-        icon: <FileText className="w-3.5 h-3.5" />,
-        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_TU', 'STAF_TU'],
+        icon: <FileCheck2 className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.PERSURATAN_MANAGE,
       },
+    ],
+  },
+  {
+    id: 'publikasi',
+    section: 'manajemen',
+    label: 'Humas, Publikasi & PPDB',
+    icon: <Newspaper className="w-4 h-4" />,
+    items: [
       {
-        id: 'layanan-perpustakaan',
-        label: 'E-Library',
-        icon: <BookOpen className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.PERPUSTAKAAN_VIEW,
+        id: 'cms-ppdb-group',
+        label: 'PPDB Online',
+        icon: <Users className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.CMS_PPDB_VIEW,
         children: [
           {
-            href: '/portal/layanan/perpustakaan/katalog',
-            path: '/portal/layanan/perpustakaan/katalog',
-            label: 'Katalog & Tambah Buku',
-            icon: <BookOpen className="w-3 h-3" />,
-          },
-          {
-            href: '/portal/layanan/perpustakaan/sirkulasi',
-            path: '/portal/layanan/perpustakaan/sirkulasi',
-            label: 'Sirkulasi Buku Fisik',
-            icon: <ClipboardCheck className="w-3 h-3" />,
-          },
-          {
-            href: '/portal/layanan/perpustakaan/anggota',
-            path: '/portal/layanan/perpustakaan/anggota',
-            label: 'Kartu & Anggota E-Library',
+            href: '/portal/cms/ppdb',
+            path: '/portal/cms/ppdb',
+            label: 'Verifikasi PPDB',
             icon: <Users className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.CMS_PPDB_VIEW,
+          },
+          {
+            href: '/portal/cms/manajemen-ppdb',
+            path: '/portal/cms/manajemen-ppdb',
+            label: 'Manajemen Periode PPDB',
+            icon: <CalendarRange className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.CMS_PPDB_VIEW,
           },
         ],
       },
       {
-        href: '/portal/layanan/bk',
-        path: '/portal/layanan/bk',
-        label: 'Bimbingan Konseling (BK)',
+        href: '/portal/cms/profil',
+        path: '/portal/cms/profil',
+        label: 'Profil & Lembaga',
+        icon: <Settings className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.CMS_VIEW,
+      },
+      {
+        href: '/portal/cms/berita',
+        path: '/portal/cms/berita',
+        label: 'Berita & Artikel',
+        icon: <Newspaper className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.CMS_VIEW,
+      },
+      {
+        href: '/portal/cms/galeri',
+        path: '/portal/cms/galeri',
+        label: 'Galeri & Multimedia',
+        icon: <BookOpen className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.CMS_VIEW,
+      },
+      {
+        href: '/portal/cms/prestasi',
+        path: '/portal/cms/prestasi',
+        label: 'Prestasi & Penghargaan',
+        icon: <Award className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.CMS_VIEW,
+      },
+      {
+        href: '/portal/cms/faq',
+        path: '/portal/cms/faq',
+        label: 'Manajemen FAQ',
+        icon: <FileText className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.CMS_VIEW,
+      },
+      {
+        href: '/portal/cms/pengaduan',
+        path: '/portal/cms/pengaduan',
+        label: 'Pengaduan & Aspirasi',
         icon: <ShieldAlert className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.BK_VIEW,
+        allowedRoles: PERMISSIONS.CMS_VIEW,
+      },
+    ],
+  },
+  {
+    id: 'sarpras',
+    section: 'manajemen',
+    label: 'Sarana & Prasarana',
+    icon: <Building2 className="w-4 h-4" />,
+    allowedRoles: PERMISSIONS.CMS_SARPRAS_VIEW,
+    items: [
+      {
+        href: '/portal/cms/sarana-prasarana',
+        path: '/portal/cms/sarana-prasarana',
+        label: 'Inventaris Sarana & Prasarana',
+        icon: <Building2 className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.CMS_SARPRAS_VIEW,
+      },
+    ],
+  },
+  {
+    id: 'survei-evaluasi',
+    section: 'manajemen',
+    label: 'Survei Evaluasi 360°',
+    icon: <ClipboardCheck className="w-4 h-4" />,
+    items: [
+      {
+        href: '/portal/survei/manajemen',
+        path: '/portal/survei/manajemen',
+        label: 'Manajemen Periode Survei',
+        icon: <Settings className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.SURVEI_MANAGE,
       },
       {
-        href: '/portal/layanan/bk/kasus',
-        path: '/portal/layanan/bk/kasus',
-        label: 'Kasus BK, SP1–SP3 & Home Visit',
-        icon: <ShieldAlert className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.BK_KASUS_ACCESS,
+        href: '/portal/survei/monitoring',
+        path: '/portal/survei/monitoring',
+        label: 'Monitoring Ketuntasan',
+        icon: <UserCheck className="w-3.5 h-3.5" />,
+        allowedRoles: SURVEI_MONITOR_NON_WALI_ROLES,
       },
       {
-        href: '/portal/layanan/guru-wali',
-        path: '/portal/layanan/guru-wali',
-        label: 'Manajemen Guru Wali',
-        icon: <HeartHandshake className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GURU_WALI_VIEW,
+        href: '/portal/survei/laporan',
+        path: '/portal/survei/laporan',
+        label: 'Laporan Mutu & Triangulasi',
+        icon: <Award className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.SURVEI_REPORT_VIEW,
+      },
+    ],
+  },
+  {
+    id: 'administrasi-sistem',
+    section: 'manajemen',
+    label: 'Administrasi & Sistem',
+    icon: <Settings className="w-4 h-4" />,
+    items: [
+      {
+        href: '/portal/akun/manajemen-pengguna',
+        path: '/portal/akun/manajemen-pengguna',
+        label: 'Manajemen Pengguna',
+        icon: <ShieldCheck className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.USER_MANAGEMENT_VIEW,
       },
       {
-        href: '/portal/layanan/guru-wali/tahfidz',
-        path: '/portal/layanan/guru-wali/tahfidz',
-        label: 'Tracker Tahfidz & Tasmi\'',
-        icon: <BookOpenCheck className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GURU_WALI_VIEW,
+        href: '/portal/notifikasi/kelola',
+        path: '/portal/notifikasi/kelola',
+        label: 'Broadcast & Analitik Push',
+        icon: <Megaphone className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.NOTIFIKASI_DASHBOARD,
+      },
+      {
+        href: '/portal/akun/monitoring-pwa',
+        path: '/portal/akun/monitoring-pwa',
+        label: 'Monitoring Instalasi PWA',
+        icon: <Smartphone className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.PWA_MONITORING_VIEW,
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 4. LAYANAN & INFORMASI UMUM (Lintas Peran)
+  // =========================================================================
+  {
+    id: 'perpustakaan',
+    section: 'layanan',
+    label: 'Perpustakaan (E-Library)',
+    icon: <Library className="w-4 h-4" />,
+    allowedRoles: PERMISSIONS.PERPUSTAKAAN_VIEW,
+    items: [
+      {
+        href: '/portal/layanan/perpustakaan/katalog',
+        path: '/portal/layanan/perpustakaan/katalog',
+        label: 'Katalog & Tambah Buku',
+        icon: <BookOpen className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/portal/layanan/perpustakaan/sirkulasi',
+        path: '/portal/layanan/perpustakaan/sirkulasi',
+        label: 'Sirkulasi Buku Fisik',
+        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/portal/layanan/perpustakaan/anggota',
+        path: '/portal/layanan/perpustakaan/anggota',
+        label: 'Kartu & Anggota E-Library',
+        icon: <Users className="w-3.5 h-3.5" />,
+      },
+    ],
+  },
+  {
+    id: 'informasi-komunikasi',
+    section: 'layanan',
+    label: 'Informasi & Komunikasi',
+    icon: <Calendar className="w-4 h-4" />,
+    items: [
+      {
+        id: 'akademik-kalender',
+        label: 'Kalender Pendidikan',
+        icon: <Calendar className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.KALENDER_VIEW,
+        children: [
+          {
+            href: '/portal/akademik/kalender/agenda',
+            path: '/portal/akademik/kalender/agenda',
+            label: 'Agenda Kalender',
+            icon: <Calendar className="w-3 h-3" />,
+          },
+          {
+            href: '/portal/akademik/kalender/log-jtm',
+            path: '/portal/akademik/kalender/log-jtm',
+            label: 'Log JTM Libur Berbayar',
+            icon: <Calculator className="w-3 h-3" />,
+            allowedRoles: PERMISSIONS.KALENDER_LOG_JTM_VIEW,
+          },
+        ],
       },
       {
         href: '/portal/layanan/ekstrakurikuler',
         path: '/portal/layanan/ekstrakurikuler',
         label: 'Ekskul & Portofolio Prestasi',
         icon: <Award className="w-3.5 h-3.5" />,
+        allowedRoles: ['SISWA', 'ORANG_TUA'],
       },
       {
         href: '/portal/komunikasi',
@@ -859,13 +1304,6 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         label: 'Komunikasi & Izin Cepat',
         icon: <MessageSquare className="w-3.5 h-3.5" />,
         allowedRoles: [...PERMISSIONS.KOMUNIKASI_STAFF, 'SISWA'],
-      },
-      {
-        href: '/portal/sdm/gtk-kinerja',
-        path: '/portal/sdm/gtk-kinerja',
-        label: 'Cuti, PKG & ID Card GTK',
-        icon: <UserCheck className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GTK_BIODATA_VIEW,
       },
       {
         href: '/portal/layanan/alumni',
@@ -883,274 +1321,20 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
       },
     ],
   },
-  {
-    id: 'survei-evaluasi',
-    label: 'Survei Evaluasi',
-    icon: <ClipboardCheck className="w-4 h-4" />,
-    items: [
-      {
-        href: '/portal/survei/manajemen',
-        path: '/portal/survei/manajemen',
-        label: 'Manajemen Periode Survei',
-        icon: <Settings className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.SURVEI_MANAGE,
-      },
-      {
-        href: '/portal/survei/monitoring',
-        path: '/portal/survei/monitoring',
-        label: 'Monitoring Ketuntasan',
-        icon: <UserCheck className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.SURVEI_MONITOR_PARTICIPATION,
-      },
-      {
-        href: '/portal/survei/laporan',
-        path: '/portal/survei/laporan',
-        label: 'Laporan Mutu & Triangulasi',
-        icon: <Award className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.SURVEI_REPORT_VIEW,
-      },
-    ],
-  },
-  {
-    id: 'portal-siswa',
-    label: 'Menu Siswa',
-    icon: <GraduationCap className="w-4 h-4" />,
-    items: [
-      {
-        href: '/portal/siswa/jadwal-pelajaran',
-        path: '/portal/siswa/jadwal-pelajaran',
-        label: 'Jadwal Pelajaran',
-        icon: <Calendar className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/jadwal-piket',
-        path: '/portal/siswa/jadwal-piket',
-        label: 'Jadwal Piket Kelas',
-        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/tabungan',
-        path: '/portal/siswa/tabungan',
-        label: 'Tabungan Digital',
-        icon: <PiggyBank className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/absensi',
-        path: '/portal/siswa/absensi',
-        label: 'Riwayat Absensi',
-        icon: <UserCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/spp',
-        path: '/portal/siswa/spp',
-        label: 'Tagihan & SPP',
-        icon: <Receipt className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/ujian',
-        path: '/portal/siswa/ujian',
-        label: 'Jadwal & Ruang Ujian',
-        icon: <FileCheck2 className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/bk',
-        path: '/portal/siswa/bk',
-        label: 'Catatan BK',
-        icon: <ShieldAlert className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/guru-wali',
-        path: '/portal/siswa/guru-wali',
-        label: 'Bimbingan Guru Wali',
-        icon: <HeartHandshake className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/nilai',
-        path: '/portal/siswa/nilai',
-        label: 'Nilai & Penilaian',
-        icon: <Award className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/persuratan',
-        path: '/portal/siswa/persuratan',
-        label: 'Layanan Surat & Izin',
-        icon: <FileText className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/pembelajaran',
-        path: '/portal/pembelajaran',
-        label: 'Ruang Belajar (LMS & CBT)',
-        icon: <BookOpenCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-      {
-        href: '/portal/siswa/survei',
-        path: '/portal/siswa/survei',
-        label: 'Survei Evaluasi Semester',
-        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ['SISWA'],
-      },
-    ],
-  },
-  {
-    id: 'portal-orang-tua',
-    label: 'Menu Orang Tua / Wali',
-    icon: <HeartHandshake className="w-4 h-4" />,
-    items: [
-      {
-        href: '/portal/orang-tua/jadwal-pelajaran',
-        path: '/portal/orang-tua/jadwal-pelajaran',
-        label: 'Jadwal Pelajaran Anak',
-        icon: <Calendar className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/jadwal-piket',
-        path: '/portal/orang-tua/jadwal-piket',
-        label: 'Jadwal Piket Kelas Anak',
-        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/tabungan',
-        path: '/portal/orang-tua/tabungan',
-        label: 'Tabungan Digital Anak',
-        icon: <PiggyBank className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/absensi',
-        path: '/portal/orang-tua/absensi',
-        label: 'Riwayat Absensi Anak',
-        icon: <UserCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/spp',
-        path: '/portal/orang-tua/spp',
-        label: 'Tagihan & SPP Anak',
-        icon: <Receipt className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/bk',
-        path: '/portal/orang-tua/bk',
-        label: 'Catatan BK Anak',
-        icon: <ShieldAlert className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/guru-wali',
-        path: '/portal/orang-tua/guru-wali',
-        label: 'Bimbingan Guru Wali Anak',
-        icon: <HeartHandshake className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/nilai',
-        path: '/portal/orang-tua/nilai',
-        label: 'Nilai & Penilaian Anak',
-        icon: <Award className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/persuratan',
-        path: '/portal/orang-tua/persuratan',
-        label: 'Surat, Izin Anak & Edaran',
-        icon: <FileText className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/komunikasi',
-        path: '/portal/komunikasi',
-        label: 'Pesan Guru & Izin Cepat Anak',
-        icon: <MessageSquare className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-      {
-        href: '/portal/orang-tua/survei',
-        path: '/portal/orang-tua/survei',
-        label: 'Survei Evaluasi Semester',
-        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ['ORANG_TUA'],
-      },
-    ],
-  },
-  {
-    id: 'portal-gtk',
-    label: 'Aktivitas & Hak GTK',
-    icon: <Briefcase className="w-4 h-4" />,
-    items: [
-      {
-        href: '/portal/gtk/jadwal-mengajar',
-        path: '/portal/gtk/jadwal-mengajar',
-        label: 'Jadwal Mengajar Saya',
-        icon: <Calendar className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
-      },
-      {
-        href: '/portal/gtk/jadwal-piket',
-        path: '/portal/gtk/jadwal-piket',
-        label: 'Jadwal Piket GTK Saya',
-        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
-      },
-      {
-        href: '/portal/gtk/presensi-saya',
-        path: '/portal/gtk/presensi-saya',
-        label: 'Riwayat Presensi Saya',
-        icon: <MapPin className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
-      },
-      {
-        href: '/portal/gtk/tabungan',
-        path: '/portal/gtk/tabungan',
-        label: 'Tabungan Digital Saya',
-        icon: <PiggyBank className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
-      },
-      {
-        href: '/portal/gtk/honorarium',
-        path: '/portal/gtk/honorarium',
-        label: 'Slip Honorarium Saya',
-        icon: <Wallet className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
-      },
-      {
-        href: '/portal/gtk/persuratan',
-        path: '/portal/gtk/persuratan',
-        label: 'Layanan Surat & SK Saya',
-        icon: <FileText className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
-      },
-      {
-        href: '/portal/gtk/survei',
-        path: '/portal/gtk/survei',
-        label: 'Survei Evaluasi Semester',
-        icon: <ClipboardCheck className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.GTK_PERSONAL_VIEW,
-      },
-    ],
-  },
+
+  // =========================================================================
+  // 5. AKUN & KEAMANAN (Pengaturan Pribadi Pengguna)
+  // =========================================================================
   {
     id: 'akun',
-    label: 'Akun',
+    section: 'akun',
+    label: 'Akun & Keamanan',
     icon: <User className="w-4 h-4" />,
     items: [
       {
         href: '/portal/akun/profil',
         path: '/portal/akun/profil',
-        label: 'Profil',
+        label: 'Profil Akun',
         icon: <User className="w-3.5 h-3.5" />,
       },
       {
@@ -1218,27 +1402,6 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         path: '/portal/akun/notifikasi',
         label: 'Notifikasi & Preferensi',
         icon: <Bell className="w-3.5 h-3.5" />,
-      },
-      {
-        href: '/portal/notifikasi/kelola',
-        path: '/portal/notifikasi/kelola',
-        label: 'Broadcast & Analitik Push',
-        icon: <Bell className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.NOTIFIKASI_DASHBOARD,
-      },
-      {
-        href: '/portal/akun/manajemen-pengguna',
-        path: '/portal/akun/manajemen-pengguna',
-        label: 'Manajemen Pengguna',
-        icon: <ShieldCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'KEPALA_TU'],
-      },
-      {
-        href: '/portal/akun/monitoring-pwa',
-        path: '/portal/akun/monitoring-pwa',
-        label: 'Monitoring Instalasi PWA',
-        icon: <Smartphone className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.PWA_MONITORING_VIEW,
       },
       {
         href: '/portal/akun/kata-sandi',
@@ -1341,7 +1504,7 @@ export const PAGE_TITLES: Record<string, string> = {
   '/portal/keuangan/kas-rkas': 'Buku Kas Umum (BKU) & Anggaran BOS / RKAS',
   '/portal/sdm/gtk-kinerja': 'SDM GTK — Cuti, Riwayat, PKG & ID Card Digital',
   '/portal/layanan/bk/kasus': 'BK — Akumulasi Poin, SP1–SP3, Konseling & Home Visit',
-  '/portal/layanan/guru-wali/tahfidz': 'Guru Wali — Progress Tracker Tahfidz & Ujian Tasmi\'',
+  '/portal/layanan/guru-wali/tahfidz': "Guru Wali — Progress Tracker Tahfidz & Ujian Tasmi'",
   '/portal/layanan/ekstrakurikuler': 'Ekstrakurikuler & Portofolio Prestasi Siswa',
   '/portal/layanan/perpustakaan': 'Perpustakaan Digital (E-Library)',
   '/portal/layanan/perpustakaan/katalog': 'E-Library — Katalog & Tambah Buku',
@@ -1406,6 +1569,81 @@ export const PAGE_TITLES: Record<string, string> = {
   '/portal/gtk/survei': 'Survei Evaluasi Akhir Semester (GTK)',
 };
 
+export function matchesTeacherDutyRequirement(
+  req?: TeacherDutyRequirement,
+  teacherAssignments?: TeacherDutyContext | null
+): boolean {
+  if (!req || !teacherAssignments) return false;
+  switch (req) {
+    case 'PICKET':
+      return Boolean(teacherAssignments.isPicketTeacher);
+    case 'EXAM_SUPERVISOR':
+      return Boolean(teacherAssignments.isExamSupervisor);
+    case 'EXAM_COMMITTEE':
+      return Boolean(teacherAssignments.isExamCommittee);
+    case 'PICKET_OR_COMMITTEE':
+      return Boolean(
+        teacherAssignments.isPicketTeacher || teacherAssignments.isExamCommittee
+      );
+    case 'SUPERVISOR_OR_COMMITTEE':
+      return Boolean(
+        teacherAssignments.isExamSupervisor || teacherAssignments.isExamCommittee
+      );
+    default:
+      return false;
+  }
+}
+
+export function hasNavRuleAccess(
+  rule: NavAccessRule,
+  userRoles: readonly AppRole[],
+  teacherAssignments?: TeacherDutyContext | null
+): boolean {
+  if (userRoles.length === 0) return false;
+  if (!rule.allowedRoles && !rule.requireTeacherDuty) return true;
+  if (rule.allowedRoles && hasRolePermission(userRoles, rule.allowedRoles)) {
+    return true;
+  }
+  if (
+    rule.requireTeacherDuty &&
+    matchesTeacherDutyRequirement(rule.requireTeacherDuty, teacherAssignments)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function canAccessNavPathByRules(
+  targetPath: string,
+  userRoles: readonly AppRole[],
+  teacherAssignments?: TeacherDutyContext | null
+): boolean {
+  let matchedAnyNavRule = false;
+  for (const grp of ACCORDION_GROUPS) {
+    const grpAllowed = hasNavRuleAccess(grp, userRoles, teacherAssignments);
+    for (const it of grp.items) {
+      if (it.path === targetPath) {
+        matchedAnyNavRule = true;
+        if (grpAllowed && hasNavRuleAccess(it, userRoles, teacherAssignments)) {
+          return true;
+        }
+      }
+      if (it.children) {
+        const itAllowed = grpAllowed && hasNavRuleAccess(it, userRoles, teacherAssignments);
+        for (const ch of it.children) {
+          if (ch.path === targetPath) {
+            matchedAnyNavRule = true;
+            if (itAllowed && hasNavRuleAccess(ch, userRoles, teacherAssignments)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+  }
+  return !matchedAnyNavRule;
+}
+
 export function buildDynamicPenilaianGroups(
   taughtSubjects: TaughtSubjectMenu[] = []
 ): AccordionGroup[] {
@@ -1439,7 +1677,9 @@ export function buildDynamicPenilaianGroups(
 
     return {
       id: `penilaian-${sub.subjectId}`,
+      section: 'penilaian',
       label: `Penilaian ${sub.subjectName}`,
+      badge: 'Mapel',
       icon: <Award className="w-4 h-4" />,
       items: [
         {
@@ -1481,4 +1721,56 @@ export function buildDynamicPenilaianGroups(
       ],
     };
   });
+}
+
+export function buildVisibleAccordionGroups(params: {
+  userRoles: readonly AppRole[];
+  teacherAssignments?: TeacherDutyContext | null;
+  canAccessHref: (href?: string) => boolean;
+}): AccordionGroup[] {
+  const { userRoles, teacherAssignments, canAccessHref } = params;
+  if (userRoles.length === 0) return [];
+
+  const staticVisible = ACCORDION_GROUPS.filter((group) =>
+    hasNavRuleAccess(group, userRoles, teacherAssignments)
+  )
+    .map((group) => ({
+      ...group,
+      items: group.items
+        .filter(
+          (item) =>
+            hasNavRuleAccess(item, userRoles, teacherAssignments) &&
+            (!item.href || canAccessHref(item.href))
+        )
+        .map((item) =>
+          item.children
+            ? {
+                ...item,
+                children: item.children.filter(
+                  (ch) =>
+                    hasNavRuleAccess(ch, userRoles, teacherAssignments) &&
+                    (!ch.href || canAccessHref(ch.href))
+                ),
+              }
+            : item
+        )
+        .filter((item) => !item.children || item.children.length > 0),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  const dynamicPenilaian = buildDynamicPenilaianGroups(
+    teacherAssignments?.taughtSubjects || []
+  );
+
+  return [...staticVisible, ...dynamicPenilaian];
+}
+
+export function groupAccordionsBySection(
+  groups: readonly AccordionGroup[]
+): SidebarSection[] {
+  return SIDEBAR_SECTION_META.map((meta) => ({
+    id: meta.id,
+    label: meta.label,
+    groups: groups.filter((group) => group.section === meta.id),
+  })).filter((section) => section.groups.length > 0);
 }

@@ -292,6 +292,13 @@ describe('Auth & RBAC: Role Mapping & Portal Path Guard (rbac.ts)', () => {
     assert.equal(canAccessPortalPath('/portal/keuangan/spp/verifikasi-bukti', ['KEPALA_LEMBAGA']), false);
     assert.equal(canAccessPortalPath('/portal/penilaian/leger', ['WALI_KELAS']), true);
     assert.equal(canAccessPortalPath('/portal/penilaian/leger', ['GURU']), false);
+
+    // Ekstrakurikuler dibatasi sesuai peran yang diizinkan API (bukan UMUM / ALUMNI)
+    assert.equal(canAccessPortalPath('/portal/layanan/ekstrakurikuler', ['PEMBINA_EKSTRAKURIKULER']), true);
+    assert.equal(canAccessPortalPath('/portal/layanan/ekstrakurikuler', ['SISWA']), true);
+    assert.equal(canAccessPortalPath('/portal/layanan/ekstrakurikuler', ['ORANG_TUA']), true);
+    assert.equal(canAccessPortalPath('/portal/layanan/ekstrakurikuler', ['UMUM']), false);
+    assert.equal(canAccessPortalPath('/portal/layanan/ekstrakurikuler', ['ALUMNI']), false);
   });
 });
 

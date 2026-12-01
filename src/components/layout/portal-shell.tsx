@@ -43,13 +43,13 @@ import { deactivateCurrentDevicePush } from '@/lib/pwa/push-client';
 import { NotificationBell } from '@/components/notifications/notification-bell';
 import { MandatoryPushModal } from '@/components/notifications/mandatory-push-modal';
 import {
-  ACCORDION_GROUPS,
   MANDATORY_MOBILE_PWA_ROLES,
   PAGE_TITLES,
-  buildDynamicPenilaianGroups,
+  buildVisibleAccordionGroups,
+  canAccessNavPathByRules,
+  groupAccordionsBySection,
   type AccordionGroup,
   type NavItem,
-  type TeacherDutyRequirement,
 } from '@/config/portal-navigation';
 
 export function PortalShell({ children }: { children: React.ReactNode }) {
@@ -222,46 +222,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     setInstallGuideOpen(true);
   }
 
-  const matchesTeacherDuty = useCallback(
-    (req?: TeacherDutyRequirement): boolean => {
-      if (!req) return false;
-      const ta = user?.teacherAssignments;
-      if (!ta) return false;
-      switch (req) {
-        case 'PICKET':
-          return ta.isPicketTeacher;
-        case 'EXAM_SUPERVISOR':
-          return ta.isExamSupervisor;
-        case 'EXAM_COMMITTEE':
-          return ta.isExamCommittee;
-        case 'PICKET_OR_COMMITTEE':
-          return ta.isPicketTeacher || ta.isExamCommittee;
-        case 'SUPERVISOR_OR_COMMITTEE':
-          return ta.isExamSupervisor || ta.isExamCommittee;
-        default:
-          return false;
-      }
-    },
-    [user?.teacherAssignments]
-  );
-
-  const hasRoleAccess = useCallback(
-    (item: NavItem): boolean => {
-      if (!authLoaded || userRoles.length === 0) return false;
-      if (!item.allowedRoles && !item.requireTeacherDuty) return true;
-      if (item.allowedRoles && hasRolePermission(userRoles, item.allowedRoles)) {
-        return true;
-      }
-      if (item.requireTeacherDuty && matchesTeacherDuty(item.requireTeacherDuty)) {
-        return true;
-      }
-      return false;
-    },
-    [authLoaded, userRoles, matchesTeacherDuty]
-  );
-
   const canAccessCurrentView = useCallback(
     (targetPath: string): boolean => {
+      if (!authLoaded || userRoles.length === 0) return false;
       const ta = user?.teacherAssignments;
       const taughtSubjectIds = (ta?.taughtSubjects || []).map((s) => s.subjectId);
       if (
@@ -274,26 +237,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       ) {
         return false;
       }
-      let matchedAnyNavRule = false;
-      for (const grp of ACCORDION_GROUPS) {
-        for (const it of grp.items) {
-          if (it.path === targetPath) {
-            matchedAnyNavRule = true;
-            if (hasRoleAccess(it)) return true;
-          }
-          if (it.children) {
-            for (const ch of it.children) {
-              if (ch.path === targetPath) {
-                matchedAnyNavRule = true;
-                if (hasRoleAccess(it) && hasRoleAccess(ch)) return true;
-              }
-            }
-          }
-        }
-      }
-      return !matchedAnyNavRule;
+      return canAccessNavPathByRules(targetPath, userRoles, ta);
     },
-    [user?.teacherAssignments, userRoles, hasRoleAccess]
+    [authLoaded, user?.teacherAssignments, userRoles]
   );
 
   function isItemActive(item: NavItem): boolean {
@@ -306,11 +252,6 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     return false;
   }
 
-  const dynamicPenilaianGroups = useMemo(
-    () => buildDynamicPenilaianGroups(user?.teacherAssignments?.taughtSubjects || []),
-    [user?.teacherAssignments?.taughtSubjects]
-  );
-
   const canAccessMenuHref = useCallback(
     (href?: string): boolean => {
       if (!authLoaded || !user || userRoles.length === 0 || !href) return false;
@@ -321,26 +262,15 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   );
 
   const visibleGroups = useMemo(
-    () => [
-      ...ACCORDION_GROUPS.map((group) => ({
-        ...group,
-        items: group.items
-          .filter((item) => hasRoleAccess(item) && (!item.href || canAccessMenuHref(item.href)))
-          .map((item) =>
-            item.children
-              ? {
-                  ...item,
-                  children: item.children.filter(
-                    (ch) => hasRoleAccess(ch) && (!ch.href || canAccessMenuHref(ch.href))
-                  ),
-                }
-              : item
-          )
-          .filter((item) => !item.children || item.children.length > 0),
-      })).filter((g) => g.items.length > 0),
-      ...dynamicPenilaianGroups,
-    ],
-    [hasRoleAccess, canAccessMenuHref, dynamicPenilaianGroups]
+    () =>
+      authLoaded && user
+        ? buildVisibleAccordionGroups({
+            userRoles,
+            teacherAssignments: user.teacherAssignments,
+            canAccessHref: canAccessMenuHref,
+          })
+        : [],
+    [authLoaded, user, userRoles, canAccessMenuHref]
   );
 
   const commandItems: CommandPaletteItem[] = (() => {
@@ -412,6 +342,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       })
       .filter((g): g is AccordionGroup => g !== null);
   }, [visibleGroups, normalizedSearch]);
+
+  const filteredVisibleSections = useMemo(
+    () => groupAccordionsBySection(filteredVisibleGroups),
+    [filteredVisibleGroups]
+  );
 
   const currentChapterId = queryParams.chapterId;
   const currentClassroomId = queryParams.classroomId;
@@ -500,129 +435,152 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           </Link>
         )}
 
-        {/* Accordion Menu Groups */}
-        <div className="pt-1 space-y-1.5">
-          {filteredVisibleGroups.length === 0 ? (
+        {/* Accordion Menu Groups (Grouped by Functional & Role Sections) */}
+        <div className="pt-1 space-y-3">
+          {filteredVisibleSections.length === 0 ? (
             <p className="px-3 py-4 text-center text-[11px] text-slate-400">
               Menu tidak ditemukan.
             </p>
           ) : (
-            filteredVisibleGroups.map((group) => {
-              const hasActiveChild = group.items.some((item) => isItemActive(item));
-              const isOpen = normalizedSearch
-                ? true
-                : openGroups[group.id] ?? hasActiveChild;
+            filteredVisibleSections.map((section, sectionIndex) => (
+              <div
+                key={section.id}
+                className={sectionIndex > 0 ? 'pt-2 border-t border-slate-200/70 space-y-1.5' : 'space-y-1.5'}
+              >
+                <p className="px-3 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {section.label}
+                </p>
+                {section.groups.map((group) => {
+                  const hasActiveChild = group.items.some((item) => isItemActive(item));
+                  const isOpen = normalizedSearch
+                    ? true
+                    : openGroups[group.id] ?? hasActiveChild;
 
-              return (
-                <div key={group.id} className="rounded-xl overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup(group.id)}
-                    aria-expanded={isOpen}
-                    className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition ${hasActiveChild
-                      ? 'bg-emerald-50/90 text-emerald-800'
-                      : 'text-slate-700 hover:bg-white/80 hover:text-emerald-700'
-                      }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0 text-left">
-                      <span className="shrink-0">{group.icon}</span>
-                      <span className="text-left leading-snug">{group.label}</span>
-                    </span>
-                    {isOpen ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
+                  return (
+                    <div key={group.id} className="rounded-xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(group.id)}
+                        aria-expanded={isOpen}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition ${hasActiveChild
+                          ? 'bg-emerald-50/90 text-emerald-800'
+                          : 'text-slate-700 hover:bg-white/80 hover:text-emerald-700'
+                          }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0 text-left">
+                          <span className="shrink-0">{group.icon}</span>
+                          <span className="text-left leading-snug truncate">{group.label}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          {group.badge && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wide ${
+                                hasActiveChild
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              {group.badge}
+                            </span>
+                          )}
+                          {isOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )}
+                        </span>
+                      </button>
 
-                  {isOpen && (
-                    <div className="mt-1 ml-3 pl-3 border-l border-slate-200/80 space-y-1">
-                      {group.items.map((item) => {
-                        if (item.children && item.children.length > 0) {
-                          const subId = item.id || item.label;
-                          const hasActiveSubChild = item.children.some((c) => isItemActive(c));
-                          const isSubOpen = normalizedSearch
-                            ? true
-                            : openGroups[subId] ?? hasActiveSubChild;
+                      {isOpen && (
+                        <div className="mt-1 ml-3 pl-3 border-l border-slate-200/80 space-y-1">
+                          {group.items.map((item) => {
+                            if (item.children && item.children.length > 0) {
+                              const subId = item.id || item.label;
+                              const hasActiveSubChild = item.children.some((c) => isItemActive(c));
+                              const isSubOpen = normalizedSearch
+                                ? true
+                                : openGroups[subId] ?? hasActiveSubChild;
 
-                          return (
-                            <div key={subId} className="rounded-lg overflow-hidden">
-                              <button
-                                type="button"
-                                onClick={() => toggleGroup(subId)}
-                                className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition ${hasActiveSubChild
-                                  ? 'bg-emerald-50 text-emerald-800 font-semibold'
+                              return (
+                                <div key={subId} className="rounded-lg overflow-hidden">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleGroup(subId)}
+                                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition ${hasActiveSubChild
+                                      ? 'bg-emerald-50 text-emerald-800 font-semibold'
+                                      : 'text-slate-600 hover:bg-white/80 hover:text-emerald-700'
+                                      }`}
+                                  >
+                                    <span className="flex items-center gap-2 truncate">
+                                      {item.icon}
+                                      <span className="truncate">{item.label}</span>
+                                    </span>
+                                    {isSubOpen ? (
+                                      <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+                                    ) : (
+                                      <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                    )}
+                                  </button>
+
+                                  {isSubOpen && (
+                                    <div className="mt-1 ml-2.5 pl-2.5 border-l border-slate-200/80 space-y-0.5">
+                                      {item.children.map((subItem) => {
+                                        const subParams = subItem.href?.includes('?')
+                                          ? new URLSearchParams(subItem.href.split('?')[1])
+                                          : null;
+                                        const subHrefChapter = subParams?.get('chapterId') ?? null;
+                                        const subHrefClassroom = subParams?.get('classroomId') ?? null;
+                                        const isSubActive = subHrefChapter
+                                          ? pathname === subItem.path &&
+                                          currentChapterId === subHrefChapter &&
+                                          (!subHrefClassroom ||
+                                            !currentClassroomId ||
+                                            currentClassroomId === subHrefClassroom)
+                                          : pathname === subItem.path;
+                                        return (
+                                          <Link
+                                            key={subItem.href}
+                                            href={subItem.href || '#'}
+                                            onClick={() => setSidebarOpen(false)}
+                                            className={`flex items-center gap-2 px-2 py-1.5 rounded-lg text-[11px] font-medium transition ${isSubActive
+                                              ? 'bg-emerald-600 text-white shadow-xs font-semibold'
+                                              : 'text-slate-600 hover:bg-white/80 hover:text-emerald-700'
+                                              }`}
+                                          >
+                                            {subItem.icon}
+                                            <span className="truncate">{subItem.label}</span>
+                                          </Link>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            }
+
+                            const isActive = pathname === item.path;
+                            return (
+                              <Link
+                                key={item.href}
+                                href={item.href || '#'}
+                                onClick={() => setSidebarOpen(false)}
+                                className={`flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition ${isActive
+                                  ? 'bg-emerald-600 text-white shadow-xs font-semibold'
                                   : 'text-slate-600 hover:bg-white/80 hover:text-emerald-700'
                                   }`}
                               >
-                                <span className="flex items-center gap-2 truncate">
-                                  {item.icon}
-                                  <span className="truncate">{item.label}</span>
-                                </span>
-                                {isSubOpen ? (
-                                  <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
-                                ) : (
-                                  <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
-                                )}
-                              </button>
-
-                              {isSubOpen && (
-                                <div className="mt-1 ml-2.5 pl-2.5 border-l border-slate-200/80 space-y-0.5">
-                                  {item.children.map((subItem) => {
-                                    const subParams = subItem.href?.includes('?')
-                                      ? new URLSearchParams(subItem.href.split('?')[1])
-                                      : null;
-                                    const subHrefChapter = subParams?.get('chapterId') ?? null;
-                                    const subHrefClassroom = subParams?.get('classroomId') ?? null;
-                                    const isSubActive = subHrefChapter
-                                      ? pathname === subItem.path &&
-                                      currentChapterId === subHrefChapter &&
-                                      (!subHrefClassroom ||
-                                        !currentClassroomId ||
-                                        currentClassroomId === subHrefClassroom)
-                                      : pathname === subItem.path;
-                                    return (
-                                      <Link
-                                        key={subItem.href}
-                                        href={subItem.href || '#'}
-                                        onClick={() => setSidebarOpen(false)}
-                                        className={`flex items-center gap-2 px-2 py-1.5 rounded-lg text-[11px] font-medium transition ${isSubActive
-                                          ? 'bg-emerald-600 text-white shadow-xs font-semibold'
-                                          : 'text-slate-600 hover:bg-white/80 hover:text-emerald-700'
-                                          }`}
-                                      >
-                                        {subItem.icon}
-                                        <span className="truncate">{subItem.label}</span>
-                                      </Link>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        }
-
-                        const isActive = pathname === item.path;
-                        return (
-                          <Link
-                            key={item.href}
-                            href={item.href || '#'}
-                            onClick={() => setSidebarOpen(false)}
-                            className={`flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition ${isActive
-                              ? 'bg-emerald-600 text-white shadow-xs font-semibold'
-                              : 'text-slate-600 hover:bg-white/80 hover:text-emerald-700'
-                              }`}
-                          >
-                            {item.icon}
-                            <span>{item.label}</span>
-                          </Link>
-                        );
-                      })}
+                                {item.icon}
+                                <span>{item.label}</span>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              );
-            })
+                  );
+                })}
+              </div>
+            ))
           )}
         </div>
       </div>

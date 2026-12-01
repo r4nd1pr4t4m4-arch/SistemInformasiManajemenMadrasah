@@ -587,6 +587,30 @@ export const PERMISSIONS = {
     'STAF_TU',
     'KEPALA_TU',
   ] as AppRole[],
+  EKSTRAKURIKULER_VIEW: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KESISWAAN',
+    'WAKA_KURIKULUM',
+    'PEMBINA_EKSTRAKURIKULER',
+    'PEMBINA_OSIM',
+    'WALI_KELAS',
+    'GURU',
+    'SISWA',
+    'ORANG_TUA',
+  ] as AppRole[],
+  EKSTRAKURIKULER_STAFF_VIEW: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KESISWAAN',
+    'WAKA_KURIKULUM',
+    'PEMBINA_EKSTRAKURIKULER',
+    'PEMBINA_OSIM',
+    'WALI_KELAS',
+    'GURU',
+  ] as AppRole[],
 
   // Portal Siswa
   SISWA_BIODATA_VIEW: [
@@ -1000,6 +1024,7 @@ const EXACT_ROUTE_RULES: Record<string, AppRole[]> = {
   '/portal/keuangan/tabungan/aturan-fee': PERMISSIONS.TABUNGAN_MANAGE,
   '/portal/layanan/persuratan/template': PERMISSIONS.PERSURATAN_MANAGE,
   '/portal/layanan/perpustakaan/anggota': PERMISSIONS.PERPUSTAKAAN_VIEW,
+  '/portal/layanan/ekstrakurikuler': PERMISSIONS.EKSTRAKURIKULER_VIEW,
   '/portal/akun/monitoring-pwa': PERMISSIONS.PWA_MONITORING_VIEW,
   '/portal/cms/ppdb': PERMISSIONS.CMS_PPDB_VIEW,
   '/portal/cms/manajemen-ppdb': PERMISSIONS.CMS_PPDB_VIEW,
