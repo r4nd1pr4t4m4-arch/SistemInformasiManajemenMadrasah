@@ -12,7 +12,10 @@ import {
   createSurveySupabaseAdminClient,
   diagnoseSurveySupabaseKey,
 } from '@/lib/supabase/survey-admin';
-import { fetchAllSupabaseRows } from '@/lib/survei/server-service';
+import {
+  fetchAllSupabaseRows,
+  syncSurveyPeriodSchedules,
+} from '@/lib/survei/server-service';
 
 interface MonitoringRow {
   entityId: string;
@@ -61,6 +64,7 @@ export async function GET(request: NextRequest) {
   try {
     const mainDb = createSupabaseAdminClient();
     const surveyDb = createSurveySupabaseAdminClient();
+    await syncSurveyPeriodSchedules(surveyDb);
 
     const isFullScope = hasAnyRole(session, FULL_MONITORING_ROLES);
     const rawGroup = (

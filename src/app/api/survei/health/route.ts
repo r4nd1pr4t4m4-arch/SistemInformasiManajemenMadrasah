@@ -6,6 +6,7 @@ import {
   createSurveySupabaseAdminClient,
   diagnoseSurveySupabaseKey,
 } from '@/lib/supabase/survey-admin';
+import { syncSurveyPeriodSchedules } from '@/lib/survei/server-service';
 
 function isValidCronSecret(request: NextRequest): boolean {
   const expected =
@@ -62,6 +63,7 @@ export async function GET(request: NextRequest) {
   try {
     const startedAt = Date.now();
     const surveyDb = createSurveySupabaseAdminClient();
+    const scheduleSync = await syncSurveyPeriodSchedules(surveyDb);
 
     const [questionResult, periodResult] = await Promise.all([
       surveyDb
@@ -101,6 +103,7 @@ export async function GET(request: NextRequest) {
       questionBankCount: questionResult.count ?? 0,
       expectedQuestionBankCount: 108,
       openPeriodsCount: periodResult.count ?? 0,
+      scheduleSync,
       checkedAt: new Date().toISOString(),
     });
   } catch (err) {

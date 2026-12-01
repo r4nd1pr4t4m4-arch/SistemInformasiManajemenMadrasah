@@ -1046,6 +1046,13 @@ export default function ManajemenPeriodeSurveiPage() {
               />
             </div>
 
+            <p className="md:col-span-2 lg:col-span-4 text-[11px] text-slate-500">
+              Otomatisasi jadwal: periode <strong>DRAFT</strong> dengan Jadwal
+              Mulai akan otomatis aktif (<strong>OPEN</strong>) saat waktunya
+              tiba, dan periode <strong>OPEN</strong> akan otomatis ditutup (
+              <strong>CLOSED</strong>) setelah melewati Jadwal Selesai.
+            </p>
+
             <div className="min-w-0 md:col-span-2 flex items-center">
               <label className="flex w-full cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 sm:text-sm">
                 <input

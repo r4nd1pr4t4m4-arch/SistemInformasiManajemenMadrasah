@@ -11,7 +11,10 @@ import {
   createSurveySupabaseAdminClient,
   diagnoseSurveySupabaseKey,
 } from '@/lib/supabase/survey-admin';
-import { fetchAllSupabaseRows } from '@/lib/survei/server-service';
+import {
+  fetchAllSupabaseRows,
+  syncSurveyPeriodSchedules,
+} from '@/lib/survei/server-service';
 
 const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -88,6 +91,7 @@ export async function GET() {
     }
 
     const surveyDb = createSurveySupabaseAdminClient();
+    await syncSurveyPeriodSchedules(surveyDb);
 
     type PeriodCompletionRow = {
       period_id: string;
@@ -264,6 +268,7 @@ export async function POST(request: NextRequest) {
     }
 
     const surveyDb = createSurveySupabaseAdminClient();
+    await syncSurveyPeriodSchedules(surveyDb);
 
     // Cegah lebih dari 1 periode OPEN secara bersamaan
     if (payload.status === 'OPEN') {

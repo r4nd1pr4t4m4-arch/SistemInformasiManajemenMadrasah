@@ -983,3 +983,47 @@ export function evaluateSurveyReportAccessGate(params: {
     message,
   };
 }
+
+/**
+ * Mengevaluasi transisi status otomatis periode survei berdasarkan jadwal starts_at & ends_at:
+ * - OPEN -> CLOSED otomatis saat waktu sekarang >= ends_at.
+ * - DRAFT -> OPEN otomatis saat waktu sekarang >= starts_at, belum melewati ends_at,
+ *   dan tidak ada periode lain yang sedang OPEN.
+ * - CLOSED & ARCHIVED tidak pernah dibuka kembali secara otomatis (menghormati kontrol manual).
+ */
+export function evaluateSurveyPeriodScheduleTransition(params: {
+  status: SurveyPeriodStatus;
+  startsAt: string | null;
+  endsAt: string | null;
+  nowMs?: number;
+  hasOtherOpenPeriod?: boolean;
+}): SurveyPeriodStatus | null {
+  const now = params.nowMs ?? Date.now();
+  const startMs = params.startsAt ? Date.parse(params.startsAt) : Number.NaN;
+  const endMs = params.endsAt ? Date.parse(params.endsAt) : Number.NaN;
+  const hasValidStart = Number.isFinite(startMs);
+  const hasValidEnd = Number.isFinite(endMs);
+
+  if (params.status === 'OPEN') {
+    if (hasValidEnd && now >= endMs) {
+      return 'CLOSED';
+    }
+    return null;
+  }
+
+  if (params.status === 'DRAFT') {
+    if (!hasValidStart || now < startMs) {
+      return null;
+    }
+    if (hasValidEnd && now >= endMs) {
+      // Sudah melewati batas akhir sebelum sempat dibuka -> jangan dibuka
+      return null;
+    }
+    if (params.hasOtherOpenPeriod) {
+      return null;
+    }
+    return 'OPEN';
+  }
+
+  return null;
+}

@@ -11,7 +11,10 @@ import {
   createSurveySupabaseAdminClient,
   diagnoseSurveySupabaseKey,
 } from '@/lib/supabase/survey-admin';
-import { fetchAllSupabaseRows } from '@/lib/survei/server-service';
+import {
+  fetchAllSupabaseRows,
+  syncSurveyPeriodSchedules,
+} from '@/lib/survei/server-service';
 
 function avgNumbers(values: number[]): number | null {
   if (values.length === 0) return null;
@@ -71,6 +74,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const surveyDb = createSurveySupabaseAdminClient();
+    await syncSurveyPeriodSchedules(surveyDb);
     const mode =
       request.nextUrl.searchParams.get('mode') === 'raw' ? 'raw' : 'clean';
 

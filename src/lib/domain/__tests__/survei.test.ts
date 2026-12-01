@@ -25,6 +25,7 @@ import {
   detectStraightLining,
   evaluateCrossItemStraightLining,
   evaluateModuleQualityControl,
+  evaluateSurveyPeriodScheduleTransition,
   evaluateSurveyReportAccessGate,
   filterSurveyQuestionsForRespondent,
   isEligiblePeerReviewTarget,
@@ -495,5 +496,99 @@ describe('RBAC: Hak Akses Modul Survei Evaluasi 360° (rbac.ts)', () => {
     assert.equal(canAccessPortalPath('/portal/gtk/survei', ['GURU']), true);
     assert.equal(canAccessPortalPath('/portal/gtk/survei', ['STAF_TU']), true);
     assert.equal(canAccessPortalPath('/portal/gtk/survei', ['SISWA']), false);
+  });
+});
+
+describe('Domain: Otomatisasi Jadwal Periode Survei (survei.ts)', () => {
+  const tStart = '2026-12-01T08:00:00.000Z';
+  const tEnd = '2026-12-10T16:00:00.000Z';
+
+  it('mengaktifkan DRAFT menjadi OPEN saat masuk starts_at dan menutup OPEN menjadi CLOSED saat lewat ends_at', () => {
+    // Sebelum mulai -> tetap DRAFT
+    assert.equal(
+      evaluateSurveyPeriodScheduleTransition({
+        status: 'DRAFT',
+        startsAt: tStart,
+        endsAt: tEnd,
+        nowMs: Date.parse('2026-12-01T07:59:59.000Z'),
+      }),
+      null
+    );
+
+    // Tepat masuk waktu mulai -> otomatis OPEN
+    assert.equal(
+      evaluateSurveyPeriodScheduleTransition({
+        status: 'DRAFT',
+        startsAt: tStart,
+        endsAt: tEnd,
+        nowMs: Date.parse('2026-12-01T08:00:00.000Z'),
+      }),
+      'OPEN'
+    );
+
+    // Ada periode lain yang sudah OPEN -> jangan buka otomatis
+    assert.equal(
+      evaluateSurveyPeriodScheduleTransition({
+        status: 'DRAFT',
+        startsAt: tStart,
+        endsAt: tEnd,
+        nowMs: Date.parse('2026-12-02T08:00:00.000Z'),
+        hasOtherOpenPeriod: true,
+      }),
+      null
+    );
+
+    // DRAFT yang sudah lewat ends_at -> tidak boleh dibuka
+    assert.equal(
+      evaluateSurveyPeriodScheduleTransition({
+        status: 'DRAFT',
+        startsAt: tStart,
+        endsAt: tEnd,
+        nowMs: Date.parse('2026-12-11T00:00:00.000Z'),
+      }),
+      null
+    );
+
+    // OPEN sebelum ends_at -> tetap OPEN
+    assert.equal(
+      evaluateSurveyPeriodScheduleTransition({
+        status: 'OPEN',
+        startsAt: tStart,
+        endsAt: tEnd,
+        nowMs: Date.parse('2026-12-10T15:59:59.000Z'),
+      }),
+      null
+    );
+
+    // OPEN melewati ends_at -> otomatis CLOSED
+    assert.equal(
+      evaluateSurveyPeriodScheduleTransition({
+        status: 'OPEN',
+        startsAt: tStart,
+        endsAt: tEnd,
+        nowMs: Date.parse('2026-12-10T16:00:00.000Z'),
+      }),
+      'CLOSED'
+    );
+
+    // CLOSED & ARCHIVED tidak pernah dibuka kembali otomatis (kontrol manual tetap dihormati)
+    assert.equal(
+      evaluateSurveyPeriodScheduleTransition({
+        status: 'CLOSED',
+        startsAt: tStart,
+        endsAt: tEnd,
+        nowMs: Date.parse('2026-12-05T10:00:00.000Z'),
+      }),
+      null
+    );
+    assert.equal(
+      evaluateSurveyPeriodScheduleTransition({
+        status: 'ARCHIVED',
+        startsAt: tStart,
+        endsAt: tEnd,
+        nowMs: Date.parse('2026-12-05T10:00:00.000Z'),
+      }),
+      null
+    );
   });
 });

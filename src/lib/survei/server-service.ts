@@ -11,6 +11,7 @@ import {
   createSurveyQcStartToken,
   evaluateCrossItemStraightLining,
   evaluateModuleQualityControl,
+  evaluateSurveyPeriodScheduleTransition,
   filterSurveyQuestionsForRespondent,
   isEligiblePeerReviewTarget,
   selectBalancedSubjectsForStudent,
@@ -104,9 +105,91 @@ export interface ParentChildInfo {
   classroomName: string;
 }
 
+/**
+ * Menyinkronkan status periode survei berdasarkan jadwal starts_at & ends_at:
+ * 1. Menutup otomatis periode OPEN yang sudah melewati ends_at (-> CLOSED).
+ * 2. Membuka otomatis paling banyak 1 periode DRAFT yang sudah masuk starts_at
+ *    (dan belum lewat ends_at) jika tidak ada periode OPEN lain yang aktif.
+ */
+export async function syncSurveyPeriodSchedules(
+  surveyDb: SupabaseClient
+): Promise<{ autoClosedIds: string[]; autoOpenedIds: string[] }> {
+  const autoClosedIds: string[] = [];
+  const autoOpenedIds: string[] = [];
+
+  const { data: candidates, error } = await surveyDb
+    .from('survey_periods')
+    .select('id, status, starts_at, ends_at, created_at')
+    .in('status', ['OPEN', 'DRAFT'])
+    .order('starts_at', { ascending: true, nullsFirst: false })
+    .order('created_at', { ascending: false });
+
+  if (error || !candidates || candidates.length === 0) {
+    return { autoClosedIds, autoOpenedIds };
+  }
+
+  const nowMs = Date.now();
+  let remainingOpenCount = 0;
+
+  // Fase 1: Tutup otomatis periode OPEN yang sudah lewat ends_at
+  for (const row of candidates) {
+    if (row.status !== 'OPEN') continue;
+    const nextStatus = evaluateSurveyPeriodScheduleTransition({
+      status: 'OPEN',
+      startsAt: (row.starts_at as string | null) ?? null,
+      endsAt: (row.ends_at as string | null) ?? null,
+      nowMs,
+    });
+    if (nextStatus === 'CLOSED') {
+      const { error: closeErr } = await surveyDb
+        .from('survey_periods')
+        .update({ status: 'CLOSED' })
+        .eq('id', row.id)
+        .eq('status', 'OPEN');
+      if (!closeErr) {
+        autoClosedIds.push(row.id as string);
+      } else {
+        remainingOpenCount += 1;
+      }
+    } else {
+      remainingOpenCount += 1;
+    }
+  }
+
+  // Fase 2: Buka otomatis periode DRAFT yang sudah masuk starts_at (maks 1 OPEN)
+  if (remainingOpenCount === 0) {
+    for (const row of candidates) {
+      if (row.status !== 'DRAFT') continue;
+      const nextStatus = evaluateSurveyPeriodScheduleTransition({
+        status: 'DRAFT',
+        startsAt: (row.starts_at as string | null) ?? null,
+        endsAt: (row.ends_at as string | null) ?? null,
+        nowMs,
+        hasOtherOpenPeriod: remainingOpenCount > 0,
+      });
+      if (nextStatus === 'OPEN') {
+        const { error: openErr } = await surveyDb
+          .from('survey_periods')
+          .update({ status: 'OPEN' })
+          .eq('id', row.id)
+          .eq('status', 'DRAFT');
+        if (!openErr) {
+          autoOpenedIds.push(row.id as string);
+          remainingOpenCount += 1;
+          break;
+        }
+      }
+    }
+  }
+
+  return { autoClosedIds, autoOpenedIds };
+}
+
 export async function getActiveOpenSurveyPeriod(
   surveyDb: SupabaseClient
 ): Promise<ActiveSurveyPeriod | null> {
+  await syncSurveyPeriodSchedules(surveyDb);
+
   const { data } = await surveyDb
     .from('survey_periods')
     .select('*')
@@ -121,6 +204,8 @@ export async function getSurveyPeriodBySlug(
   surveyDb: SupabaseClient,
   slug: string
 ): Promise<ActiveSurveyPeriod | null> {
+  await syncSurveyPeriodSchedules(surveyDb);
+
   const { data } = await surveyDb
     .from('survey_periods')
     .select('*')
