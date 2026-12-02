@@ -9,6 +9,7 @@ export type StorageFolder =
   | 'gallery'
   | 'ebooks'
   | 'letters'
+  | 'tte-documents'
   | 'avatars'
   | 'student-documents'
   | 'institution-logos'

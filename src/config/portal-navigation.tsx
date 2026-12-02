@@ -1085,6 +1085,13 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         icon: <FileCheck2 className="w-3.5 h-3.5" />,
         allowedRoles: PERMISSIONS.PERSURATAN_MANAGE,
       },
+      {
+        href: '/portal/layanan/persuratan/tte',
+        path: '/portal/layanan/persuratan/tte',
+        label: 'TTE QR Code PDF',
+        icon: <QrCode className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.TTE_VIEW,
+      },
     ],
   },
   {
@@ -1501,6 +1508,7 @@ export const PAGE_TITLES: Record<string, string> = {
   '/portal/keuangan/honorarium/rekap': 'Honorarium — Generate & Rekap Slip',
   '/portal/layanan/persuratan': 'Persuratan, Arsip Digital & Kartu Pelajar',
   '/portal/layanan/persuratan/template': 'Persuratan — Custom Template & Mail Merge Massal',
+  '/portal/layanan/persuratan/tte': 'Persuratan — TTE QR Code PDF & Audit Log',
   '/portal/keuangan/kas-rkas': 'Buku Kas Umum (BKU) & Anggaran BOS / RKAS',
   '/portal/sdm/gtk-kinerja': 'SDM GTK — Cuti, Riwayat, PKG & ID Card Digital',
   '/portal/layanan/bk/kasus': 'BK — Akumulasi Poin, SP1–SP3, Konseling & Home Visit',

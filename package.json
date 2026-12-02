@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --import ./scripts/ts-test-loader.mjs --test src/lib/domain/__tests__/domain-and-rbac.test.ts src/lib/domain/__tests__/survei.test.ts",
+    "test": "node --import ./scripts/ts-test-loader.mjs --test src/lib/domain/__tests__/domain-and-rbac.test.ts src/lib/domain/__tests__/survei.test.ts src/lib/domain/__tests__/tte.test.ts",
     "r2:cors": "node scripts/configure-r2-cors.mjs",
     "push:vapid": "node scripts/generate-vapid.mjs",
     "survei:secrets": "node scripts/generate-survey-secrets.mjs"
@@ -33,6 +33,7 @@
     "next": "16.4.6",
     "nodemailer": "^10.6.0",
     "page-flip": "^2.0.7",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "react": "19.3.0",

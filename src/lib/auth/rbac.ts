@@ -490,6 +490,25 @@ export const PERMISSIONS = {
     'KEPALA_TU',
     'STAF_TU',
   ] as AppRole[],
+  TTE_VIEW: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'KEPALA_TU',
+    'STAF_TU',
+  ] as AppRole[],
+  TTE_REQUEST: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'KEPALA_TU',
+    'STAF_TU',
+  ] as AppRole[],
+  TTE_APPROVE_OR_REVOKE: [
+    'SUPERADMIN',
+    'KEPALA_LEMBAGA',
+    'KEPALA_TU',
+  ] as AppRole[],
   PERPUSTAKAAN_VIEW: [
     'SUPERADMIN',
     'OPERATOR',
@@ -1023,6 +1042,7 @@ const EXACT_ROUTE_RULES: Record<string, AppRole[]> = {
   '/portal/keuangan/tabungan/transaksi': PERMISSIONS.TABUNGAN_MANAGE,
   '/portal/keuangan/tabungan/aturan-fee': PERMISSIONS.TABUNGAN_MANAGE,
   '/portal/layanan/persuratan/template': PERMISSIONS.PERSURATAN_MANAGE,
+  '/portal/layanan/persuratan/tte': PERMISSIONS.TTE_VIEW,
   '/portal/layanan/perpustakaan/anggota': PERMISSIONS.PERPUSTAKAAN_VIEW,
   '/portal/layanan/ekstrakurikuler': PERMISSIONS.EKSTRAKURIKULER_VIEW,
   '/portal/akun/monitoring-pwa': PERMISSIONS.PWA_MONITORING_VIEW,

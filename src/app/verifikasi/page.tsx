@@ -4,9 +4,9 @@ import { PublicShell } from '@/components/layout/public-shell';
 import { VerifikasiClient } from '@/components/verifikasi/verifikasi-client';
 
 export const metadata: Metadata = {
-  title: 'Verifikasi Dokumen & QR Code — SIMMS',
+  title: 'Verifikasi Dokumen, TTE & QR Code — SIMMS',
   description:
-    'Periksa keaslian dokumen resmi lembaga (Slip Tabungan, SPP, Honorarium, Kartu Pelajar, E-Library, Rekap Absensi, Penilaian & Surat Resmi) melalui QR Code atau nomor referensi.',
+    'Periksa keaslian dokumen resmi lembaga (Surat Ber-TTE QR Code PDF, Slip Tabungan, SPP, Honorarium, Kartu Pelajar, E-Library, Rekap Absensi & Penilaian) melalui QR Code, nomor referensi, atau uji integritas SHA-256.',
 };
 
 function VerifikasiSkeleton() {

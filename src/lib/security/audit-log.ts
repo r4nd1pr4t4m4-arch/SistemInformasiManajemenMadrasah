@@ -10,7 +10,8 @@ export type AuditModule =
   | 'KEUANGAN_HONORARIUM'
   | 'PENILAIAN'
   | 'SDM'
-  | 'SURVEI_EVALUASI';
+  | 'SURVEI_EVALUASI'
+  | 'PERSURATAN_TTE';
 
 export interface RecordAuditLogInput {
   session: AuthenticatedSession;

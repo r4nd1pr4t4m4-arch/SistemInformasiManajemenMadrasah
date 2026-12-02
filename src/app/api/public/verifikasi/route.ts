@@ -497,6 +497,107 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // 10. TTE QR CODE PDF (TTE-YYYYMM-XXXXXX)
+  if (!docType || docType === 'TTE' || ref.toUpperCase().startsWith('TTE-')) {
+    const upperRef = ref.toUpperCase();
+    const safeRefLike = escapePostgrestLikeValue(upperRef);
+    const { data: tteDoc } = await supabase
+      .from('tte_documents')
+      .select(
+        'id, reference_code, letter_number, letter_date, subject, category, counterparty, signatory_scope, signatory_name, signatory_title, signatory_nip, status, allow_public_pdf_download, signed_pdf_sha256, approved_at, approved_by_name, revoked_at, revoked_by_name, revocation_reason, page_count'
+      )
+      .ilike('reference_code', safeRefLike)
+      .maybeSingle();
+
+    if (tteDoc) {
+      const { data: signerRows } = await supabase
+        .from('tte_document_signers')
+        .select('signer_order, signatory_name, signatory_title, signatory_nip, status, approved_at')
+        .eq('tte_document_id', tteDoc.id)
+        .order('signer_order', { ascending: true });
+
+      const multiSigners = Array.isArray(signerRows) ? signerRows : [];
+      const isSigned = tteDoc.status === 'SIGNED';
+      const isRevoked = tteDoc.status === 'REVOKED';
+      const statusLabel = isSigned
+        ? 'TERVERIFIKASI SAH (TTE RESMI)'
+        : isRevoked
+          ? 'DOKUMEN DICABUT / TIDAK BERLAKU'
+          : tteDoc.status === 'REJECTED'
+            ? 'PENGAJUAN TTE DITOLAK'
+            : 'MENUNGGU PERSETUJUAN TTE';
+
+      const signerDetailRows =
+        multiSigners.length > 1
+          ? multiSigners.map((s, idx) => ({
+              label: `Penandatangan #${idx + 1}`,
+              value: `${s.signatory_name} — ${s.signatory_title}${
+                s.signatory_nip ? ` (NIP. ${s.signatory_nip})` : ''
+              }${s.approved_at ? ` • Disetujui ${formatSafeDateTime(s.approved_at)}` : ` • ${s.status}`}`,
+            }))
+          : [
+              { label: 'Penandatangan', value: tteDoc.signatory_name || '-' },
+              { label: 'Jabatan Penandatangan', value: tteDoc.signatory_title || '-' },
+              ...(tteDoc.signatory_nip
+                ? [{ label: 'NIP Penandatangan', value: tteDoc.signatory_nip }]
+                : []),
+            ];
+
+      return NextResponse.json({
+        valid: isSigned,
+        documentType: 'TTE',
+        reference: tteDoc.reference_code,
+        title: `Surat Resmi Ber-TTE — ${tteDoc.subject}`,
+        statusLabel,
+        issuedAt: tteDoc.approved_at || tteDoc.letter_date,
+        details: [
+          { label: 'Kode Referensi TTE', value: tteDoc.reference_code },
+          { label: 'Nomor Surat', value: tteDoc.letter_number || '-' },
+          { label: 'Perihal', value: tteDoc.subject || '-' },
+          { label: 'Tanggal Surat', value: tteDoc.letter_date || '-' },
+          ...(tteDoc.counterparty
+            ? [{ label: 'Tujuan / Pihak Terkait', value: tteDoc.counterparty }]
+            : []),
+          ...signerDetailRows,
+          {
+            label: 'Waktu Pembubuhan TTE',
+            value: tteDoc.approved_at ? formatSafeDateTime(tteDoc.approved_at) : '-',
+          },
+          ...(isRevoked
+            ? [
+                {
+                  label: 'Waktu Pencabutan',
+                  value: formatSafeDateTime(tteDoc.revoked_at),
+                },
+                {
+                  label: 'Dicabut Oleh',
+                  value: tteDoc.revoked_by_name || '-',
+                },
+                {
+                  label: 'Alasan Pencabutan',
+                  value: tteDoc.revocation_reason || '-',
+                },
+              ]
+            : []),
+        ],
+        tteMeta: {
+          status: tteDoc.status,
+          signedPdfSha256: tteDoc.signed_pdf_sha256 || null,
+          allowPublicPdfDownload: Boolean(isSigned && tteDoc.allow_public_pdf_download),
+          pdfProxyUrl:
+            isSigned && tteDoc.allow_public_pdf_download
+              ? `/api/public/verifikasi/tte-pdf?ref=${encodeURIComponent(tteDoc.reference_code)}`
+              : null,
+          revokedAt: tteDoc.revoked_at || null,
+          revocationReason: tteDoc.revocation_reason || null,
+          signatoryName: tteDoc.signatory_name || '-',
+          signatoryTitle: tteDoc.signatory_title || '-',
+          pageCount: Number(tteDoc.page_count) || 1,
+        },
+      });
+    }
+  }
+
   return NextResponse.json(
     {
       valid: false,

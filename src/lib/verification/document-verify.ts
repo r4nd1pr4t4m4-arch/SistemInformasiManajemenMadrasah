@@ -7,7 +7,8 @@ export type VerifiableDocType =
   | 'KARTU_PERPUSTAKAAN'
   | 'REKAP_ABSENSI'
   | 'PENILAIAN'
-  | 'SURAT';
+  | 'SURAT'
+  | 'TTE';
 
 function normalizeOriginUrl(raw?: string | null): string {
   const trimmed = raw?.trim();
