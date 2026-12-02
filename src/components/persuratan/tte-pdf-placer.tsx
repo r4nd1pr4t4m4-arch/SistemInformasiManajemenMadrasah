@@ -16,9 +16,11 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_TTE_STAMP_CONFIG,
+  DEFAULT_TTE_VERIFICATION_BASE_URL,
   getEffectiveStampPlacements,
   MAX_TTE_PLACEMENTS,
   normalizeStampConfig,
+  normalizeTteVerificationBaseUrl,
   type TteFooterMode,
   type TteStampConfig,
   type TteStampPlacement,
@@ -181,7 +183,9 @@ export function TtePdfPlacer({
 
   const updatePlacements = (
     nextPlacements: TteStampPlacement[],
-    extra?: Partial<Pick<TteStampConfig, 'showFooter' | 'footerMode' | 'showLogo'>>
+    extra?: Partial<
+      Pick<TteStampConfig, 'showFooter' | 'footerMode' | 'showLogo' | 'verificationBaseUrl'>
+    >
   ) => {
     const normalized = normalizeStampConfig(
       {
@@ -193,6 +197,12 @@ export function TtePdfPlacer({
     );
     onChangeRef.current(normalized);
   };
+
+  const verificationBaseUrlValue =
+    stampConfig.verificationBaseUrl ?? DEFAULT_TTE_VERIFICATION_BASE_URL;
+  const previewVerificationDisplayUrl = normalizeTteVerificationBaseUrl(
+    verificationBaseUrlValue
+  ).replace(/^https?:\/\//i, '');
 
   // Cleanup PDF proxy saat komponen unmount
   useEffect(() => {
@@ -671,6 +681,28 @@ export function TtePdfPlacer({
               </select>
             )}
           </div>
+          <label className="block space-y-1 pt-1">
+            <span className="text-[11px] font-semibold text-slate-600 block">
+              URL Halaman Verifikasi (QR &amp; Catatan Kaki)
+            </span>
+            <input
+              type="text"
+              value={verificationBaseUrlValue}
+              onChange={(e) =>
+                onChange({
+                  ...stampConfig,
+                  verificationBaseUrl: e.target.value,
+                })
+              }
+              onBlur={(e) =>
+                updatePlacements(placements, {
+                  verificationBaseUrl: normalizeTteVerificationBaseUrl(e.target.value),
+                })
+              }
+              placeholder="sim-m.vercel.app/verifikasi"
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-mono text-slate-800 focus:bg-white focus:border-emerald-500 focus:outline-none"
+            />
+          </label>
         </div>
 
         {activePlacement && (
@@ -885,9 +917,13 @@ export function TtePdfPlacer({
 
           {/* Preview catatan kaki di bawah halaman */}
           {shouldShowFooterOnViewPage && (
-            <div className="absolute left-2 right-2 bottom-1 border-t border-slate-300 pt-0.5 text-[7px] sm:text-[8px] text-slate-500 truncate pointer-events-none bg-white/85 px-1">
+            <div className="absolute left-2 right-2 bottom-1 border-t border-slate-300 pt-0.5 text-[7px] sm:text-[8px] text-slate-600 leading-tight pointer-events-none bg-white/90 px-1">
               Dokumen ini ditandatangani secara elektronik ({institutionName || 'SIMMS'}).
-              Verifikasi keaslian melalui QR Code / halaman /verifikasi.
+              Verifikasi keaslian di{' '}
+              <span className="font-semibold text-emerald-700">
+                {previewVerificationDisplayUrl}
+              </span>{' '}
+              (Kode: TTE-YYYYMM-XXXXXX)
             </div>
           )}
         </div>

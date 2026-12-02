@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildTteVerificationLink,
   canUserApproveTte,
   canUserManageTtePassphrase,
   canUserRequestTte,
@@ -10,6 +11,7 @@ import {
   generateTteReferenceCode,
   getEffectiveStampPlacements,
   normalizeStampConfig,
+  normalizeTteVerificationBaseUrl,
   remapPlacementsAfterSignerRemoved,
 } from '../tte';
 
@@ -160,4 +162,20 @@ test('TTE multi-signer placement remapping and missing-signer detection', () => 
     [0, 0, 1]
   );
   assert.deepEqual(findMissingSignerIndices(remapped, 2, 3), []);
+});
+
+test('TTE configurable verificationBaseUrl normalization and link builder', () => {
+  assert.equal(normalizeTteVerificationBaseUrl(''), 'https://sim-m.vercel.app/verifikasi');
+  assert.equal(
+    normalizeTteVerificationBaseUrl('sim-m.vercel.app/verifikasi/'),
+    'https://sim-m.vercel.app/verifikasi'
+  );
+  assert.equal(
+    normalizeTteVerificationBaseUrl('https://madrasah.sch.id'),
+    'https://madrasah.sch.id/verifikasi'
+  );
+  assert.equal(
+    buildTteVerificationLink('TTE-202612-ABC123', 'sim-m.vercel.app/verifikasi'),
+    'https://sim-m.vercel.app/verifikasi?type=TTE&ref=TTE-202612-ABC123'
+  );
 });

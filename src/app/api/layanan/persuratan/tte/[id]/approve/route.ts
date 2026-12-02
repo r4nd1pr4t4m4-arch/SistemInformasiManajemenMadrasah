@@ -3,12 +3,13 @@ import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
-import { buildVerificationUrl } from '@/lib/verification/document-verify';
 import { dispatchNotification } from '@/lib/notifications/dispatcher';
 import {
+  buildTteVerificationLink,
   canUserApproveTte,
   getApprovalMethodLabel,
   getSignatoryScopeLabel,
+  normalizeStampConfig,
   type TteApprovalMethod,
   type TteSignatoryScope,
   type TteStampConfig,
@@ -310,16 +311,15 @@ export async function POST(
       .limit(1)
       .maybeSingle();
 
-    const originHeader =
-      inst?.website_url?.trim() ||
-      process.env.NEXT_PUBLIC_APP_URL?.trim() ||
-      request.nextUrl.origin;
+    const normalizedStampForUrl = normalizeStampConfig(
+      (doc.stamp_config || {}) as Partial<TteStampConfig>,
+      Number(doc.page_count) || 1
+    );
 
-    const verificationUrl = buildVerificationUrl({
-      ref: doc.reference_code,
-      type: 'TTE',
-      origin: originHeader,
-    });
+    const verificationUrl = buildTteVerificationLink(
+      doc.reference_code,
+      normalizedStampForUrl.verificationBaseUrl
+    );
 
     const sourcePdfBytes = await loadPdfBytesFromStorage({
       pdfUrl: doc.source_pdf_url,

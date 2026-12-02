@@ -52,6 +52,7 @@ const StampConfigSchema = z.object({
   heightPct: z.number().min(6).max(40).default(12),
   showFooter: z.boolean().default(true),
   footerMode: z.enum(['STAMPED_PAGES', 'ALL_PAGES']).optional().default('STAMPED_PAGES'),
+  verificationBaseUrl: z.string().trim().max(240).optional(),
   showLogo: z.boolean().default(true),
   placements: z.array(StampPlacementSchema).min(1).max(25).optional(),
 });

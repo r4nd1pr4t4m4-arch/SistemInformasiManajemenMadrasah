@@ -6,6 +6,7 @@ import { getR2ObjectBuffer, isR2Configured, uploadBufferToR2 } from '@/lib/stora
 import {
   getEffectiveStampPlacements,
   normalizeStampConfig,
+  normalizeTteVerificationBaseUrl,
   type TteStampConfig,
 } from '@/lib/domain/tte';
 
@@ -472,15 +473,24 @@ export async function stampPdfWithTte(input: StampPdfWithTteInput): Promise<{
         ? Array.from({ length: pageCount }, (_, i) => i)
         : Array.from(stampedPageIndices);
 
+    const normalizedBaseUrl = normalizeTteVerificationBaseUrl(config.verificationBaseUrl);
+    const displayBaseUrl = normalizedBaseUrl.replace(/^https?:\/\//i, '');
     const footerMsg = sanitizePdfWinAnsiText(
-      `Dokumen ini ditandatangani secara elektronik (${input.institutionName}). Verifikasi keaslian: ${input.verificationUrl}`
+      `Dokumen ini ditandatangani secara elektronik (${input.institutionName}). Verifikasi keaslian di ${displayBaseUrl} (Kode: ${input.referenceCode})`
     );
 
     for (const pageIdx of footerPageIndices) {
       const page = pdfDoc.getPage(pageIdx);
       const { width: pageWidth } = page.getSize();
       const marginX = 28;
-      const footerLineY = 22;
+      const footerLines = wrapTextToWidth(
+        footerMsg,
+        fontRegular,
+        6.3,
+        pageWidth - marginX * 2,
+        2
+      );
+      const footerLineY = footerLines.length > 1 ? 26 : 22;
 
       page.drawLine({
         start: { x: marginX, y: footerLineY },
@@ -489,20 +499,28 @@ export async function stampPdfWithTte(input: StampPdfWithTteInput): Promise<{
         color: rgb(0.8, 0.84, 0.88),
       });
 
-      const footerLines = wrapTextToWidth(
-        footerMsg,
-        fontRegular,
-        6.2,
-        pageWidth - marginX * 2,
-        1
-      );
-      if (footerLines[0]) {
+      if (footerLines.length === 1) {
         page.drawText(footerLines[0], {
           x: marginX,
           y: 12,
-          size: 6.2,
+          size: 6.3,
           font: fontRegular,
-          color: rgb(0.38, 0.44, 0.52),
+          color: rgb(0.35, 0.42, 0.5),
+        });
+      } else if (footerLines.length >= 2) {
+        page.drawText(footerLines[0], {
+          x: marginX,
+          y: 16.5,
+          size: 6.1,
+          font: fontRegular,
+          color: rgb(0.35, 0.42, 0.5),
+        });
+        page.drawText(footerLines[1], {
+          x: marginX,
+          y: 8.5,
+          size: 6.1,
+          font: fontBold,
+          color: rgb(0.04, 0.46, 0.35),
         });
       }
     }

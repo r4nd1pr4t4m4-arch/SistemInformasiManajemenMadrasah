@@ -62,6 +62,8 @@ export interface TteStampConfig {
   showFooter: boolean;
   /** Mode catatan kaki: hanya di halaman berstempel atau di semua halaman */
   footerMode?: TteFooterMode;
+  /** URL halaman verifikasi kustom (default: https://sim-m.vercel.app/verifikasi) */
+  verificationBaseUrl?: string;
   /** Tampilkan logo lembaga di tengah QR Code */
   showLogo: boolean;
   /** Daftar seluruh titik penempatan stempel TTE (mendukung multi-titik & multi-halaman) */
@@ -69,6 +71,36 @@ export interface TteStampConfig {
 }
 
 export const MAX_TTE_PLACEMENTS = 25;
+export const DEFAULT_TTE_VERIFICATION_BASE_URL = 'https://sim-m.vercel.app/verifikasi';
+
+export function normalizeTteVerificationBaseUrl(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return DEFAULT_TTE_VERIFICATION_BASE_URL;
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const withoutTrailingSlash = withProto.replace(/\/+$/, '');
+  try {
+    const parsed = new URL(withoutTrailingSlash);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (!cleanPath || cleanPath === '/') {
+      return `${parsed.origin}/verifikasi`;
+    }
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return DEFAULT_TTE_VERIFICATION_BASE_URL;
+  }
+}
+
+export function buildTteVerificationLink(
+  referenceCode: string,
+  baseUrl?: string | null
+): string {
+  const normalizedBase = normalizeTteVerificationBaseUrl(baseUrl);
+  const query = new URLSearchParams({
+    type: 'TTE',
+    ref: referenceCode.trim(),
+  });
+  return `${normalizedBase}?${query.toString()}`;
+}
 
 export const DEFAULT_TTE_STAMP_CONFIG: TteStampConfig = {
   pageNumber: 1,
@@ -78,6 +110,7 @@ export const DEFAULT_TTE_STAMP_CONFIG: TteStampConfig = {
   heightPct: 12,
   showFooter: true,
   footerMode: 'STAMPED_PAGES',
+  verificationBaseUrl: DEFAULT_TTE_VERIFICATION_BASE_URL,
   showLogo: true,
   placements: [
     {
@@ -264,6 +297,7 @@ export function normalizeStampConfig(
         ? input.showFooter
         : DEFAULT_TTE_STAMP_CONFIG.showFooter,
     footerMode: input?.footerMode === 'ALL_PAGES' ? 'ALL_PAGES' : 'STAMPED_PAGES',
+    verificationBaseUrl: normalizeTteVerificationBaseUrl(input?.verificationBaseUrl),
     showLogo:
       typeof input?.showLogo === 'boolean'
         ? input.showLogo
