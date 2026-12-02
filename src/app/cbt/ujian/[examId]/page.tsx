@@ -26,19 +26,21 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { CBT_QUESTION_TYPE_LABELS, type CbtQuestionType } from '@/lib/cbt/types';
-import {
-  prepareRichTextHtmlForRender,
-  stripHtmlToPlainText,
-} from '@/lib/security/rich-text';
+import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
 import {
   CbtMobileKeyboardButton,
   CbtMobileKeyboardDrawer,
   useIsMobileViewport,
 } from '@/components/cbt/cbt-mobile-keyboard';
 import { CbtClozeRenderer } from '@/components/cbt/cbt-cloze-renderer';
+import { CbtTrueFalseTable } from '@/components/cbt/cbt-true-false-table';
+import { CbtMatchingBoard } from '@/components/cbt/cbt-matching-board';
 import { extractClozeBlanksFromOptions } from '@/lib/domain/cbt';
 import { getStudentExamTheme } from '@/lib/cbt/exam-theme';
-import { validateStudentTextQuality } from '@/lib/cbt/answer-quality';
+import {
+  validatePgkSelection,
+  validateStudentTextQuality,
+} from '@/lib/cbt/answer-quality';
 
 interface ExamQuestion {
   id: string;
@@ -898,8 +900,35 @@ export default function CbtExamRunnerPage() {
     return null;
   }
 
+  function getQuestionPgkIssue(q: ExamQuestion): string | null {
+    if (q.question_type !== 'PG_KOMPLEKS' || !Array.isArray(q.options_json)) return null;
+    const a = answers[q.id];
+    const selectedIds = Array.isArray(a?.selectedOptionIds)
+      ? (a.selectedOptionIds as string[])
+      : [];
+    const res = validatePgkSelection(selectedIds, q.options_json.length);
+    return res.valid ? null : res.reason;
+  }
+
   async function handleFinishClick() {
-    // 1. Blokir pengumpulan jika ada jawaban Isian Singkat / Esai yang terdeteksi asal-asalan
+    // 1. Blokir pengumpulan jika ada soal PGK dengan hanya 1 opsi atau semua opsi dipilih
+    const invalidPgkAnswers = questions
+      .map((q, idx) => ({ idx, no: idx + 1, reason: getQuestionPgkIssue(q) }))
+      .filter((item): item is { idx: number; no: number; reason: string } => Boolean(item.reason));
+
+    if (invalidPgkAnswers.length > 0) {
+      const nums = invalidPgkAnswers.map((x) => `#${x.no}`).join(', ');
+      setCurrentIdx(invalidPgkAnswers[0].idx);
+      showAntiCheatNotice(
+        `Perbaiki pilihan Pilihan Ganda Kompleks pada soal ${nums} sebelum mengumpulkan ujian.`
+      );
+      window.alert(
+        `Tidak dapat mengumpulkan ujian karena pilihan Pilihan Ganda Kompleks belum memenuhi aturan pada soal nomor ${nums}.\n\nSoal #${invalidPgkAnswers[0].no}: ${invalidPgkAnswers[0].reason}\n\nSilakan perbaiki terlebih dahulu.`
+      );
+      return;
+    }
+
+    // 2. Blokir pengumpulan jika ada jawaban Isian Singkat / Esai yang terdeteksi asal-asalan
     const invalidAnswers = questions
       .map((q, idx) => ({ idx, no: idx + 1, reason: getQuestionTextQualityIssue(q) }))
       .filter((item): item is { idx: number; no: number; reason: string } => Boolean(item.reason));
@@ -1025,13 +1054,18 @@ export default function CbtExamRunnerPage() {
       ? currentClozeBlanks.find((b) => b.id === activeMobileBlank?.id) || currentClozeBlanks[0]
       : null;
   const currentTextQualityIssue = currentQ ? getQuestionTextQualityIssue(currentQ) : null;
+  const currentPgkIssue = currentQ ? getQuestionPgkIssue(currentQ) : null;
 
   return (
-    <div className={`min-h-screen ${examTheme.pageBg} flex flex-col select-none transition-colors`}>
+    <div
+      className={`min-h-screen ${
+        sepiaMode ? 'bg-[#f4ebd4]' : examTheme.pageBg
+      } flex flex-col select-none transition-colors`}
+    >
       {/* Sticky Exam Header */}
-      <header className={`sticky top-0 z-30 ${examTheme.headerBg} text-white px-4 py-3 shadow-sm`}>
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
-          <div className="min-w-0">
+      <header className={`sticky top-0 z-30 ${examTheme.headerBg} text-white px-3 sm:px-4 py-2.5 sm:py-3 shadow-sm`}>
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               <p className="text-sm font-extrabold truncate">{examTitle}</p>
               <span
@@ -1067,7 +1101,41 @@ export default function CbtExamRunnerPage() {
               {isOnline && savingState === 'SAVED' && ' · Tersimpan'}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
+            {/* Kontrol Aksesibilitas: Ukuran Font A- / A+ & Mode Sepia */}
+            <div className="inline-flex items-center rounded-xl bg-white/15 border border-white/20 overflow-hidden">
+              <button
+                type="button"
+                disabled={fontLevel <= 0}
+                onClick={() => changeFontLevel(-1)}
+                className="px-2 py-1.5 text-[11px] font-extrabold text-white hover:bg-white/15 disabled:opacity-35 transition"
+                title="Perkecil ukuran huruf"
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                disabled={fontLevel >= FONT_SIZE_CLASSES.length - 1}
+                onClick={() => changeFontLevel(1)}
+                className="px-2 py-1.5 text-[11px] font-extrabold text-white hover:bg-white/15 border-l border-white/20 disabled:opacity-35 transition"
+                title="Perbesar ukuran huruf"
+              >
+                A+
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={toggleSepiaMode}
+              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border transition ${
+                sepiaMode
+                  ? 'bg-amber-300 border-amber-200 text-amber-950'
+                  : 'bg-white/15 border-white/20 text-white hover:bg-white/25'
+              }`}
+              title="Mode nyaman mata (Sepia)"
+            >
+              <SunMedium className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Sepia</span>
+            </button>
             <div
               className={`px-3 py-1.5 rounded-xl font-mono text-sm font-extrabold inline-flex items-center gap-1.5 ${
                 remainingSec < 300 ? 'bg-rose-600 animate-pulse' : 'bg-white/15'
@@ -1153,17 +1221,17 @@ export default function CbtExamRunnerPage() {
       )}
 
       {/* Main Content */}
-      <main className="max-w-6xl w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
+      <main className="max-w-6xl w-full mx-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-w-0">
         {/* Question Card */}
         <div
           className={`${
             navOpen ? 'lg:col-span-9' : 'lg:col-span-12 max-w-4xl mx-auto w-full'
           } ${
             sepiaMode ? 'bg-[#fbf6ea] border-[#e4d7ba]' : 'bg-white border-slate-200'
-          } rounded-2xl border ${examTheme.cardTopBorder} p-5 sm:p-6 flex flex-col justify-between gap-6 shadow-xs transition-colors`}
+          } min-w-0 rounded-2xl border ${examTheme.cardTopBorder} p-4 sm:p-6 flex flex-col justify-between gap-6 shadow-xs transition-colors`}
         >
           {currentQ && (
-            <div className="space-y-4">
+            <div className="space-y-4 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/70">
                 <div className="flex items-center gap-2">
                   <span className={`px-2.5 py-1 rounded-lg ${examTheme.badgeBg} text-xs font-extrabold`}>
@@ -1174,40 +1242,6 @@ export default function CbtExamRunnerPage() {
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {/* Kontrol Ukuran Font A- / A+ & Mode Sepia */}
-                  <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden">
-                    <button
-                      type="button"
-                      disabled={fontLevel <= 0}
-                      onClick={() => changeFontLevel(-1)}
-                      className="px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
-                      title="Perkecil ukuran huruf"
-                    >
-                      A-
-                    </button>
-                    <button
-                      type="button"
-                      disabled={fontLevel >= FONT_SIZE_CLASSES.length - 1}
-                      onClick={() => changeFontLevel(1)}
-                      className="px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 border-l border-slate-200 disabled:opacity-35"
-                      title="Perbesar ukuran huruf"
-                    >
-                      A+
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={toggleSepiaMode}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border transition ${
-                      sepiaMode
-                        ? 'bg-amber-200/80 border-amber-400 text-amber-950'
-                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                    title="Mode nyaman mata (Sepia)"
-                  >
-                    <SunMedium className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Sepia</span>
-                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1333,9 +1367,11 @@ export default function CbtExamRunnerPage() {
                             void saveAnswer(currentQ.id, { selectedOptionId: opt.id });
                           }
                         }}
-                        className={`w-full text-left p-3.5 rounded-xl border text-sm transition flex items-start gap-3 cursor-pointer ${
+                        className={`w-full text-left p-3.5 rounded-xl border ${FONT_SIZE_CLASSES[fontLevel]} transition flex items-start gap-3 cursor-pointer ${
                           selected
                             ? examTheme.optionSelected
+                            : sepiaMode
+                            ? `bg-[#f7f0dc] border-[#dfd0b0] ${examTheme.optionHoverBorder} text-slate-800`
                             : `border-slate-200 ${examTheme.optionHoverBorder} text-slate-800`
                         }`}
                       >
@@ -1349,7 +1385,7 @@ export default function CbtExamRunnerPage() {
                         <div className="flex-1 min-w-0 space-y-2">
                           {opt.text && (
                             <div
-                              className="prose prose-sm max-w-none"
+                              className={`prose max-w-none ${FONT_SIZE_CLASSES[fontLevel]}`}
                               dangerouslySetInnerHTML={{
                                 __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
                               }}
@@ -1382,7 +1418,15 @@ export default function CbtExamRunnerPage() {
 
               {currentQ.question_type === 'PG_KOMPLEKS' && Array.isArray(currentQ.options_json) && (
                 <div className="space-y-2.5 pt-2">
-                  <p className="text-xs text-slate-500">Pilih satu atau lebih jawaban yang benar:</p>
+                  <p className="text-xs text-slate-600">
+                    Pilih <strong>minimal 2 jawaban</strong> yang benar (tidak diperbolehkan memilih hanya 1 opsi atau semua opsi):
+                  </p>
+                  {currentPgkIssue && (
+                    <div className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{currentPgkIssue}</span>
+                    </div>
+                  )}
                   {(
                     currentQ.options_json as Array<{
                       id: string;
@@ -1398,9 +1442,11 @@ export default function CbtExamRunnerPage() {
                     return (
                       <label
                         key={opt.id}
-                        className={`flex items-start gap-3 p-3.5 rounded-xl border text-sm cursor-pointer transition ${
+                        className={`flex items-start gap-3 p-3.5 rounded-xl border ${FONT_SIZE_CLASSES[fontLevel]} cursor-pointer transition ${
                           checked
                             ? examTheme.optionSelected
+                            : sepiaMode
+                            ? `bg-[#f7f0dc] border-[#dfd0b0] ${examTheme.optionHoverBorder}`
                             : `border-slate-200 ${examTheme.optionHoverBorder}`
                         }`}
                       >
@@ -1418,7 +1464,7 @@ export default function CbtExamRunnerPage() {
                         <div className="flex-1 min-w-0 space-y-2">
                           {opt.text && (
                             <div
-                              className="prose prose-sm max-w-none"
+                              className={`prose max-w-none ${FONT_SIZE_CLASSES[fontLevel]}`}
                               dangerouslySetInnerHTML={{
                                 __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
                               }}
@@ -1450,191 +1496,56 @@ export default function CbtExamRunnerPage() {
               )}
 
               {currentQ.question_type === 'BENAR_SALAH' && Array.isArray(currentQ.options_json) && (
-                <div className="space-y-2.5 pt-2">
-                  {(
-                    currentQ.options_json as Array<{
-                      id: string;
-                      text: string;
-                      imageUrl?: string | null;
-                      audioUrl?: string | null;
-                    }>
-                  ).map((st) => {
-                    const stMap = (currentAns.statements || {}) as Record<string, boolean>;
-                    const val = stMap[st.id];
-                    return (
-                      <div
-                        key={st.id}
-                        className="p-3.5 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
-                      >
-                        <div className="flex-1 min-w-0 space-y-2">
-                          {st.text && (
-                            <div
-                              className="prose prose-sm max-w-none text-slate-800"
-                              dangerouslySetInnerHTML={{
-                                __html: prepareRichTextHtmlForRender(st.text, 'inline'),
-                              }}
-                            />
-                          )}
-                          {st.imageUrl && (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={st.imageUrl}
-                              alt="Gambar pernyataan"
-                              onClick={() => {
-                                setZoomImg(st.imageUrl || null);
-                                setZoomScale(1);
-                              }}
-                              className="max-h-36 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
-                            />
-                          )}
-                          {st.audioUrl && <audio controls src={st.audioUrl} className="w-full max-w-sm h-8" />}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void saveAnswer(currentQ.id, {
-                                statements: { ...stMap, [st.id]: true },
-                              })
-                            }
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
-                              val === true
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-white text-slate-600 border-slate-300'
-                            }`}
-                          >
-                            Benar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void saveAnswer(currentQ.id, {
-                                statements: { ...stMap, [st.id]: false },
-                              })
-                            }
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
-                              val === false
-                                ? 'bg-rose-600 text-white border-rose-600'
-                                : 'bg-white text-slate-600 border-slate-300'
-                            }`}
-                          >
-                            Salah
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="pt-2">
+                  <CbtTrueFalseTable
+                    statements={
+                      currentQ.options_json as Array<{
+                        id: string;
+                        text: string;
+                        imageUrl?: string | null;
+                        audioUrl?: string | null;
+                      }>
+                    }
+                    values={(currentAns.statements || {}) as Record<string, boolean>}
+                    onChange={(nextStatements) =>
+                      void saveAnswer(currentQ.id, { statements: nextStatements })
+                    }
+                    onZoomImage={(url) => {
+                      setZoomImg(url || null);
+                      setZoomScale(1);
+                    }}
+                    fontClass={FONT_SIZE_CLASSES[fontLevel]}
+                    sepiaMode={sepiaMode}
+                  />
                 </div>
               )}
 
               {currentQ.question_type === 'MENJODOHKAN' && Array.isArray(currentQ.options_json) && (
-                <div className="space-y-3 pt-2">
-                  {(() => {
-                    const allItems = currentQ.options_json as Array<{
-                      id: string;
-                      left: string;
-                      right: string;
-                      isDistractor?: boolean;
-                      leftImageUrl?: string | null;
-                      leftAudioUrl?: string | null;
-                      rightImageUrl?: string | null;
-                      rightAudioUrl?: string | null;
-                    }>;
-                    const pairs = allItems.filter((p) => !p.isDistractor);
-                    const rightChoices = allItems
-                      .map((p, idx) => ({
-                        key: stripHtmlToPlainText(p.right) || p.id,
-                        label: stripHtmlToPlainText(p.right) || `Pilihan ${idx + 1}`,
-                        html: p.right,
-                        imageUrl: p.rightImageUrl,
-                        audioUrl: p.rightAudioUrl,
-                      }))
-                      .sort((a, b) => a.label.localeCompare(b.label, 'id'));
-                    const hasRightMedia = rightChoices.some((rc) => rc.imageUrl || rc.audioUrl);
-                    const chosenPairs = (currentAns.pairs || {}) as Record<string, string>;
-                    return (
-                      <>
-                        {hasRightMedia && (
-                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                            <p className="text-[11px] font-bold text-slate-600">
-                              Referensi Pilihan Pasangan Kanan:
-                            </p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              {rightChoices.map((rc) => (
-                                <div key={rc.key} className="p-2 rounded-lg bg-white border border-slate-200 space-y-1.5 text-xs">
-                                  <div
-                                    className="prose prose-xs max-w-none font-semibold"
-                                    dangerouslySetInnerHTML={{
-                                      __html: prepareRichTextHtmlForRender(rc.html || rc.label, 'inline'),
-                                    }}
-                                  />
-                                  {rc.imageUrl && (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img
-                                      src={rc.imageUrl}
-                                      alt={rc.label}
-                                      onClick={() => {
-                                        setZoomImg(rc.imageUrl || null);
-                                        setZoomScale(1);
-                                      }}
-                                      className="max-h-28 rounded border object-contain cursor-zoom-in"
-                                    />
-                                  )}
-                                  {rc.audioUrl && <audio controls src={rc.audioUrl} className="w-full h-7" />}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                        {pairs.map((p) => (
-                          <div
-                            key={p.id}
-                            className="p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3 items-start"
-                          >
-                            <div className="space-y-1.5 min-w-0">
-                              {p.left && (
-                                <div
-                                  className="prose prose-sm max-w-none font-medium text-slate-800"
-                                  dangerouslySetInnerHTML={{
-                                    __html: prepareRichTextHtmlForRender(p.left, 'inline'),
-                                  }}
-                                />
-                              )}
-                              {p.leftImageUrl && (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  src={p.leftImageUrl}
-                                  alt="Gambar kiri"
-                                  onClick={() => {
-                                    setZoomImg(p.leftImageUrl || null);
-                                    setZoomScale(1);
-                                  }}
-                                  className="max-h-32 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
-                                />
-                              )}
-                              {p.leftAudioUrl && <audio controls src={p.leftAudioUrl} className="w-full h-8" />}
-                            </div>
-                            <select
-                              value={chosenPairs[p.id] || ''}
-                              onChange={(e) =>
-                                void saveAnswer(currentQ.id, {
-                                  pairs: { ...chosenPairs, [p.id]: e.target.value },
-                                })
-                              }
-                              className="min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                            >
-                              <option value="">-- Pilih Pasangan --</option>
-                              {rightChoices.map((rc) => (
-                                <option key={rc.key} value={rc.key}>
-                                  {rc.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        ))}
-                      </>
-                    );
-                  })()}
+                <div className="pt-2">
+                  <CbtMatchingBoard
+                    items={
+                      currentQ.options_json as Array<{
+                        id: string;
+                        left: string;
+                        right: string;
+                        isDistractor?: boolean;
+                        leftImageUrl?: string | null;
+                        leftAudioUrl?: string | null;
+                        rightImageUrl?: string | null;
+                        rightAudioUrl?: string | null;
+                      }>
+                    }
+                    pairs={(currentAns.pairs || {}) as Record<string, string>}
+                    onChange={(nextPairs) =>
+                      void saveAnswer(currentQ.id, { pairs: nextPairs })
+                    }
+                    onZoomImage={(url) => {
+                      setZoomImg(url || null);
+                      setZoomScale(1);
+                    }}
+                    fontClass={FONT_SIZE_CLASSES[fontLevel]}
+                    sepiaMode={sepiaMode}
+                  />
                 </div>
               )}
 

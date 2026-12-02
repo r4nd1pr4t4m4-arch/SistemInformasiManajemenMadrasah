@@ -20,6 +20,7 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  SunMedium,
   X,
   ZoomIn,
   ZoomOut,
@@ -36,8 +37,17 @@ import {
   useIsMobileViewport,
 } from '@/components/cbt/cbt-mobile-keyboard';
 import { CbtClozeRenderer, type ClozeBlankKeyDef } from '@/components/cbt/cbt-cloze-renderer';
+import { CbtTrueFalseTable } from '@/components/cbt/cbt-true-false-table';
+import { CbtMatchingBoard } from '@/components/cbt/cbt-matching-board';
 import { CBT_EXAM_THEMES, getStudentExamTheme } from '@/lib/cbt/exam-theme';
-import { validateStudentTextQuality } from '@/lib/cbt/answer-quality';
+import {
+  validatePgkSelection,
+  validateStudentTextQuality,
+} from '@/lib/cbt/answer-quality';
+
+const FONT_SIZE_KEY = 'simms_cbt_exam_font_size';
+const SEPIA_MODE_KEY = 'simms_cbt_exam_sepia_mode';
+const FONT_SIZE_CLASSES = ['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl'] as const;
 
 interface PreviewQuestion {
   id: string;
@@ -100,13 +110,48 @@ export default function CbtExamPreviewPage() {
     null
   );
   const [previewThemeId, setPreviewThemeId] = useState<string>(() => getStudentExamTheme(examId).id);
+  const [fontLevel, setFontLevel] = useState<number>(1);
+  const [sepiaMode, setSepiaMode] = useState<boolean>(false);
 
   useEffect(() => {
     const id = window.setTimeout(() => {
       if (window.innerWidth >= 1024) setNavOpen(true);
+      try {
+        const savedFont = Number(window.localStorage.getItem(FONT_SIZE_KEY));
+        if (Number.isInteger(savedFont) && savedFont >= 0 && savedFont < FONT_SIZE_CLASSES.length) {
+          setFontLevel(savedFont);
+        }
+        setSepiaMode(window.localStorage.getItem(SEPIA_MODE_KEY) === '1');
+      } catch {
+        // ignore
+      }
     }, 0);
     return () => window.clearTimeout(id);
   }, []);
+
+  function changeFontLevel(delta: number) {
+    setFontLevel((prev) => {
+      const next = Math.max(0, Math.min(FONT_SIZE_CLASSES.length - 1, prev + delta));
+      try {
+        window.localStorage.setItem(FONT_SIZE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  function toggleSepiaMode() {
+    setSepiaMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SEPIA_MODE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
 
   const examTheme = useMemo(
     () => CBT_EXAM_THEMES.find((t) => t.id === previewThemeId) || CBT_EXAM_THEMES[0],
@@ -393,8 +438,22 @@ export default function CbtExamPreviewPage() {
     );
   }
 
+  const currentPgkIssue =
+    currentQ?.question_type === 'PG_KOMPLEKS' && Array.isArray(currentQ.options_json)
+      ? validatePgkSelection(
+          Array.isArray(currentAns.selectedOptionIds)
+            ? (currentAns.selectedOptionIds as string[])
+            : [],
+          currentQ.options_json.length
+        ).reason
+      : null;
+
   return (
-    <div className={`min-h-screen ${examTheme.pageBg} flex flex-col transition-colors`}>
+    <div
+      className={`min-h-screen ${
+        sepiaMode ? 'bg-[#f4ebd4]' : examTheme.pageBg
+      } flex flex-col transition-colors`}
+    >
       {/* Top Preview Mode Banner (Teacher/Admin Only) */}
       <div className="bg-amber-400 text-slate-950 px-4 py-2 border-b border-amber-500/40">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
@@ -449,9 +508,9 @@ export default function CbtExamPreviewPage() {
       </div>
 
       {/* Sticky Exam Header (Identik dengan tampilan siswa) */}
-      <header className={`sticky top-0 z-30 ${examTheme.headerBg} text-white px-4 py-3 shadow-sm`}>
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
-          <div className="min-w-0">
+      <header className={`sticky top-0 z-30 ${examTheme.headerBg} text-white px-3 sm:px-4 py-2.5 sm:py-3 shadow-sm`}>
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="min-w-0 flex-1">
             <p className="text-sm font-extrabold truncate">
               {examTitle}
               {subjectName ? ` — ${subjectName}` : ''}
@@ -460,7 +519,41 @@ export default function CbtExamPreviewPage() {
               Soal {currentIdx + 1} dari {questions.length} · Dijawab {answeredCount}/{questions.length} · Simulasi Lokal
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
+            {/* Kontrol Aksesibilitas: Ukuran Font A- / A+ & Mode Sepia */}
+            <div className="inline-flex items-center rounded-xl bg-white/15 border border-white/20 overflow-hidden">
+              <button
+                type="button"
+                disabled={fontLevel <= 0}
+                onClick={() => changeFontLevel(-1)}
+                className="px-2 py-1.5 text-[11px] font-extrabold text-white hover:bg-white/15 disabled:opacity-35 transition"
+                title="Perkecil ukuran huruf"
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                disabled={fontLevel >= FONT_SIZE_CLASSES.length - 1}
+                onClick={() => changeFontLevel(1)}
+                className="px-2 py-1.5 text-[11px] font-extrabold text-white hover:bg-white/15 border-l border-white/20 disabled:opacity-35 transition"
+                title="Perbesar ukuran huruf"
+              >
+                A+
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={toggleSepiaMode}
+              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border transition ${
+                sepiaMode
+                  ? 'bg-amber-300 border-amber-200 text-amber-950'
+                  : 'bg-white/15 border-white/20 text-white hover:bg-white/25'
+              }`}
+              title="Mode nyaman mata (Sepia)"
+            >
+              <SunMedium className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Sepia</span>
+            </button>
             <div
               className={`px-3 py-1.5 rounded-xl font-mono text-sm font-extrabold inline-flex items-center gap-1.5 ${
                 remainingSec < 300 ? 'bg-rose-600 animate-pulse' : 'bg-white/15'
@@ -494,15 +587,17 @@ export default function CbtExamPreviewPage() {
       </header>
 
       {/* Main Content */}
-      <main className="max-w-6xl w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
+      <main className={`max-w-6xl w-full mx-auto p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-w-0 ${sepiaMode ? 'bg-[#f4ebd4]' : ''}`}>
         {/* Question Card */}
         <div
           className={`${
             navOpen ? 'lg:col-span-9' : 'lg:col-span-12 max-w-4xl mx-auto w-full'
-          } bg-white rounded-2xl border border-slate-200 ${examTheme.cardTopBorder} p-5 sm:p-6 flex flex-col justify-between gap-6 shadow-xs`}
+          } ${
+            sepiaMode ? 'bg-[#fbf6ea] border-[#e4d7ba]' : 'bg-white border-slate-200'
+          } min-w-0 rounded-2xl border ${examTheme.cardTopBorder} p-4 sm:p-6 flex flex-col justify-between gap-6 shadow-xs transition-colors`}
         >
           {currentQ && (
-            <div className="space-y-4">
+            <div className="space-y-4 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className={`px-2.5 py-1 rounded-lg ${examTheme.badgeBg} text-xs font-extrabold`}>
@@ -538,7 +633,7 @@ export default function CbtExamPreviewPage() {
                 extractClozeBlanksFromOptions(currentQ.options_json).length > 0
               ) && (
                 <div
-                  className="prose prose-sm sm:prose-base max-w-none text-slate-900 leading-relaxed"
+                  className={`prose max-w-none text-slate-900 leading-relaxed ${FONT_SIZE_CLASSES[fontLevel]}`}
                   dangerouslySetInnerHTML={{
                     __html: prepareRichTextHtmlForRender(currentQ.content_html, 'block'),
                   }}
@@ -598,11 +693,13 @@ export default function CbtExamPreviewPage() {
                             saveSimAnswer(currentQ.id, { selectedOptionId: opt.id });
                           }
                         }}
-                        className={`w-full text-left p-3.5 rounded-xl border text-sm transition flex items-start gap-3 cursor-pointer ${
+                        className={`w-full text-left p-3.5 rounded-xl border ${FONT_SIZE_CLASSES[fontLevel]} transition flex items-start gap-3 cursor-pointer ${
                           selected
                             ? examTheme.optionSelected
                             : isKey
                             ? 'border-amber-400 bg-amber-50/70 text-slate-900 ring-1 ring-amber-400/50'
+                            : sepiaMode
+                            ? `bg-[#f7f0dc] border-[#dfd0b0] ${examTheme.optionHoverBorder} text-slate-800`
                             : `border-slate-200 ${examTheme.optionHoverBorder} text-slate-800`
                         }`}
                       >
@@ -621,7 +718,7 @@ export default function CbtExamPreviewPage() {
                           <div className="flex items-start justify-between gap-2">
                             {opt.text && (
                               <div
-                                className="prose prose-sm max-w-none flex-1"
+                                className={`prose max-w-none flex-1 ${FONT_SIZE_CLASSES[fontLevel]}`}
                                 dangerouslySetInnerHTML={{
                                   __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
                                 }}
@@ -660,7 +757,15 @@ export default function CbtExamPreviewPage() {
 
               {currentQ.question_type === 'PG_KOMPLEKS' && Array.isArray(currentQ.options_json) && (
                 <div className="space-y-2.5 pt-2">
-                  <p className="text-xs text-slate-500">Pilih satu atau lebih jawaban yang benar:</p>
+                  <p className="text-xs text-slate-600">
+                    Pilih <strong>minimal 2 jawaban</strong> yang benar (tidak diperbolehkan memilih hanya 1 opsi atau semua opsi):
+                  </p>
+                  {currentPgkIssue && (
+                    <div className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{currentPgkIssue}</span>
+                    </div>
+                  )}
                   {(
                     currentQ.options_json as Array<{
                       id: string;
@@ -680,11 +785,13 @@ export default function CbtExamPreviewPage() {
                     return (
                       <label
                         key={opt.id}
-                        className={`flex items-start gap-3 p-3.5 rounded-xl border text-sm cursor-pointer transition ${
+                        className={`flex items-start gap-3 p-3.5 rounded-xl border ${FONT_SIZE_CLASSES[fontLevel]} cursor-pointer transition ${
                           checked
                             ? examTheme.optionSelected
                             : isKey
                             ? 'border-amber-400 bg-amber-50/70'
+                            : sepiaMode
+                            ? `bg-[#f7f0dc] border-[#dfd0b0] ${examTheme.optionHoverBorder}`
                             : `border-slate-200 ${examTheme.optionHoverBorder}`
                         }`}
                       >
@@ -703,7 +810,7 @@ export default function CbtExamPreviewPage() {
                           <div className="flex items-start justify-between gap-2">
                             {opt.text && (
                               <div
-                                className="prose prose-sm max-w-none flex-1"
+                                className={`prose max-w-none flex-1 ${FONT_SIZE_CLASSES[fontLevel]}`}
                                 dangerouslySetInnerHTML={{
                                   __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
                                 }}
@@ -742,206 +849,105 @@ export default function CbtExamPreviewPage() {
 
               {currentQ.question_type === 'BENAR_SALAH' && Array.isArray(currentQ.options_json) && (
                 <div className="space-y-2.5 pt-2">
-                  {(
-                    currentQ.options_json as Array<{
-                      id: string;
-                      text: string;
-                      imageUrl?: string | null;
-                      audioUrl?: string | null;
-                    }>
-                  ).map((st) => {
-                    const stMap = (currentAns.statements || {}) as Record<string, boolean>;
-                    const val = stMap[st.id];
-                    const keyMap = (currentQ.answer_key_json?.statements || {}) as Record<string, boolean>;
-                    const keyVal = keyMap[st.id];
-                    return (
-                      <div
-                        key={st.id}
-                        className="p-3.5 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
-                      >
-                        <div className="flex-1 min-w-0 space-y-2">
-                          {st.text && (
-                            <div
-                              className="prose prose-sm max-w-none text-slate-800"
-                              dangerouslySetInnerHTML={{
-                                __html: prepareRichTextHtmlForRender(st.text, 'inline'),
-                              }}
-                            />
-                          )}
-                          {st.imageUrl && (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={st.imageUrl}
-                              alt="Gambar pernyataan"
-                              onClick={() => {
-                                setZoomImg(st.imageUrl || null);
-                                setZoomScale(1);
-                              }}
-                              className="max-h-36 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
-                            />
-                          )}
-                          {st.audioUrl && <audio controls src={st.audioUrl} className="w-full max-w-sm h-8" />}
-                          {showAnswerKey && typeof keyVal === 'boolean' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
-                              <KeyRound className="w-3 h-3" /> Kunci: {keyVal ? 'Benar' : 'Salah'}
+                  <CbtTrueFalseTable
+                    statements={
+                      currentQ.options_json as Array<{
+                        id: string;
+                        text: string;
+                        imageUrl?: string | null;
+                        audioUrl?: string | null;
+                      }>
+                    }
+                    values={(currentAns.statements || {}) as Record<string, boolean>}
+                    onChange={(nextStatements) =>
+                      saveSimAnswer(currentQ.id, { statements: nextStatements })
+                    }
+                    onZoomImage={(url) => {
+                      setZoomImg(url || null);
+                      setZoomScale(1);
+                    }}
+                    fontClass={FONT_SIZE_CLASSES[fontLevel]}
+                    sepiaMode={sepiaMode}
+                  />
+                  {showAnswerKey && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                      <p className="font-bold inline-flex items-center gap-1">
+                        <KeyRound className="w-3.5 h-3.5" /> Kunci Jawaban Benar/Salah:
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          currentQ.options_json as Array<{ id: string }>
+                        ).map((st, idx) => {
+                          const keyMap = (currentQ.answer_key_json?.statements ||
+                            {}) as Record<string, boolean>;
+                          const kv = keyMap[st.id];
+                          return (
+                            <span
+                              key={st.id}
+                              className="px-2 py-0.5 rounded-md bg-white border border-amber-300 font-semibold"
+                            >
+                              #{idx + 1}: {typeof kv === 'boolean' ? (kv ? 'Benar' : 'Salah') : '—'}
                             </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              saveSimAnswer(currentQ.id, {
-                                statements: { ...stMap, [st.id]: true },
-                              })
-                            }
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
-                              val === true
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-white text-slate-600 border-slate-300'
-                            }`}
-                          >
-                            Benar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              saveSimAnswer(currentQ.id, {
-                                statements: { ...stMap, [st.id]: false },
-                              })
-                            }
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
-                              val === false
-                                ? 'bg-rose-600 text-white border-rose-600'
-                                : 'bg-white text-slate-600 border-slate-300'
-                            }`}
-                          >
-                            Salah
-                          </button>
-                        </div>
+                          );
+                        })}
                       </div>
-                    );
-                  })}
+                    </div>
+                  )}
                 </div>
               )}
 
               {currentQ.question_type === 'MENJODOHKAN' && Array.isArray(currentQ.options_json) && (
                 <div className="space-y-3 pt-2">
-                  {(() => {
-                    const allItems = currentQ.options_json as Array<{
-                      id: string;
-                      left: string;
-                      right: string;
-                      isDistractor?: boolean;
-                      leftImageUrl?: string | null;
-                      leftAudioUrl?: string | null;
-                      rightImageUrl?: string | null;
-                      rightAudioUrl?: string | null;
-                    }>;
-                    const pairs = allItems.filter((p) => !p.isDistractor);
-                    const rightChoices = allItems
-                      .map((p, idx) => ({
-                        key: stripHtmlToPlainText(p.right) || p.id,
-                        label: stripHtmlToPlainText(p.right) || `Pilihan ${idx + 1}`,
-                        html: p.right,
-                        imageUrl: p.rightImageUrl,
-                        audioUrl: p.rightAudioUrl,
-                      }))
-                      .sort((a, b) => a.label.localeCompare(b.label, 'id'));
-                    const hasRightMedia = rightChoices.some((rc) => rc.imageUrl || rc.audioUrl);
-                    const chosenPairs = (currentAns.pairs || {}) as Record<string, string>;
-                    const keyPairs = (currentQ.answer_key_json?.pairs || {}) as Record<string, string>;
-                    return (
-                      <>
-                        {hasRightMedia && (
-                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                            <p className="text-[11px] font-bold text-slate-600">
-                              Referensi Pilihan Pasangan Kanan:
-                            </p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              {rightChoices.map((rc) => (
-                                <div key={rc.key} className="p-2 rounded-lg bg-white border border-slate-200 space-y-1.5 text-xs">
-                                  <div
-                                    className="prose prose-xs max-w-none font-semibold"
-                                    dangerouslySetInnerHTML={{
-                                      __html: prepareRichTextHtmlForRender(rc.html || rc.label, 'inline'),
-                                    }}
-                                  />
-                                  {rc.imageUrl && (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img
-                                      src={rc.imageUrl}
-                                      alt={rc.label}
-                                      onClick={() => {
-                                        setZoomImg(rc.imageUrl || null);
-                                        setZoomScale(1);
-                                      }}
-                                      className="max-h-28 rounded border object-contain cursor-zoom-in"
-                                    />
-                                  )}
-                                  {rc.audioUrl && <audio controls src={rc.audioUrl} className="w-full h-7" />}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                        {pairs.map((p) => (
-                          <div
-                            key={p.id}
-                            className="p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3 items-start"
-                          >
-                            <div className="space-y-1.5 min-w-0">
-                              {p.left && (
-                                <div
-                                  className="prose prose-sm max-w-none font-medium text-slate-800"
-                                  dangerouslySetInnerHTML={{
-                                    __html: prepareRichTextHtmlForRender(p.left, 'inline'),
-                                  }}
-                                />
-                              )}
-                              {p.leftImageUrl && (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  src={p.leftImageUrl}
-                                  alt="Gambar kiri"
-                                  onClick={() => {
-                                    setZoomImg(p.leftImageUrl || null);
-                                    setZoomScale(1);
-                                  }}
-                                  className="max-h-32 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
-                                />
-                              )}
-                              {p.leftAudioUrl && <audio controls src={p.leftAudioUrl} className="w-full h-8" />}
-                            </div>
-                            <div className="space-y-1.5">
-                              <select
-                                value={chosenPairs[p.id] || ''}
-                                onChange={(e) =>
-                                  saveSimAnswer(currentQ.id, {
-                                    pairs: { ...chosenPairs, [p.id]: e.target.value },
-                                  })
-                                }
-                                className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                              >
-                                <option value="">-- Pilih Pasangan --</option>
-                                {rightChoices.map((rc) => (
-                                  <option key={rc.key} value={rc.key}>
-                                    {rc.label}
-                                  </option>
-                                ))}
-                              </select>
-                              {showAnswerKey && (keyPairs[p.id] || p.right) && (
-                                <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 inline-flex items-center gap-1">
-                                  <KeyRound className="w-3 h-3 shrink-0" />
-                                  Kunci: {stripHtmlToPlainText(keyPairs[p.id] || p.right)}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </>
-                    );
-                  })()}
+                  <CbtMatchingBoard
+                    items={
+                      currentQ.options_json as Array<{
+                        id: string;
+                        left: string;
+                        right: string;
+                        isDistractor?: boolean;
+                        leftImageUrl?: string | null;
+                        leftAudioUrl?: string | null;
+                        rightImageUrl?: string | null;
+                        rightAudioUrl?: string | null;
+                      }>
+                    }
+                    pairs={(currentAns.pairs || {}) as Record<string, string>}
+                    onChange={(nextPairs) => saveSimAnswer(currentQ.id, { pairs: nextPairs })}
+                    onZoomImage={(url) => {
+                      setZoomImg(url || null);
+                      setZoomScale(1);
+                    }}
+                    fontClass={FONT_SIZE_CLASSES[fontLevel]}
+                    sepiaMode={sepiaMode}
+                  />
+                  {showAnswerKey && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                      <p className="font-bold inline-flex items-center gap-1">
+                        <KeyRound className="w-3.5 h-3.5" /> Kunci Pasangan Menjodohkan:
+                      </p>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {(
+                          currentQ.options_json as Array<{
+                            id: string;
+                            left: string;
+                            right: string;
+                            isDistractor?: boolean;
+                          }>
+                        )
+                          .filter((p) => !p.isDistractor)
+                          .map((p, idx) => {
+                            const keyPairs = (currentQ.answer_key_json?.pairs ||
+                              {}) as Record<string, string>;
+                            return (
+                              <li key={p.id}>
+                                <strong>{idx + 1}. {stripHtmlToPlainText(p.left)}</strong> →{' '}
+                                {stripHtmlToPlainText(keyPairs[p.id] || p.right)}
+                              </li>
+                            );
+                          })}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               )}
 

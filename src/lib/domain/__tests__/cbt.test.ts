@@ -19,7 +19,10 @@ import {
 } from '../../cbt/crypto';
 import { canAccessPortalPath } from '../../auth/rbac';
 import { CBT_EXAM_THEMES, getStudentExamTheme } from '../../cbt/exam-theme';
-import { validateStudentTextQuality } from '../../cbt/answer-quality';
+import {
+  validatePgkSelection,
+  validateStudentTextQuality,
+} from '../../cbt/answer-quality';
 import { renderLatexInHtml } from '../../cbt/latex-render';
 
 test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
@@ -519,4 +522,12 @@ test('renderLatexInHtml renders inline & display LaTeX via KaTeX without breakin
 
   const currency = renderLatexInHtml('<p>Harga buku $100 dan $250</p>');
   assert.equal(currency, '<p>Harga buku $100 dan $250</p>');
+});
+
+test('validatePgkSelection rejects single-option or all-options selections while allowing 2..(N-1)', () => {
+  assert.equal(validatePgkSelection([], 4).valid, true);
+  assert.equal(validatePgkSelection(['A'], 4).valid, false);
+  assert.equal(validatePgkSelection(['A', 'B'], 4).valid, true);
+  assert.equal(validatePgkSelection(['A', 'B', 'C'], 4).valid, true);
+  assert.equal(validatePgkSelection(['A', 'B', 'C', 'D'], 4).valid, false);
 });

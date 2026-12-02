@@ -253,3 +253,38 @@ export function validateStudentTextQuality(params: {
 
   return { valid: true, reason: null };
 }
+
+export interface PgkValidationResult {
+  valid: boolean;
+  reason: string | null;
+}
+
+/**
+ * Validasi jawaban Pilihan Ganda Kompleks (PGK):
+ * - 0 opsi dipilih -> belum dijawab (valid agar tidak mengganggu sebelum memilih)
+ * - 1 opsi dipilih -> tidak valid (minimal 2 opsi)
+ * - Semua opsi dipilih (ketika totalOptions >= 2) -> tidak valid
+ */
+export function validatePgkSelection(
+  selectedIds: string[],
+  totalOptions: number
+): PgkValidationResult {
+  const uniqueCount = new Set(selectedIds.filter(Boolean)).size;
+  if (uniqueCount === 0) {
+    return { valid: true, reason: null };
+  }
+  if (uniqueCount === 1) {
+    return {
+      valid: false,
+      reason:
+        'Soal Pilihan Ganda Kompleks tidak boleh hanya memilih 1 opsi. Pilih minimal 2 opsi jawaban.',
+    };
+  }
+  if (totalOptions >= 2 && uniqueCount >= totalOptions) {
+    return {
+      valid: false,
+      reason: `Tidak diperbolehkan memilih semua (${totalOptions}) opsi jawaban pada Pilihan Ganda Kompleks.`,
+    };
+  }
+  return { valid: true, reason: null };
+}
