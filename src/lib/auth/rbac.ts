@@ -903,6 +903,52 @@ export const PERMISSIONS = {
     'OPERATOR',
     'KEPALA_LEMBAGA',
   ] as AppRole[],
+
+  // Ujian & CBT (DB-3)
+  CBT_DASHBOARD_VIEW: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'KEPALA_TU',
+    'STAF_TU',
+    'GURU',
+    'WALI_KELAS',
+  ] as AppRole[],
+  CBT_ADMIN_MANAGE: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'WAKA_KURIKULUM',
+    'KEPALA_TU',
+    'STAF_TU',
+  ] as AppRole[],
+  CBT_PESERTA_MANAGE: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_TU',
+    'STAF_TU',
+  ] as AppRole[],
+  CBT_TEACHER_MANAGE: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'WAKA_KURIKULUM',
+    'GURU',
+    'WALI_KELAS',
+  ] as AppRole[],
+  CBT_MONITOR_VIEW: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'KEPALA_TU',
+    'STAF_TU',
+    'GURU',
+    'WALI_KELAS',
+  ] as AppRole[],
+  CBT_CONFIG_MANAGE: [
+    'SUPERADMIN',
+    'OPERATOR',
+  ] as AppRole[],
 };
 
 export function hasRolePermission(
@@ -1057,9 +1103,19 @@ const EXACT_ROUTE_RULES: Record<string, AppRole[]> = {
   '/portal/siswa/survei': ['SISWA', 'SUPERADMIN'],
   '/portal/orang-tua/survei': ['ORANG_TUA', 'SUPERADMIN'],
   '/portal/gtk/survei': PERMISSIONS.GTK_PERSONAL_VIEW,
+  '/portal/cbt': PERMISSIONS.CBT_DASHBOARD_VIEW,
+  '/portal/cbt/peserta': PERMISSIONS.CBT_PESERTA_MANAGE,
+  '/portal/cbt/ujian': PERMISSIONS.CBT_TEACHER_MANAGE,
+  '/portal/cbt/bank-soal': PERMISSIONS.CBT_TEACHER_MANAGE,
+  '/portal/cbt/media': PERMISSIONS.CBT_TEACHER_MANAGE,
+  '/portal/cbt/monitoring': PERMISSIONS.CBT_MONITOR_VIEW,
+  '/portal/cbt/nilai': PERMISSIONS.CBT_TEACHER_MANAGE,
+  '/portal/cbt/analisis': PERMISSIONS.CBT_TEACHER_MANAGE,
+  '/portal/cbt/pengaturan': PERMISSIONS.CBT_DASHBOARD_VIEW,
 };
 
 const PREFIX_ROUTE_RULES: Array<[string, AppRole[]]> = [
+  ['/portal/cbt', PERMISSIONS.CBT_DASHBOARD_VIEW],
   ['/portal/survei', PERMISSIONS.SURVEI_MONITOR_PARTICIPATION],
   ['/portal/cms', PERMISSIONS.CMS_VIEW],
   ['/portal/akademik/buku-induk', PERMISSIONS.BUKU_INDUK_PAGE_VIEW],

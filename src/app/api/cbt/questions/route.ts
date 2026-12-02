@@ -1,0 +1,507 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
+import { apiErrorResponse } from '@/lib/security/api-error';
+import {
+  createCbtSupabaseAdminClient,
+  diagnoseCbtSupabaseKey,
+} from '@/lib/supabase/cbt-admin';
+import { logCbtAdminActivity } from '@/lib/cbt/audit';
+import { assertCanAccessCbtExam } from '@/lib/cbt/access';
+import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import {
+  isSameScopeParallelExamCopy,
+  validateMasterBankImportQuota,
+  validateQuestionAgainstQuotas,
+} from '@/lib/domain/cbt';
+import type { CbtQuestionType } from '@/lib/cbt/types';
+
+const SingleQuestionSchema = z.object({
+  id: z.string().uuid().optional(),
+  exam_id: z.string().uuid(),
+  question_type: z.enum(['PG', 'PG_KOMPLEKS', 'BENAR_SALAH', 'MENJODOHKAN', 'ISIAN_SINGKAT', 'ESAI']),
+  order_no: z.number().int().min(1).optional(),
+  content_html: z.string().min(1),
+  media_url: z.string().nullable().optional(),
+  audio_url: z.string().nullable().optional(),
+  options_json: z.unknown().default([]),
+  answer_key_json: z.record(z.string(), z.unknown()).default({}),
+  essay_rubric: z.string().nullable().optional(),
+  essay_min_chars: z.number().int().min(0).default(0),
+  weight: z.number().min(0.1).max(100).default(2),
+  is_required: z.boolean().default(true),
+  kd_tp: z.string().trim().max(240).nullable().optional(),
+  cognitive_level: z.enum(['L1', 'L2', 'L3']).nullable().optional(),
+  max_audio_plays: z.number().int().min(0).max(20).optional(),
+});
+
+const BulkInsertSchema = z.object({
+  action: z.literal('BULK_INSERT'),
+  exam_id: z.string().uuid(),
+  questions: z.array(SingleQuestionSchema.omit({ exam_id: true, id: true })).min(1),
+});
+
+const CopyQuestionsSchema = z.object({
+  action: z.literal('COPY_FROM_EXAM'),
+  source_exam_id: z.string().uuid(),
+  target_exam_id: z.string().uuid(),
+});
+
+export async function GET(request: NextRequest) {
+  const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
+  if (errorResponse || !session) return errorResponse!;
+
+  const diag = diagnoseCbtSupabaseKey();
+  if (!diag.ok) {
+    return NextResponse.json({ ok: false, configured: false, message: diag.message, questions: [] });
+  }
+
+  try {
+    const { searchParams } = new URL(request.url);
+    const examId = searchParams.get('exam_id');
+    if (!examId) {
+      return NextResponse.json({ error: 'Parameter exam_id wajib disertakan.' }, { status: 400 });
+    }
+
+    const cbtDb = createCbtSupabaseAdminClient();
+    const access = await assertCanAccessCbtExam(cbtDb, session, examId, 'MANAGE');
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.reason }, { status: 403 });
+    }
+    const { data, error } = await cbtDb
+      .from('cbt_questions')
+      .select('*')
+      .eq('exam_id', examId)
+      .order('order_no', { ascending: true })
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      return apiErrorResponse(error, 'Gagal memuat daftar soal.', 500, 'GET /api/cbt/questions');
+    }
+
+    return NextResponse.json({ ok: true, configured: true, questions: data || [] });
+  } catch (err) {
+    return apiErrorResponse(err, 'Gagal memuat daftar soal.', 500, 'GET /api/cbt/questions');
+  }
+}
+
+export async function POST(request: NextRequest) {
+  const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
+  if (errorResponse || !session) return errorResponse!;
+
+  const diag = diagnoseCbtSupabaseKey();
+  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+
+  try {
+    const body = await request.json();
+    const cbtDb = createCbtSupabaseAdminClient();
+
+    // 1. Copy from another exam
+    const copyParsed = CopyQuestionsSchema.safeParse(body);
+    if (copyParsed.success) {
+      const { source_exam_id, target_exam_id } = copyParsed.data;
+      const targetAccess = await assertCanAccessCbtExam(cbtDb, session, target_exam_id, 'MANAGE');
+      if (!targetAccess.allowed) {
+        return NextResponse.json({ error: targetAccess.reason }, { status: 403 });
+      }
+      const [
+        { data: srcQuestions, error: srcErr },
+        { data: sourceExam },
+        { data: targetExam },
+        { data: existingRows },
+      ] = await Promise.all([
+        cbtDb.from('cbt_questions').select('*').eq('exam_id', source_exam_id).order('order_no'),
+        cbtDb
+          .from('cbt_exams')
+          .select('academic_year_id, subject_id, classroom_ids')
+          .eq('id', source_exam_id)
+          .maybeSingle(),
+        cbtDb
+          .from('cbt_exams')
+          .select('academic_year_id, subject_id, classroom_ids, type_quotas')
+          .eq('id', target_exam_id)
+          .maybeSingle(),
+        cbtDb
+          .from('cbt_questions')
+          .select('question_type, is_imported_bank')
+          .eq('exam_id', target_exam_id),
+      ]);
+      if (srcErr) return apiErrorResponse(srcErr, 'Gagal membaca soal sumber.', 500, 'POST /api/cbt/questions');
+      if (!srcQuestions || srcQuestions.length === 0) {
+        return NextResponse.json({ error: 'Ujian sumber tidak memiliki soal.' }, { status: 400 });
+      }
+
+      // Cek apakah salin paralel (tahun pelajaran, semester, mapel, & tingkat kelas SAMA -> boleh 100%)
+      let sameScopeParallel = false;
+      if (sourceExam && targetExam && isSupabaseAdminConfigured()) {
+        const mainDb = createSupabaseAdminClient();
+        const yearIds = Array.from(
+          new Set([sourceExam.academic_year_id, targetExam.academic_year_id].filter(Boolean))
+        ) as string[];
+        const srcClsIds = Array.isArray(sourceExam.classroom_ids)
+          ? (sourceExam.classroom_ids as string[])
+          : [];
+        const tgtClsIds = Array.isArray(targetExam.classroom_ids)
+          ? (targetExam.classroom_ids as string[])
+          : [];
+        const allClsIds = Array.from(new Set([...srcClsIds, ...tgtClsIds]));
+
+        const [{ data: years }, { data: classrooms }] = await Promise.all([
+          yearIds.length > 0
+            ? mainDb.from('academic_years').select('id, semester').in('id', yearIds)
+            : Promise.resolve({ data: [] }),
+          allClsIds.length > 0
+            ? mainDb.from('classrooms').select('id, grade_level').in('id', allClsIds)
+            : Promise.resolve({ data: [] }),
+        ]);
+
+        const yearSemMap = new Map(
+          (years || []).map((y) => [y.id as string, String(y.semester || '')])
+        );
+        const clsGradeMap = new Map(
+          (classrooms || []).map((c) => [c.id as string, String(c.grade_level || '')])
+        );
+
+        sameScopeParallel = isSameScopeParallelExamCopy({
+          sourceAcademicYearId: (sourceExam.academic_year_id as string | null) ?? null,
+          targetAcademicYearId: (targetExam.academic_year_id as string | null) ?? null,
+          sourceSemester: sourceExam.academic_year_id
+            ? yearSemMap.get(sourceExam.academic_year_id as string) || null
+            : null,
+          targetSemester: targetExam.academic_year_id
+            ? yearSemMap.get(targetExam.academic_year_id as string) || null
+            : null,
+          sourceSubjectId: (sourceExam.subject_id as string | null) ?? null,
+          targetSubjectId: (targetExam.subject_id as string | null) ?? null,
+          sourceGradeLevels: srcClsIds.map((id) => clsGradeMap.get(id) || '').filter(Boolean),
+          targetGradeLevels: tgtClsIds.map((id) => clsGradeMap.get(id) || '').filter(Boolean),
+        });
+      }
+
+      const existingCountByType: Record<string, number> = {};
+      const existingImportedByType: Record<string, number> = {};
+      for (const r of existingRows || []) {
+        const qt = String(r.question_type || 'PG');
+        existingCountByType[qt] = (existingCountByType[qt] || 0) + 1;
+        if (r.is_imported_bank) {
+          existingImportedByType[qt] = (existingImportedByType[qt] || 0) + 1;
+        }
+      }
+
+      for (let i = 0; i < srcQuestions.length; i += 1) {
+        const sq = srcQuestions[i];
+        const qt = sq.question_type as CbtQuestionType;
+        // Jika lintas semester/tahun pelajaran, seluruh soal salinan dianggap impor bank (batas 50%);
+        // Jika paralel (semester, tahun pelajaran, tingkat, & mapel sama), warisi status is_imported_bank dari soal sumber.
+        const countsAsImported = sameScopeParallel ? Boolean(sq.is_imported_bank) : true;
+        if (countsAsImported) {
+          const impErr = validateMasterBankImportQuota({
+            questionType: qt,
+            typeQuotas: targetExam?.type_quotas,
+            existingImportedForType: existingImportedByType[qt] || 0,
+            addingImportedCount: 1,
+          });
+          if (impErr) {
+            return NextResponse.json(
+              {
+                error: sameScopeParallel
+                  ? `Salin soal dibatalkan (Soal #${i + 1}): ${impErr}`
+                  : `Salin lintas semester/tahun dibatasi maksimal 50% per tipe (Soal #${i + 1}): ${impErr}`,
+              },
+              { status: 400 }
+            );
+          }
+          existingImportedByType[qt] = (existingImportedByType[qt] || 0) + 1;
+        }
+
+        const errMsg = validateQuestionAgainstQuotas({
+          questionType: qt,
+          optionsJson: sq.options_json,
+          typeQuotas: targetExam?.type_quotas,
+          existingCountForType: existingCountByType[qt] || 0,
+          addingCount: 1,
+        });
+        if (errMsg) {
+          return NextResponse.json(
+            { error: `Salin soal dibatalkan (Soal #${i + 1}): ${errMsg}` },
+            { status: 400 }
+          );
+        }
+        existingCountByType[qt] = (existingCountByType[qt] || 0) + 1;
+      }
+
+      const baseOrder = existingRows?.length ?? 0;
+      const clones = srcQuestions.map((q, idx) => ({
+        exam_id: target_exam_id,
+        subject_id: q.subject_id,
+        question_type: q.question_type,
+        order_no: baseOrder + idx + 1,
+        content_html: q.content_html,
+        media_url: q.media_url,
+        audio_url: q.audio_url,
+        options_json: q.options_json,
+        answer_key_json: q.answer_key_json,
+        essay_rubric: q.essay_rubric,
+        essay_min_chars: q.essay_min_chars,
+        weight: q.weight,
+        is_required: q.is_required,
+        source_master_id: q.source_master_id ?? null,
+        is_imported_bank: sameScopeParallel ? Boolean(q.is_imported_bank) : true,
+        kd_tp: q.kd_tp ?? null,
+        cognitive_level: q.cognitive_level ?? null,
+        max_audio_plays: Number(q.max_audio_plays ?? 0),
+        created_by: session.userId,
+      }));
+
+      const { error: insErr } = await cbtDb.from('cbt_questions').insert(clones);
+      if (insErr) return apiErrorResponse(insErr, 'Gagal menyalin soal.', 500, 'POST /api/cbt/questions');
+
+      await logCbtAdminActivity(cbtDb, {
+        session,
+        action: 'SAVE_QUESTIONS',
+        targetType: 'cbt_exams',
+        targetId: target_exam_id,
+        summary: `Menyalin ${clones.length} soal dari ujian lain`,
+      });
+
+      return NextResponse.json({ ok: true, insertedCount: clones.length });
+    }
+
+    // 2. Bulk insert (Batch Parser / Excel Import)
+    const bulkParsed = BulkInsertSchema.safeParse(body);
+    if (bulkParsed.success) {
+      const { exam_id, questions } = bulkParsed.data;
+      const bulkAccess = await assertCanAccessCbtExam(cbtDb, session, exam_id, 'MANAGE');
+      if (!bulkAccess.allowed) {
+        return NextResponse.json({ error: bulkAccess.reason }, { status: 403 });
+      }
+      const [{ data: examRow }, { data: existingRows }] = await Promise.all([
+        cbtDb.from('cbt_exams').select('subject_id, type_quotas').eq('id', exam_id).maybeSingle(),
+        cbtDb.from('cbt_questions').select('question_type').eq('exam_id', exam_id),
+      ]);
+
+      const existingCountByType: Record<string, number> = {};
+      for (const r of existingRows || []) {
+        const qt = String(r.question_type || 'PG');
+        existingCountByType[qt] = (existingCountByType[qt] || 0) + 1;
+      }
+      for (let i = 0; i < questions.length; i += 1) {
+        const item = questions[i];
+        const qt = item.question_type as CbtQuestionType;
+        const errMsg = validateQuestionAgainstQuotas({
+          questionType: qt,
+          optionsJson: item.options_json,
+          typeQuotas: examRow?.type_quotas,
+          existingCountForType: existingCountByType[qt] || 0,
+          addingCount: 1,
+        });
+        if (errMsg) {
+          return NextResponse.json(
+            { error: `Validasi ketat gagal pada soal ke-${i + 1}: ${errMsg}` },
+            { status: 400 }
+          );
+        }
+        existingCountByType[qt] = (existingCountByType[qt] || 0) + 1;
+      }
+
+      const baseOrder = existingRows?.length ?? 0;
+      const rows = questions.map((q, idx) => ({
+        exam_id,
+        subject_id: examRow?.subject_id ?? null,
+        question_type: q.question_type,
+        order_no: q.order_no ?? baseOrder + idx + 1,
+        content_html: q.content_html,
+        media_url: q.media_url || null,
+        audio_url: q.audio_url || null,
+        options_json: q.options_json ?? [],
+        answer_key_json: q.answer_key_json ?? {},
+        essay_rubric: q.essay_rubric || null,
+        essay_min_chars: q.essay_min_chars ?? 0,
+        weight: q.weight ?? 2,
+        is_required: q.is_required ?? true,
+        created_by: session.userId,
+      }));
+
+      const { error } = await cbtDb.from('cbt_questions').insert(rows);
+      if (error) return apiErrorResponse(error, 'Gagal menyimpan soal batch.', 500, 'POST /api/cbt/questions');
+
+      await logCbtAdminActivity(cbtDb, {
+        session,
+        action: 'SAVE_QUESTIONS',
+        targetType: 'cbt_exams',
+        targetId: exam_id,
+        summary: `Menambahkan ${rows.length} soal secara batch/impor`,
+      });
+
+      return NextResponse.json({ ok: true, insertedCount: rows.length }, { status: 201 });
+    }
+
+    // 3. Single question insert
+    const singleParsed = SingleQuestionSchema.safeParse(body);
+    if (!singleParsed.success) {
+      return NextResponse.json(
+        { error: 'Format soal tidak valid.', details: singleParsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
+    const q = singleParsed.data;
+    const singleAccess = await assertCanAccessCbtExam(cbtDb, session, q.exam_id, 'MANAGE');
+    if (!singleAccess.allowed) {
+      return NextResponse.json({ error: singleAccess.reason }, { status: 403 });
+    }
+    const [{ data: examRow }, { data: existingRows }] = await Promise.all([
+      cbtDb.from('cbt_exams').select('subject_id, type_quotas').eq('id', q.exam_id).maybeSingle(),
+      cbtDb.from('cbt_questions').select('question_type').eq('exam_id', q.exam_id),
+    ]);
+    const existingForType = (existingRows || []).filter((r) => r.question_type === q.question_type).length;
+    const quotaErr = validateQuestionAgainstQuotas({
+      questionType: q.question_type as CbtQuestionType,
+      optionsJson: q.options_json,
+      typeQuotas: examRow?.type_quotas,
+      existingCountForType: existingForType,
+      addingCount: 1,
+    });
+    if (quotaErr) {
+      return NextResponse.json({ error: quotaErr }, { status: 400 });
+    }
+    const existingCount = existingRows?.length ?? 0;
+
+    const { data, error } = await cbtDb
+      .from('cbt_questions')
+      .insert({
+        exam_id: q.exam_id,
+        subject_id: examRow?.subject_id ?? null,
+        question_type: q.question_type,
+        order_no: q.order_no ?? (existingCount ?? 0) + 1,
+        content_html: q.content_html,
+        media_url: q.media_url || null,
+        audio_url: q.audio_url || null,
+        options_json: q.options_json ?? [],
+        answer_key_json: q.answer_key_json ?? {},
+        essay_rubric: q.essay_rubric || null,
+        essay_min_chars: q.essay_min_chars ?? 0,
+        weight: q.weight,
+        is_required: q.is_required,
+        ...(q.kd_tp !== undefined ? { kd_tp: q.kd_tp || null } : {}),
+        ...(q.cognitive_level !== undefined ? { cognitive_level: q.cognitive_level || null } : {}),
+        ...(q.max_audio_plays !== undefined ? { max_audio_plays: q.max_audio_plays } : {}),
+        created_by: session.userId,
+      })
+      .select('*')
+      .single();
+
+    if (error) return apiErrorResponse(error, 'Gagal menyimpan soal.', 500, 'POST /api/cbt/questions');
+
+    return NextResponse.json({ ok: true, question: data }, { status: 201 });
+  } catch (err) {
+    return apiErrorResponse(err, 'Gagal menyimpan soal CBT.', 500, 'POST /api/cbt/questions');
+  }
+}
+
+export async function PUT(request: NextRequest) {
+  const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
+  if (errorResponse || !session) return errorResponse!;
+
+  const diag = diagnoseCbtSupabaseKey();
+  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+
+  try {
+    const body = await request.json();
+    const parsed = SingleQuestionSchema.safeParse(body);
+    if (!parsed.success || !parsed.data.id) {
+      return NextResponse.json({ error: 'Data pembaruan soal tidak valid.' }, { status: 400 });
+    }
+
+    const q = parsed.data;
+    const cbtDb = createCbtSupabaseAdminClient();
+    const access = await assertCanAccessCbtExam(cbtDb, session, q.exam_id, 'MANAGE');
+    if (!access.allowed) {
+      return NextResponse.json({ error: access.reason }, { status: 403 });
+    }
+    const [{ data: examRow }, { data: existingRows }] = await Promise.all([
+      cbtDb.from('cbt_exams').select('type_quotas').eq('id', q.exam_id).maybeSingle(),
+      cbtDb.from('cbt_questions').select('id, question_type').eq('exam_id', q.exam_id),
+    ]);
+    const existingOtherSameType = (existingRows || []).filter(
+      (r) => r.id !== q.id && r.question_type === q.question_type
+    ).length;
+    const quotaErr = validateQuestionAgainstQuotas({
+      questionType: q.question_type as CbtQuestionType,
+      optionsJson: q.options_json,
+      typeQuotas: examRow?.type_quotas,
+      existingCountForType: existingOtherSameType,
+      addingCount: 1,
+    });
+    if (quotaErr) {
+      return NextResponse.json({ error: quotaErr }, { status: 400 });
+    }
+    const { data, error } = await cbtDb
+      .from('cbt_questions')
+      .update({
+        question_type: q.question_type,
+        order_no: q.order_no,
+        content_html: q.content_html,
+        media_url: q.media_url || null,
+        audio_url: q.audio_url || null,
+        options_json: q.options_json ?? [],
+        answer_key_json: q.answer_key_json ?? {},
+        essay_rubric: q.essay_rubric || null,
+        essay_min_chars: q.essay_min_chars ?? 0,
+        weight: q.weight,
+        is_required: q.is_required,
+        ...(q.kd_tp !== undefined ? { kd_tp: q.kd_tp || null } : {}),
+        ...(q.cognitive_level !== undefined ? { cognitive_level: q.cognitive_level || null } : {}),
+        ...(q.max_audio_plays !== undefined ? { max_audio_plays: q.max_audio_plays } : {}),
+      })
+      .eq('id', q.id)
+      .select('*')
+      .single();
+
+    if (error) return apiErrorResponse(error, 'Gagal memperbarui soal.', 500, 'PUT /api/cbt/questions');
+
+    return NextResponse.json({ ok: true, question: data });
+  } catch (err) {
+    return apiErrorResponse(err, 'Gagal memperbarui soal.', 500, 'PUT /api/cbt/questions');
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
+  if (errorResponse || !session) return errorResponse!;
+
+  const diag = diagnoseCbtSupabaseKey();
+  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+
+  try {
+    const { searchParams } = new URL(request.url);
+    const idsParam = searchParams.get('ids') || searchParams.get('id') || '';
+    const ids = idsParam.split(',').map((s) => s.trim()).filter(Boolean);
+    if (ids.length === 0) {
+      return NextResponse.json({ error: 'ID soal wajib disertakan.' }, { status: 400 });
+    }
+
+    const cbtDb = createCbtSupabaseAdminClient();
+    const { data: qRows } = await cbtDb.from('cbt_questions').select('exam_id').in('id', ids);
+    const uniqueExamIds = Array.from(new Set((qRows || []).map((r) => String(r.exam_id || '')).filter(Boolean)));
+    for (const eid of uniqueExamIds) {
+      const access = await assertCanAccessCbtExam(cbtDb, session, eid, 'MANAGE');
+      if (!access.allowed) {
+        return NextResponse.json({ error: access.reason }, { status: 403 });
+      }
+    }
+    const { error } = await cbtDb.from('cbt_questions').delete().in('id', ids);
+    if (error) return apiErrorResponse(error, 'Gagal menghapus soal.', 500, 'DELETE /api/cbt/questions');
+
+    await logCbtAdminActivity(cbtDb, {
+      session,
+      action: 'DELETE_QUESTIONS',
+      targetType: 'cbt_questions',
+      summary: `Menghapus ${ids.length} butir soal CBT`,
+    });
+
+    return NextResponse.json({ ok: true, deletedCount: ids.length });
+  } catch (err) {
+    return apiErrorResponse(err, 'Gagal menghapus soal.', 500, 'DELETE /api/cbt/questions');
+  }
+}

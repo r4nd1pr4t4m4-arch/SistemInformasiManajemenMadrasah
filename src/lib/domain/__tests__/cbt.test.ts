@@ -1,0 +1,522 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildAttemptSnapshot,
+  gradeQuestionAnswer,
+  isSameScopeParallelExamCopy,
+  normalizeCbtTypeQuotas,
+  parseBatchQuestionsText,
+  validateMasterBankImportQuota,
+  validateQuestionAgainstQuotas,
+} from '../cbt';
+import {
+  decryptCbtSecret,
+  encryptCbtSecret,
+  generateExamPin,
+  generateReadablePassword,
+  hashCbtPassword,
+  verifyCbtPassword,
+} from '../../cbt/crypto';
+import { canAccessPortalPath } from '../../auth/rbac';
+import { CBT_EXAM_THEMES, getStudentExamTheme } from '../../cbt/exam-theme';
+import { validateStudentTextQuality } from '../../cbt/answer-quality';
+import { renderLatexInHtml } from '../../cbt/latex-render';
+
+test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
+  const input = `[PG]
+Berapa 2 + 2?
+A. 3
+B. 4
+C. 5
+KUNCI: B
+BOBOT: 2
+---
+[PGK]
+Bilangan genap:
+A. 2
+B. 3
+C. 4
+KUNCI: A, C
+BOBOT: 3
+---
+[BS]
+Cek pernyataan:
+- Bumi bulat | B
+- Api dingin | S
+BOBOT: 2
+---
+[JODOH]
+Pasangkan:
+ID => Jakarta
+JP => Tokyo
+BOBOT: 4
+---
+[ISIAN]
+Ibu kota Jateng?
+KUNCI: Semarang | Kota Semarang
+BOBOT: 2
+---
+[ESAI]
+Jelaskan fotosintesis!
+RUBRIK: Cahaya + klorofil
+MINCHAR: 25
+BOBOT: 5
+---
+[PG]
+Soal tanpa kunci
+A. Satu
+B. Dua`;
+
+  const res = parseBatchQuestionsText(input);
+  assert.equal(res.valid.length, 6);
+  assert.equal(res.errors.length, 1);
+  assert.equal(res.valid[0].question_type, 'PG');
+  assert.equal(res.valid[1].question_type, 'PG_KOMPLEKS');
+  assert.equal(res.valid[2].question_type, 'BENAR_SALAH');
+  assert.equal(res.valid[3].question_type, 'MENJODOHKAN');
+  assert.equal(res.valid[4].question_type, 'ISIAN_SINGKAT');
+  assert.equal(res.valid[5].question_type, 'ESAI');
+  assert.equal(res.valid[5].essay_min_chars, 25);
+});
+
+test('gradeQuestionAnswer scores PG, PGK, BS, MENJODOHKAN, ISIAN, and flags ESAI', () => {
+  const pgOk = gradeQuestionAnswer({
+    questionType: 'PG',
+    weight: 2,
+    answerKey: { correctOptionId: 'B' },
+    studentAnswer: { selectedOptionId: 'b' },
+  });
+  assert.equal(pgOk.isCorrect, true);
+  assert.equal(pgOk.scoreAwarded, 2);
+
+  const pgkPartial = gradeQuestionAnswer({
+    questionType: 'PG_KOMPLEKS',
+    weight: 4,
+    answerKey: { correctOptionIds: ['A', 'C'] },
+    studentAnswer: { selectedOptionIds: ['A'] },
+  });
+  assert.equal(pgkPartial.isCorrect, false);
+  assert.equal(pgkPartial.scoreAwarded, 2);
+
+  const bsHalf = gradeQuestionAnswer({
+    questionType: 'BENAR_SALAH',
+    weight: 2,
+    answerKey: { statements: { S1: true, S2: false } },
+    studentAnswer: { statements: { S1: true, S2: true } },
+  });
+  assert.equal(bsHalf.scoreAwarded, 1);
+
+  const jodohOk = gradeQuestionAnswer({
+    questionType: 'MENJODOHKAN',
+    weight: 3,
+    answerKey: { pairs: { P1: 'Jakarta', P2: 'Tokyo' } },
+    studentAnswer: { pairs: { P1: 'jakarta', P2: 'Tokyo' } },
+  });
+  assert.equal(jodohOk.isCorrect, true);
+  assert.equal(jodohOk.scoreAwarded, 3);
+
+  const isianOk = gradeQuestionAnswer({
+    questionType: 'ISIAN_SINGKAT',
+    weight: 2,
+    answerKey: { acceptedAnswers: ['Semarang', 'Kota Semarang'] },
+    studentAnswer: { text: '  semarang ' },
+  });
+  assert.equal(isianOk.isCorrect, true);
+  assert.equal(isianOk.scoreAwarded, 2);
+
+  const esai = gradeQuestionAnswer({
+    questionType: 'ESAI',
+    weight: 5,
+    answerKey: {},
+    studentAnswer: { text: 'Jawaban esai siswa' },
+  });
+  assert.equal(esai.needsManualGrading, true);
+  assert.equal(esai.isCorrect, null);
+});
+
+test('CBT password hashing, AES-256-GCM encryption, and snapshot shuffle work reliably', () => {
+  process.env.CBT_CREDENTIAL_ENCRYPTION_KEY =
+    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+  const pwd = generateReadablePassword(8);
+  assert.equal(pwd.length, 8);
+  const pin = generateExamPin(6);
+  assert.match(pin, /^\d{6}$/);
+
+  const hashed = hashCbtPassword(pwd);
+  assert.equal(verifyCbtPassword(pwd, hashed), true);
+  assert.equal(verifyCbtPassword('WRONGG', hashed), false);
+
+  const enc = encryptCbtSecret(pwd);
+  assert.ok(enc.startsWith('gcm$'));
+  assert.equal(decryptCbtSecret(enc), pwd);
+
+  const snap = buildAttemptSnapshot(
+    [
+      { id: 'q1', question_type: 'PG', options_json: [{ id: 'A' }, { id: 'B' }, { id: 'C' }] },
+      { id: 'q2', question_type: 'ESAI', options_json: [] },
+    ],
+    { shuffleQuestions: true, shuffleOptions: true }
+  );
+  assert.equal(snap.questionOrder.length, 2);
+  assert.equal(snap.optionOrders.q1.length, 3);
+});
+
+test('RBAC allows appropriate roles to access /portal/cbt/* and blocks SISWA', () => {
+  assert.equal(canAccessPortalPath('/portal/cbt', ['SUPERADMIN']), true);
+  assert.equal(canAccessPortalPath('/portal/cbt/peserta', ['OPERATOR']), true);
+  assert.equal(canAccessPortalPath('/portal/cbt/peserta', ['GURU']), false);
+  assert.equal(canAccessPortalPath('/portal/cbt/bank-soal', ['GURU']), true);
+  assert.equal(canAccessPortalPath('/portal/cbt/monitoring', ['GURU']), true);
+  assert.equal(canAccessPortalPath('/portal/cbt', ['SISWA']), false);
+});
+
+test('buildAttemptSnapshot shuffles within each type while strictly preserving PG -> PGK -> BS -> JODOH -> ISIAN -> ESAI order', () => {
+  const questions = [
+    { id: 'esai-1', question_type: 'ESAI' as const, options_json: [] },
+    { id: 'isian-1', question_type: 'ISIAN_SINGKAT' as const, options_json: [] },
+    { id: 'pg-1', question_type: 'PG' as const, options_json: [{ id: 'A' }, { id: 'B' }] },
+    { id: 'jodoh-1', question_type: 'MENJODOHKAN' as const, options_json: [] },
+    { id: 'bs-1', question_type: 'BENAR_SALAH' as const, options_json: [] },
+    { id: 'pgk-1', question_type: 'PG_KOMPLEKS' as const, options_json: [{ id: 'A' }, { id: 'B' }] },
+    { id: 'pg-2', question_type: 'PG' as const, options_json: [{ id: 'A' }, { id: 'B' }] },
+    { id: 'esai-2', question_type: 'ESAI' as const, options_json: [] },
+  ];
+
+  for (let i = 0; i < 10; i += 1) {
+    const snap = buildAttemptSnapshot(questions, { shuffleQuestions: true, shuffleOptions: true });
+    const typesInOrder = snap.questionOrder.map(
+      (id) => questions.find((q) => q.id === id)!.question_type
+    );
+    assert.deepEqual(typesInOrder, [
+      'PG',
+      'PG',
+      'PG_KOMPLEKS',
+      'BENAR_SALAH',
+      'MENJODOHKAN',
+      'ISIAN_SINGKAT',
+      'ESAI',
+      'ESAI',
+    ]);
+  }
+});
+
+test('validateQuestionAgainstQuotas strictly enforces max questions, PG options, BS statements, and Menjodohkan pairs/distractors', () => {
+  const quotas = normalizeCbtTypeQuotas({
+    PG: { enabled: true, max: 2, optionCount: 4, defaultWeight: 2 },
+    PG_KOMPLEKS: { enabled: true, max: 5, optionCount: 4, defaultWeight: 3 },
+    BENAR_SALAH: { enabled: true, max: 5, minStatements: 2, maxStatements: 3, defaultWeight: 2 },
+    MENJODOHKAN: { enabled: true, max: 5, minPairs: 2, maxPairs: 3, minDistractors: 1, defaultWeight: 3 },
+  });
+
+  // Max soal PG = 2
+  assert.ok(
+    validateQuestionAgainstQuotas({
+      questionType: 'PG',
+      optionsJson: [{ id: 'A' }, { id: 'B' }],
+      typeQuotas: quotas,
+      existingCountForType: 2,
+      addingCount: 1,
+    })
+  );
+
+  // Max opsi PG = 4 -> 5 opsi harus ditolak
+  assert.ok(
+    validateQuestionAgainstQuotas({
+      questionType: 'PG',
+      optionsJson: [{ id: 'A' }, { id: 'B' }, { id: 'C' }, { id: 'D' }, { id: 'E' }],
+      typeQuotas: quotas,
+      existingCountForType: 0,
+      addingCount: 1,
+    })
+  );
+
+  // Benar/Salah: 1 pernyataan ditolak, 4 pernyataan ditolak, 2 pernyataan lolos
+  assert.ok(
+    validateQuestionAgainstQuotas({
+      questionType: 'BENAR_SALAH',
+      optionsJson: [{ id: 'S1' }],
+      typeQuotas: quotas,
+    })
+  );
+  assert.ok(
+    validateQuestionAgainstQuotas({
+      questionType: 'BENAR_SALAH',
+      optionsJson: [{ id: 'S1' }, { id: 'S2' }, { id: 'S3' }, { id: 'S4' }],
+      typeQuotas: quotas,
+    })
+  );
+  assert.equal(
+    validateQuestionAgainstQuotas({
+      questionType: 'BENAR_SALAH',
+      optionsJson: [{ id: 'S1' }, { id: 'S2' }],
+      typeQuotas: quotas,
+    }),
+    null
+  );
+
+  // Menjodohkan: tanpa pengecoh ditolak (minDistractors = 1), dengan 1 pengecoh lolos
+  assert.ok(
+    validateQuestionAgainstQuotas({
+      questionType: 'MENJODOHKAN',
+      optionsJson: [
+        { id: 'P1', left: 'A', right: '1' },
+        { id: 'P2', left: 'B', right: '2' },
+      ],
+      typeQuotas: quotas,
+    })
+  );
+  assert.equal(
+    validateQuestionAgainstQuotas({
+      questionType: 'MENJODOHKAN',
+      optionsJson: [
+        { id: 'P1', left: 'A', right: '1' },
+        { id: 'P2', left: 'B', right: '2' },
+        { id: 'D1', left: '', right: '3', isDistractor: true },
+      ],
+      typeQuotas: quotas,
+    }),
+    null
+  );
+});
+
+test('parseBatchQuestionsText supports PENGECOH on MENJODOHKAN and JAWABAN alias on ISIAN', () => {
+  const res = parseBatchQuestionsText(`[JODOH]
+Pasangkan negara:
+ID => Jakarta
+JP => Tokyo
+PENGECOH: Seoul | Bangkok
+---
+[ISIAN]
+Planet terbesar di tata surya adalah ...
+JAWABAN: Jupiter ; Yupiter`);
+
+  assert.equal(res.errors.length, 0);
+  assert.equal(res.valid.length, 2);
+  const jodohItems = res.valid[0].options_json as Array<{ isDistractor?: boolean; right: string }>;
+  assert.equal(jodohItems.filter((i) => !i.isDistractor).length, 2);
+  assert.equal(jodohItems.filter((i) => i.isDistractor).length, 2);
+  assert.deepEqual(res.valid[1].answer_key_json.acceptedAnswers, ['Jupiter', 'Yupiter']);
+});
+
+test('getStudentExamTheme is deterministic per seed and distributes across distinct themes', () => {
+  const a1 = getStudentExamTheme('student-001:exam-101');
+  const a2 = getStudentExamTheme('student-001:exam-101');
+  assert.equal(a1.id, a2.id);
+
+  const uniqueThemes = new Set<string>();
+  for (let i = 0; i < 40; i += 1) {
+    uniqueThemes.add(getStudentExamTheme(`attempt-${i}:exam-101`).id);
+  }
+  assert.ok(uniqueThemes.size >= 5);
+  assert.equal(CBT_EXAM_THEMES.length, 10);
+});
+
+test('Multiple Fill-in-the-Blanks / Cloze Test batch parsing & proportional partial grading work accurately', () => {
+  const parsed = parseBatchQuestionsText(`[ISIAN]
+Nama Ibu Kota Baru Indonesia, yakni ..... yang sekarang terletak di .....
+KUNCI1: Nusantara | IKN
+KUNCI2: Kalimantan Timur | Kaltim
+BOBOT: 4`);
+
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.valid.length, 1);
+  const q = parsed.valid[0];
+  assert.equal(q.question_type, 'ISIAN_SINGKAT');
+  assert.ok(q.content_html.includes('{{1}}') && q.content_html.includes('{{2}}'));
+  assert.equal((q.options_json as Array<{ id: string }>).length, 2);
+
+  // Benar 1 dari 2 -> 50% dari bobot 4 = 2
+  const half = gradeQuestionAnswer({
+    questionType: 'ISIAN_SINGKAT',
+    weight: 4,
+    answerKey: q.answer_key_json,
+    studentAnswer: { blanks: { B1: 'ikn', B2: 'Jawa Barat' } },
+  });
+  assert.equal(half.isCorrect, false);
+  assert.equal(half.scoreAwarded, 2);
+
+  // Benar 2 dari 2 -> 100% dari bobot 4 = 4
+  const full = gradeQuestionAnswer({
+    questionType: 'ISIAN_SINGKAT',
+    weight: 4,
+    answerKey: q.answer_key_json,
+    studentAnswer: { blanks: { B1: 'Nusantara', B2: 'kalimantan timur' } },
+  });
+  assert.equal(full.isCorrect, true);
+  assert.equal(full.scoreAwarded, 4);
+});
+
+test('validateStudentTextQuality accepts valid ID, EN, Arabic, Latin IPA/IPS, formulas, and acronyms while rejecting gibberish', () => {
+  // Valid Bahasa Indonesia
+  assert.equal(
+    validateStudentTextQuality({
+      text: 'Fotosintesis adalah proses pembuatan makanan oleh tumbuhan hijau dengan bantuan cahaya matahari.',
+      questionType: 'ESAI',
+      subjectName: 'IPA Terpadu',
+    }).valid,
+    true
+  );
+
+  // Valid Bahasa Inggris (termasuk kata dengan gugus konsonan seperti rhythm / strength / chlorophyll)
+  assert.equal(
+    validateStudentTextQuality({
+      text: 'The rhythm and strength of the photosynthesis process produce oxygen.',
+      questionType: 'ESAI',
+      subjectName: 'Bahasa Inggris',
+    }).valid,
+    true
+  );
+
+  // Valid Bahasa Arab (dengan & tanpa harakat)
+  assert.equal(
+    validateStudentTextQuality({
+      text: 'الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ',
+      questionType: 'ESAI',
+      subjectName: 'Bahasa Arab',
+    }).valid,
+    true
+  );
+
+  // Valid Bahasa Latin (IPA/IPS) & rumus/singkatan
+  assert.equal(
+    validateStudentTextQuality({ text: 'Oryza sativa', questionType: 'ISIAN_SINGKAT', subjectName: 'IPA' }).valid,
+    true
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'Homo sapiens', questionType: 'ISIAN_SINGKAT', subjectName: 'IPS' }).valid,
+    true
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'H2O', questionType: 'ISIAN_SINGKAT', subjectName: 'IPA' }).valid,
+    true
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'IKN', questionType: 'ISIAN_SINGKAT', subjectName: 'IPS' }).valid,
+    true
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: '2x + 3y = 12', questionType: 'ISIAN_SINGKAT', subjectName: 'Matematika' }).valid,
+    true
+  );
+
+  // Ditolak: keyboard smash, huruf berulang, simbol saja, placeholder, & pengulangan kata
+  assert.equal(
+    validateStudentTextQuality({ text: 'asdfghjkl', questionType: 'ISIAN_SINGKAT' }).valid,
+    false
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'bcdfghjklm', questionType: 'ESAI' }).valid,
+    false
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'aaaaaaaaa', questionType: 'ESAI' }).valid,
+    false
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: '.....?!---', questionType: 'ISIAN_SINGKAT' }).valid,
+    false
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'wkwkwkwk', questionType: 'ESAI' }).valid,
+    false
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'tidak tahu', questionType: 'ESAI' }).valid,
+    false
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'saya saya saya saya saya', questionType: 'ESAI' }).valid,
+    false
+  );
+  assert.equal(
+    validateStudentTextQuality({ text: 'بببببببب', questionType: 'ESAI', subjectName: 'Bahasa Arab' }).valid,
+    false
+  );
+});
+
+test('Master Bank 50% import quota & same-scope parallel exam 100% copy rules work accurately', () => {
+  const quotas = normalizeCbtTypeQuotas({
+    PG: { enabled: true, max: 40, optionCount: 4, defaultWeight: 2 },
+    ESAI: { enabled: true, max: 5, defaultWeight: 5 },
+  });
+
+  // PG max 40 -> maks impor 50% = 20
+  assert.equal(
+    validateMasterBankImportQuota({
+      questionType: 'PG',
+      typeQuotas: quotas,
+      existingImportedForType: 19,
+      addingImportedCount: 1,
+    }),
+    null
+  );
+  assert.ok(
+    validateMasterBankImportQuota({
+      questionType: 'PG',
+      typeQuotas: quotas,
+      existingImportedForType: 20,
+      addingImportedCount: 1,
+    })
+  );
+
+  // ESAI max 5 -> floor(5 * 0.5) = 2
+  assert.equal(
+    validateMasterBankImportQuota({
+      questionType: 'ESAI',
+      typeQuotas: quotas,
+      existingImportedForType: 1,
+      addingImportedCount: 1,
+    }),
+    null
+  );
+  assert.ok(
+    validateMasterBankImportQuota({
+      questionType: 'ESAI',
+      typeQuotas: quotas,
+      existingImportedForType: 2,
+      addingImportedCount: 1,
+    })
+  );
+
+  // Salin paralel: tahun ajaran, semester, mapel, & tingkat kelas SAMA -> true (boleh 100%)
+  assert.equal(
+    isSameScopeParallelExamCopy({
+      sourceAcademicYearId: 'yr-2026',
+      targetAcademicYearId: 'yr-2026',
+      sourceSemester: 'GANJIL',
+      targetSemester: 'GANJIL',
+      sourceSubjectId: 'subj-fikih',
+      targetSubjectId: 'subj-fikih',
+      sourceGradeLevels: ['VII'],
+      targetGradeLevels: ['VII'],
+    }),
+    true
+  );
+
+  // Salin lintas semester -> false (dibatasi 50%)
+  assert.equal(
+    isSameScopeParallelExamCopy({
+      sourceAcademicYearId: 'yr-2026',
+      targetAcademicYearId: 'yr-2026',
+      sourceSemester: 'GANJIL',
+      targetSemester: 'GENAP',
+      sourceSubjectId: 'subj-fikih',
+      targetSubjectId: 'subj-fikih',
+      sourceGradeLevels: ['VII'],
+      targetGradeLevels: ['VII'],
+    }),
+    false
+  );
+});
+
+test('renderLatexInHtml renders inline & display LaTeX via KaTeX without breaking currency', () => {
+  const inline = renderLatexInHtml('<p>Hitung nilai $x^2 + 2x = 8$</p>');
+  assert.ok(inline.includes('katex'));
+
+  const display = renderLatexInHtml('<p>$$\\frac{a}{b} = c$$</p>');
+  assert.ok(display.includes('katex-display'));
+
+  const currency = renderLatexInHtml('<p>Harga buku $100 dan $250</p>');
+  assert.equal(currency, '<p>Harga buku $100 dan $250</p>');
+});

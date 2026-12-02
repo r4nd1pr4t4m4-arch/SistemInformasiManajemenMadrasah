@@ -7,10 +7,11 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --import ./scripts/ts-test-loader.mjs --test src/lib/domain/__tests__/domain-and-rbac.test.ts src/lib/domain/__tests__/survei.test.ts src/lib/domain/__tests__/tte.test.ts",
+    "test": "node --import ./scripts/ts-test-loader.mjs --test src/lib/domain/__tests__/domain-and-rbac.test.ts src/lib/domain/__tests__/survei.test.ts src/lib/domain/__tests__/tte.test.ts src/lib/domain/__tests__/cbt.test.ts",
     "r2:cors": "node scripts/configure-r2-cors.mjs",
     "push:vapid": "node scripts/generate-vapid.mjs",
-    "survei:secrets": "node scripts/generate-survey-secrets.mjs"
+    "survei:secrets": "node scripts/generate-survey-secrets.mjs",
+    "cbt:secrets": "node scripts/generate-cbt-secrets.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",
@@ -25,11 +26,14 @@
     "@tiptap/pm": "^3.35.1",
     "@tiptap/react": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
+    "@types/katex": "^0.16.8",
     "@types/qrcode": "^1.5.6",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "jsqr": "^1.4.0",
+    "katex": "^0.19.1",
     "lucide-react": "^1.73.0",
+    "mammoth": "^1.13.0",
     "next": "16.4.6",
     "nodemailer": "^10.6.0",
     "page-flip": "^2.0.7",

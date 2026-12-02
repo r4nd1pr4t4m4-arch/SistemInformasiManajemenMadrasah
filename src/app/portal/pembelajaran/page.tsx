@@ -914,10 +914,10 @@ export default function PembelajaranLmsPage() {
               </div>
               <div className="min-w-0">
                 <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight leading-snug">
-                  Ruang Belajar Digital (LMS &amp; CBT)
+                  Ruang Belajar Digital (LMS)
                 </h1>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  Akses materi ajar per BAB, pengumpulan &amp; penilaian tugas daring, serta kuis CBT berkoreksi otomatis.
+                  Akses materi ajar per BAB serta pengumpulan &amp; penilaian tugas daring. (Fitur Kuis &amp; Ujian kini tersedia pada modul terdedikasi Ujian &amp; CBT).
                 </p>
               </div>
             </div>
@@ -985,7 +985,6 @@ export default function PembelajaranLmsPage() {
             [
               { id: 'MATERI', label: 'Materi Ajar', count: materials.length, icon: BookOpen },
               { id: 'TUGAS', label: 'Tugas / PR Online', count: assignments.length, icon: ClipboardList },
-              { id: 'CBT', label: 'Kuis & CBT', count: quizzes.length, icon: PlayCircle },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -1042,8 +1041,8 @@ export default function PembelajaranLmsPage() {
           <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              Anda belum memiliki jadwal mengajar pada tahun ajaran aktif. Materi, tugas, dan kuis
-              CBT hanya dapat dilihat serta dikelola sesuai mata pelajaran dan rombel yang Anda ajar.
+              Anda belum memiliki jadwal mengajar pada tahun ajaran aktif. Materi dan tugas hanya
+              dapat dilihat serta dikelola sesuai mata pelajaran dan rombel yang Anda ajar.
             </p>
           </div>
         )}

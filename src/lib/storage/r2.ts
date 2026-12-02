@@ -13,7 +13,9 @@ export type StorageFolder =
   | 'avatars'
   | 'student-documents'
   | 'institution-logos'
-  | 'bk-evidence';
+  | 'bk-evidence'
+  | 'cbt-images'
+  | 'cbt-audio';
 
 async function getR2Client(): Promise<S3Client> {
   const accountId = process.env.R2_ACCOUNT_ID;
@@ -141,4 +143,19 @@ export async function getR2ObjectStream(objectKey: string, range?: string | null
     contentRange: res.ContentRange,
     isPartial: Boolean(range && res.ContentRange),
   };
+}
+
+export async function deleteR2Object(objectKey: string): Promise<void> {
+  const bucket = process.env.R2_BUCKET_NAME;
+  if (!bucket) {
+    throw new Error('R2_BUCKET_NAME belum dikonfigurasi.');
+  }
+  const client = await getR2Client();
+  const { DeleteObjectCommand } = await import('@aws-sdk/client-s3');
+  await client.send(
+    new DeleteObjectCommand({
+      Bucket: bucket,
+      Key: objectKey,
+    })
+  );
 }

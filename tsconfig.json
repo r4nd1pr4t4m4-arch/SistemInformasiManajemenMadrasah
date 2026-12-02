@@ -40,7 +40,11 @@
     ".next-dev/types/**/*.ts",
     ".next-dev/dev/types/**/*.ts",
     ".next-runtime-live/types/**/*.ts",
-    ".next-runtime-live/dev/types/**/*.ts"
+    ".next-runtime-live/dev/types/**/*.ts",
+    ".next-runtime-cbt/types/**/*.ts",
+    ".next-runtime-cbt/dev/types/**/*.ts",
+    ".next-runtime-cbt2/types/**/*.ts",
+    ".next-runtime-cbt2/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

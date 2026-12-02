@@ -1,0 +1,357 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Delete, GripHorizontal, Keyboard, SlidersHorizontal, X } from 'lucide-react';
+
+const OPACITY_STORAGE_KEY = 'simms_cbt_mobile_kbd_opacity';
+const DEFAULT_OPACITY = 95;
+const MIN_OPACITY = 40;
+const MAX_OPACITY = 100;
+
+function readSavedOpacity(): number {
+  if (typeof window === 'undefined') return DEFAULT_OPACITY;
+  try {
+    const raw = window.localStorage.getItem(OPACITY_STORAGE_KEY);
+    if (!raw) return DEFAULT_OPACITY;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return DEFAULT_OPACITY;
+    return Math.max(MIN_OPACITY, Math.min(MAX_OPACITY, Math.round(n)));
+  } catch {
+    return DEFAULT_OPACITY;
+  }
+}
+
+type KeyboardTab = 'ABC' | 'MATH' | 'ARAB';
+
+const QWERTY_ROWS = [
+  ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+  ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+  ['z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.'],
+];
+
+const MATH_ROWS = [
+  ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+  ['+', '-', '×', '÷', '=', '≠', '≤', '≥', '≈', '±'],
+  ['²', '³', '√', '^', 'π', '∞', '°', '%', '(', ')'],
+  ['α', 'β', 'θ', '∑', '∫', '½', '¼', '¾', ',', '.'],
+];
+
+const ARAB_ROWS = [
+  ['ض', 'ص', 'ث', 'ق', 'ف', 'غ', 'ع', 'ه', 'خ', 'ح', 'ج'],
+  ['ش', 'س', 'ي', 'ب', 'ل', 'ا', 'ت', 'ن', 'م', 'ك', 'ط'],
+  ['ئ', 'ء', 'ؤ', 'ر', 'لا', 'ى', 'ة', 'و', 'ز', 'ظ', 'د'],
+  ['أ', 'إ', 'آ', 'ذ', 'َ', 'ُ', 'ِ', 'ً', 'ٌ', 'ٍ', 'ْ', 'ّ'],
+  ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'],
+];
+
+/**
+ * Hook ringan untuk mendeteksi tampilan mobile (< 768px) secara reaktif.
+ * Digunakan untuk menonaktifkan keyboard native OS pada soal Isian Singkat & Esai
+ * dan mengarahkan input sepenuhnya melalui keyboard custom.
+ */
+export function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const sync = () => setIsMobile(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  return isMobile;
+}
+
+export interface CbtMobileKeyboardDrawerProps {
+  open: boolean;
+  title: string;
+  value: string;
+  multiline: boolean;
+  headerBgClass?: string;
+  onChange: (nextValue: string) => void;
+  onClose: () => void;
+}
+
+/**
+ * Keyboard Custom Mobile berbasis React Portal + Tailwind CSS (tanpa dependency eksternal).
+ * - Draggable dengan Pointer Events (sentuhan & mouse) lewat bilah header.
+ * - Transparansi dapat diatur (40%–100%) dan tersimpan permanen di localStorage (tidak direset saat pindah soal / buka-tutup).
+ * - Non-blocking: siswa tetap dapat menggulir & membaca soal di belakangnya.
+ * - 3 Tab lengkap: ABC (QWERTY + Shift), 123 & Math, serta عربي (Arab + Harakat).
+ */
+export function CbtMobileKeyboardDrawer({
+  open,
+  title,
+  value,
+  multiline,
+  headerBgClass = 'bg-emerald-800',
+  onChange,
+  onClose,
+}: CbtMobileKeyboardDrawerProps) {
+  const [activeTab, setActiveTab] = useState<KeyboardTab>('ABC');
+  const [shiftOn, setShiftOn] = useState(false);
+  const [opacityPct, setOpacityPct] = useState<number>(() => readSavedOpacity());
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    baseX: number;
+    baseY: number;
+  }>({ active: false, pointerId: -1, startX: 0, startY: 0, baseX: 0, baseY: 0 });
+  const previewRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (previewRef.current) {
+      previewRef.current.scrollTop = previewRef.current.scrollHeight;
+    }
+  }, [value, open]);
+
+  if (!open || typeof document === 'undefined') return null;
+
+  const rows =
+    activeTab === 'ABC'
+      ? QWERTY_ROWS.map((r) => r.map((k) => (shiftOn ? k.toUpperCase() : k)))
+      : activeTab === 'MATH'
+      ? MATH_ROWS
+      : ARAB_ROWS;
+
+  function appendKey(ch: string) {
+    onChange(`${value}${ch}`);
+  }
+
+  function handleBackspace() {
+    const chars = Array.from(value);
+    chars.pop();
+    onChange(chars.join(''));
+  }
+
+  function handleOpacityChange(next: number) {
+    const clamped = Math.max(MIN_OPACITY, Math.min(MAX_OPACITY, Math.round(next)));
+    setOpacityPct(clamped);
+    try {
+      window.localStorage.setItem(OPACITY_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  return createPortal(
+    <div
+      className="fixed inset-x-0 bottom-2 z-60 flex justify-center px-2 pointer-events-none"
+      role="dialog"
+      aria-label={title}
+    >
+      <div
+        style={{
+          transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
+          opacity: opacityPct / 100,
+        }}
+        className="pointer-events-auto w-full max-w-[430px] rounded-2xl border border-slate-300 bg-slate-100 shadow-2xl overflow-hidden select-none touch-manipulation"
+      >
+        {/* Draggable Header Bar */}
+        <div
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            dragRef.current = {
+              active: true,
+              pointerId: e.pointerId,
+              startX: e.clientX,
+              startY: e.clientY,
+              baseX: offset.x,
+              baseY: offset.y,
+            };
+          }}
+          onPointerMove={(e) => {
+            if (!dragRef.current.active || dragRef.current.pointerId !== e.pointerId) return;
+            const maxX = Math.max(20, window.innerWidth * 0.45);
+            const maxUp = Math.max(120, window.innerHeight - 160);
+            const nextX = Math.max(
+              -maxX,
+              Math.min(maxX, dragRef.current.baseX + (e.clientX - dragRef.current.startX))
+            );
+            const nextY = Math.max(
+              -maxUp,
+              Math.min(24, dragRef.current.baseY + (e.clientY - dragRef.current.startY))
+            );
+            setOffset({ x: nextX, y: nextY });
+          }}
+          onPointerUp={(e) => {
+            if (dragRef.current.pointerId === e.pointerId) {
+              dragRef.current.active = false;
+            }
+          }}
+          onPointerCancel={() => {
+            dragRef.current.active = false;
+          }}
+          className={`${headerBgClass} text-white px-3 py-2 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing touch-none`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <GripHorizontal className="w-4 h-4 opacity-80 shrink-0" />
+            <span className="text-[11px] font-extrabold truncate">
+              {title} (Geser untuk pindah)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold shrink-0"
+          >
+            <X className="w-3 h-3" /> Selesai
+          </button>
+        </div>
+
+        {/* Kontrol Transparansi Persisten */}
+        <div className="px-3 py-1.5 bg-slate-200/80 border-b border-slate-200 flex items-center gap-2 text-[10px] text-slate-700">
+          <SlidersHorizontal className="w-3 h-3 text-slate-500 shrink-0" />
+          <span className="font-bold shrink-0">Transparansi</span>
+          <input
+            type="range"
+            min={MIN_OPACITY}
+            max={MAX_OPACITY}
+            step={5}
+            value={opacityPct}
+            onChange={(e) => handleOpacityChange(Number(e.target.value))}
+            aria-label="Tingkat transparansi keyboard"
+            className="flex-1 h-1.5 accent-emerald-700 cursor-pointer"
+          />
+          <span className="font-mono font-bold w-8 text-right shrink-0">{opacityPct}%</span>
+        </div>
+
+        {/* Live Preview Box */}
+        <div className="px-2.5 pt-2 pb-1.5 bg-white border-b border-slate-200">
+          <div
+            ref={previewRef}
+            dir={activeTab === 'ARAB' ? 'rtl' : 'ltr'}
+            className={`${
+              multiline ? 'min-h-[48px]' : 'min-h-[32px]'
+            } max-h-20 overflow-y-auto px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-[13px] leading-snug text-slate-900 whitespace-pre-wrap break-words`}
+          >
+            {value ? (
+              value
+            ) : (
+              <span className="text-slate-400 italic">Ketuk tombol di bawah untuk mengetik...</span>
+            )}
+          </div>
+        </div>
+
+        {/* Layout Tabs */}
+        <div className="flex items-center gap-1 px-2.5 pt-1.5 pb-1 bg-slate-100">
+          {(
+            [
+              { id: 'ABC', label: 'ABC' },
+              { id: 'MATH', label: '123 & Math' },
+              { id: 'ARAB', label: 'عربي (Arab)' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                activeTab === t.id
+                  ? 'bg-emerald-700 border-emerald-700 text-white'
+                  : 'bg-white border-slate-300 text-slate-700'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Keys Grid */}
+        <div className="px-1.5 pt-1 pb-2 bg-slate-100 flex flex-col gap-1.5">
+          {rows.map((row, ri) => (
+            <div key={ri} className="flex justify-center gap-1">
+              {row.map((key) => (
+                <button
+                  key={`${ri}-${key}`}
+                  type="button"
+                  onClick={() => appendKey(key)}
+                  className={`flex-1 min-w-0 h-9 rounded-lg border border-slate-300 bg-white active:bg-emerald-50 text-slate-900 font-bold shadow-2xs flex items-center justify-center ${
+                    activeTab === 'ARAB' ? 'text-[15px]' : 'text-[13px]'
+                  }`}
+                >
+                  {key}
+                </button>
+              ))}
+            </div>
+          ))}
+
+          {/* Bottom Control Row */}
+          <div className="flex gap-1 mt-0.5">
+            {activeTab === 'ABC' && (
+              <button
+                type="button"
+                onClick={() => setShiftOn((v) => !v)}
+                className={`min-w-[54px] h-9 rounded-lg border text-[11px] font-extrabold ${
+                  shiftOn
+                    ? 'border-emerald-600 bg-emerald-100 text-emerald-800'
+                    : 'border-slate-300 bg-slate-200 text-slate-700'
+                }`}
+              >
+                ⇧ {shiftOn ? 'ON' : 'ABC'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => appendKey(' ')}
+              className="flex-1 h-9 rounded-lg border border-slate-300 bg-white active:bg-slate-50 text-slate-600 text-[11px] font-bold"
+            >
+              Spasi
+            </button>
+            {multiline && (
+              <button
+                type="button"
+                onClick={() => appendKey('\n')}
+                className="min-w-[48px] h-9 rounded-lg border border-slate-300 bg-slate-200 active:bg-slate-300 text-slate-800 text-xs font-bold"
+              >
+                ↵
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleBackspace}
+              aria-label="Hapus karakter"
+              className="min-w-[52px] h-9 rounded-lg border border-rose-200 bg-rose-100 active:bg-rose-200 text-rose-700 flex items-center justify-center"
+            >
+              <Delete className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange('')}
+              className="min-w-[44px] h-9 rounded-lg border border-slate-300 bg-slate-200 active:bg-slate-300 text-slate-600 text-[10px] font-bold"
+            >
+              Clr
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+export function CbtMobileKeyboardButton(props: {
+  onClick: () => void;
+  active?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      className={`md:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition ${
+        props.active
+          ? 'border-emerald-700 bg-emerald-700 text-white'
+          : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+      }`}
+    >
+      <Keyboard className="w-3.5 h-3.5" />
+      {props.active ? 'Tutup Keyboard Custom' : 'Keyboard Custom (ABC / Math / Arab)'}
+    </button>
+  );
+}

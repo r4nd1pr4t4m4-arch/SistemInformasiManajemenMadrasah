@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import "katex/dist/katex.min.css";
 import { InstitutionFaviconSync } from "@/components/layout/favicon-sync";
 import { AppStateMonitor } from "@/components/providers/app-state-monitor";
 import { PwaProvider } from "@/components/providers/pwa-provider";

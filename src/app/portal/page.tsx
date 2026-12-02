@@ -18,6 +18,7 @@ import {
   DashboardServicesAndPersonalSection,
 } from '@/components/portal/dashboard/executive-finance-services-sections';
 import { DashboardExecutiveChartsAndEws } from '@/components/portal/dashboard/executive-charts-and-ews';
+import { CbtStudentParentWidget } from '@/components/portal/cbt/cbt-student-parent-widget';
 
 export default function PortalDashboardPage() {
   const [selectedChildId, setSelectedChildId] = useState<string>('');
@@ -182,6 +183,13 @@ export default function PortalDashboardPage() {
         libraryMember={data.libraryMember}
         alumni={alumni}
       />
+
+      {studentPersonal?.student.id && (
+        <CbtStudentParentWidget
+          studentId={selectedChildId || studentPersonal.student.id}
+          isStudentRole={hasRole(['SISWA'])}
+        />
+      )}
 
       {!teaching &&
         !exec &&

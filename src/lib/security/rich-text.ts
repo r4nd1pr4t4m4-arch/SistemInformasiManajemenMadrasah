@@ -1,3 +1,5 @@
+import { renderLatexInHtml } from '@/lib/cbt/latex-render';
+
 const SAFE_COLOR_REGEX =
   /^(#[0-9a-f]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(0|1|0?\.\d+)\s*\))$/i;
 const SAFE_ALIGN_REGEX = /^(left|center|right|justify)$/i;
@@ -337,21 +339,25 @@ export function prepareRichTextHtmlForRender(
   if (!hasHtmlTags(trimmed)) {
     const escaped = escapeHtml(trimmed);
     if (mode === 'inline-single') {
-      return escaped.replace(/\s+/g, ' ').trim();
+      return renderLatexInHtml(escaped.replace(/\s+/g, ' ').trim());
     }
     if (mode === 'inline') {
-      return escaped
+      return renderLatexInHtml(
+        escaped
+          .split(/\r?\n\s*\r?\n/)
+          .map((para) => `<p>${para.replace(/\r?\n/g, '<br />')}</p>`)
+          .join('')
+      );
+    }
+    return renderLatexInHtml(
+      escaped
         .split(/\r?\n\s*\r?\n/)
         .map((para) => `<p>${para.replace(/\r?\n/g, '<br />')}</p>`)
-        .join('');
-    }
-    return escaped
-      .split(/\r?\n\s*\r?\n/)
-      .map((para) => `<p>${para.replace(/\r?\n/g, '<br />')}</p>`)
-      .join('');
+        .join('')
+    );
   }
 
-  return sanitizeRichTextHtml(trimmed, mode);
+  return renderLatexInHtml(sanitizeRichTextHtml(trimmed, mode));
 }
 
 export function isRichTextEmpty(raw: string | null | undefined): boolean {
