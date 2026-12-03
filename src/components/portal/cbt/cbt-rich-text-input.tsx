@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { EditorContent, Node, mergeAttributes, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -13,11 +13,14 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  FolderOpen,
   Highlighter,
   Image as ImageIcon,
   Italic,
+  Link2,
   List,
   ListOrdered,
+  Loader2,
   Music,
   Redo2,
   RemoveFormatting,
@@ -25,11 +28,65 @@ import {
   Strikethrough,
   Underline as UnderlineIcon,
   Undo2,
+  Upload,
   X,
 } from 'lucide-react';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
 
 const MATH_SYMBOLS = ['²', '³', '√', 'π', '±', '×', '÷', '≠', '≤', '≥', '≈', '°', 'α', 'β', 'θ', '∑', '½', '¼', '¾'];
+
+const CbtInlineImage = Node.create({
+  name: 'cbtInlineImage',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: true,
+  addAttributes() {
+    return {
+      src: { default: null },
+      alt: { default: 'Gambar soal' },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'img[src]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'img',
+      mergeAttributes(HTMLAttributes, {
+        class: 'my-2 max-h-64 max-w-full rounded-xl border border-slate-200 object-contain',
+      }),
+    ];
+  },
+});
+
+const CbtInlineAudio = Node.create({
+  name: 'cbtInlineAudio',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      src: { default: null },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'audio[src]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'audio',
+      mergeAttributes(HTMLAttributes, {
+        controls: 'controls',
+        class: 'my-2 w-full max-w-md',
+      }),
+    ];
+  },
+});
+
+function hasInlineMediaTag(html: string): boolean {
+  return /<(img|audio)\b/i.test(html);
+}
 
 interface CbtRichTextInputProps {
   value: string;
@@ -39,6 +96,8 @@ interface CbtRichTextInputProps {
   minHeightClass?: string;
   ariaLabel?: string;
   stickyToolbar?: boolean;
+  allowInlineMedia?: boolean;
+  onPickGalleryMedia?: (kind: 'IMAGE' | 'AUDIO', onSelectUrl: (url: string) => void) => void;
 }
 
 export function CbtRichTextInput({
@@ -49,8 +108,15 @@ export function CbtRichTextInput({
   minHeightClass,
   ariaLabel,
   stickyToolbar = false,
+  allowInlineMedia = false,
+  onPickGalleryMedia,
 }: CbtRichTextInputProps) {
   const [showSymbols, setShowSymbols] = useState(false);
+  const [mediaInsertKind, setMediaInsertKind] = useState<'IMAGE' | 'AUDIO' | null>(null);
+  const [mediaUrlDraft, setMediaUrlDraft] = useState('');
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -63,6 +129,7 @@ export function CbtRichTextInput({
       Highlight.configure({ multicolor: false }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Placeholder.configure({ placeholder }),
+      ...(allowInlineMedia ? [CbtInlineImage, CbtInlineAudio] : []),
     ],
     content: prepareRichTextHtmlForRender(value, mode === 'full' ? 'block' : 'inline'),
     editorProps: {
@@ -75,7 +142,7 @@ export function CbtRichTextInput({
     },
     onUpdate: ({ editor: ed }) => {
       const html = ed.getHTML();
-      const isEmpty = ed.getText().trim().length === 0;
+      const isEmpty = ed.getText().trim().length === 0 && !hasInlineMediaTag(html);
       onChange(isEmpty ? '' : html);
     },
   });
@@ -87,11 +154,76 @@ export function CbtRichTextInput({
       value,
       mode === 'full' ? 'block' : 'inline'
     );
-    const currentHtml = editor.getText().trim().length === 0 ? '' : editor.getHTML();
+    const rawCurrent = editor.getHTML();
+    const currentHtml =
+      editor.getText().trim().length === 0 && !hasInlineMediaTag(rawCurrent) ? '' : rawCurrent;
     if (normalizedIncoming !== currentHtml) {
       editor.commands.setContent(normalizedIncoming || '', { emitUpdate: false });
     }
   }, [value, editor, mode]);
+
+  function insertMediaNode(kind: 'IMAGE' | 'AUDIO', rawUrl: string) {
+    if (!editor) return;
+    const cleaned = rawUrl.trim();
+    if (!cleaned || (!/^https?:\/\//i.test(cleaned) && !cleaned.startsWith('/'))) {
+      setMediaError('URL media harus diawali https://, http://, atau /.');
+      return;
+    }
+    if (kind === 'IMAGE') {
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          { type: 'cbtInlineImage', attrs: { src: cleaned, alt: 'Gambar soal' } },
+          { type: 'paragraph' },
+        ])
+        .run();
+    } else {
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          { type: 'cbtInlineAudio', attrs: { src: cleaned } },
+          { type: 'paragraph' },
+        ])
+        .run();
+    }
+    setMediaUrlDraft('');
+    setMediaError(null);
+    setMediaInsertKind(null);
+  }
+
+  async function handleDirectFileUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !mediaInsertKind) return;
+
+    setMediaUploading(true);
+    setMediaError(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('title', file.name.replace(/\.[^.]+$/, ''));
+      const res = await fetch('/api/cbt/media', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        asset?: { public_url?: string };
+      };
+      if (!res.ok || !json.asset?.public_url) {
+        setMediaError(json.error || 'Gagal mengunggah file media ke R2.');
+        return;
+      }
+      insertMediaNode(mediaInsertKind, json.asset.public_url);
+    } catch {
+      setMediaError('Terjadi kesalahan jaringan saat mengunggah media ke R2.');
+    } finally {
+      setMediaUploading(false);
+    }
+  }
 
   if (!editor) {
     return (
@@ -260,7 +392,132 @@ export function CbtRichTextInput({
             </button>
           </>
         )}
+
+        {allowInlineMedia && (
+          <>
+            <span className="w-px h-4 bg-slate-200 mx-0.5" />
+            <button
+              type="button"
+              onClick={() => {
+                setMediaError(null);
+                setMediaUrlDraft('');
+                setMediaInsertKind((prev) => (prev === 'IMAGE' ? null : 'IMAGE'));
+              }}
+              className={`${btnCls(mediaInsertKind === 'IMAGE')} inline-flex items-center gap-1 px-2`}
+              title="Sisipkan Gambar langsung ke Teks Pertanyaan (Upload R2 / URL / Galeri)"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-rose-600" />
+              <span className="text-[10px] font-bold">Gambar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMediaError(null);
+                setMediaUrlDraft('');
+                setMediaInsertKind((prev) => (prev === 'AUDIO' ? null : 'AUDIO'));
+              }}
+              className={`${btnCls(mediaInsertKind === 'AUDIO')} inline-flex items-center gap-1 px-2`}
+              title="Sisipkan Audio langsung ke Teks Pertanyaan (Upload R2 / URL / Galeri)"
+            >
+              <Music className="w-3.5 h-3.5 text-violet-600" />
+              <span className="text-[10px] font-bold">Audio</span>
+            </button>
+          </>
+        )}
       </div>
+
+      {allowInlineMedia && mediaInsertKind && (
+        <div className="px-2.5 py-2 bg-white border-b border-slate-200 space-y-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+              {mediaInsertKind === 'IMAGE' ? (
+                <ImageIcon className="w-3.5 h-3.5 text-rose-600" />
+              ) : (
+                <Music className="w-3.5 h-3.5 text-violet-600" />
+              )}
+              Sisipkan {mediaInsertKind === 'IMAGE' ? 'Gambar' : 'Audio'} ke Teks Pertanyaan
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setMediaInsertKind(null);
+                setMediaError(null);
+              }}
+              className="text-slate-400 hover:text-slate-700"
+              aria-label="Tutup panel sisip media"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={mediaInsertKind === 'IMAGE' ? 'image/*' : 'audio/*'}
+              onChange={(e) => void handleDirectFileUpload(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={mediaUploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {mediaUploading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Upload className="w-3.5 h-3.5" />
+              )}
+              {mediaUploading ? 'Mengunggah ke R2...' : 'Upload File ke R2'}
+            </button>
+
+            {onPickGalleryMedia && (
+              <button
+                type="button"
+                disabled={mediaUploading}
+                onClick={() => {
+                  const kind = mediaInsertKind;
+                  onPickGalleryMedia(kind, (url) => insertMediaNode(kind, url));
+                }}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1.5"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-amber-600" />
+                Pilih dari Galeri R2
+              </button>
+            )}
+
+            <div className="flex items-center gap-1 flex-1 min-w-[200px]">
+              <div className="relative flex-1">
+                <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="url"
+                  value={mediaUrlDraft}
+                  onChange={(e) => setMediaUrlDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      insertMediaNode(mediaInsertKind, mediaUrlDraft);
+                    }
+                  }}
+                  placeholder={`Tempel URL ${mediaInsertKind === 'IMAGE' ? 'gambar' : 'audio'} (https://...)`}
+                  className="w-full min-h-[30px] pl-7 pr-2 py-1 rounded-lg border border-slate-300 text-[11px]"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={!mediaUrlDraft.trim()}
+                onClick={() => insertMediaNode(mediaInsertKind, mediaUrlDraft)}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold disabled:opacity-40"
+              >
+                Sisipkan
+              </button>
+            </div>
+          </div>
+
+          {mediaError && <p className="text-[11px] font-semibold text-rose-600">{mediaError}</p>}
+        </div>
+      )}
 
       {showSymbols && (
         <div className="flex flex-wrap gap-1 px-2 py-1.5 bg-emerald-50/95 border-b border-emerald-100">

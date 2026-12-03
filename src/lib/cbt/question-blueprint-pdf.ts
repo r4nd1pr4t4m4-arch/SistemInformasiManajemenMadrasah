@@ -8,6 +8,12 @@ import {
   type CbtQuestionType,
 } from '@/lib/cbt/types';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
+import { loadInstitutionLogoForPdf } from '@/lib/domain/pdf-logo-helper';
+import {
+  drawInstitutionalKopPdf,
+  formatSemesterLabel,
+  type CbtInstitutionKopMeta,
+} from '@/lib/cbt/exam-paper-pdf';
 
 export interface BlueprintQuestionItem {
   order_no: number;
@@ -29,12 +35,7 @@ export interface BlueprintPdfMeta {
   semester?: string | null;
   durationMinutes?: number | null;
   authorName?: string | null;
-  institutionName?: string | null;
-  institutionNpsn?: string | null;
-  institutionAddress?: string | null;
-  headTitleLabel?: string | null;
-  headmasterName?: string | null;
-  headmasterNip?: string | null;
+  institution?: CbtInstitutionKopMeta | null;
 }
 
 function summarizeAnswerKeyClean(q: BlueprintQuestionItem): string {
@@ -175,53 +176,18 @@ function formatScoringGuide(q: BlueprintQuestionItem): string {
   return `Skor maksimal ${maxScore} poin (dinilai manual oleh guru sesuai rubrik & kelengkapan uraian).`;
 }
 
-function drawKopHeader(
-  doc: jsPDF,
-  pageW: number,
-  marginX: number,
-  meta: BlueprintPdfMeta,
-  subtitle: string
-): number {
-  const instName = (meta.institutionName || 'MADRASAH / SATUAN PENDIDIKAN').toUpperCase();
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.setTextColor(15, 23, 42);
-  doc.text(instName, pageW / 2, 13, { align: 'center' });
-
-  const subInfoParts: string[] = [];
-  if (meta.institutionNpsn) subInfoParts.push(`NPSN: ${meta.institutionNpsn}`);
-  if (meta.institutionAddress) subInfoParts.push(meta.institutionAddress);
-  if (subInfoParts.length > 0) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text(subInfoParts.join('  |  '), pageW / 2, 18, { align: 'center' });
-  }
-
-  const lineY = subInfoParts.length > 0 ? 21 : 16.5;
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.75);
-  doc.line(marginX, lineY, pageW - marginX, lineY);
-  doc.setLineWidth(0.25);
-  doc.line(marginX, lineY + 1.1, pageW - marginX, lineY + 1.1);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11.5);
-  doc.setTextColor(6, 95, 70);
-  doc.text(subtitle, pageW / 2, lineY + 7.5, { align: 'center' });
-  doc.setTextColor(15, 23, 42);
-  return lineY + 11;
-}
-
 /**
  * Menghasilkan PDF Kisi-Kisi Penulisan Soal (A4 Landscape) & Kartu Soal (A4 Portrait)
- * sesuai standar administrasi penilaian nasional (Kemendikbudristek / Kemenag).
+ * dengan Kop & Logo Institusi (identik Modul Persuratan) sesuai standar administrasi penilaian nasional.
  */
-export function generateCbtBlueprintPdf(
+export async function generateCbtBlueprintPdf(
   questions: BlueprintQuestionItem[],
   meta: BlueprintPdfMeta
-) {
+): Promise<void> {
   if (questions.length === 0) return;
+
+  const loadedLogo = await loadInstitutionLogoForPdf(meta.institution?.logo_url);
+  const instName = meta.institution?.name?.trim() || 'Madrasah / Satuan Pendidikan';
 
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const landW = 297;
@@ -231,16 +197,21 @@ export function generateCbtBlueprintPdf(
   // =========================================================================
   // BAGIAN I: KISI-KISI PENULISAN SOAL (A4 LANDSCAPE)
   // =========================================================================
-  const afterKopY = drawKopHeader(doc, landW, marginX, meta, 'KISI-KISI PENULISAN SOAL');
+  const kopEndY = drawInstitutionalKopPdf(doc, {
+    marginX,
+    institution: meta.institution,
+    loadedLogo,
+  });
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(6, 95, 70);
+  doc.text('KISI-KISI PENULISAN SOAL', landW / 2, kopEndY, { align: 'center' });
+  doc.setTextColor(15, 23, 42);
+  const afterKopY = kopEndY + 4;
 
   const totalWeight = questions.reduce((sum, q) => sum + (Number(q.weight) || 0), 0);
-  const semesterLabel = meta.semester
-    ? meta.semester.toUpperCase() === 'GANJIL'
-      ? 'Ganjil'
-      : meta.semester.toUpperCase() === 'GENAP'
-      ? 'Genap'
-      : meta.semester
-    : '-';
+  const semesterLabel = formatSemesterLabel(meta.semester);
 
   // Tabel Identitas 2-Kolom
   autoTable(doc, {
@@ -257,7 +228,7 @@ export function generateCbtBlueprintPdf(
     body: [
       [
         'Satuan Pendidikan',
-        `: ${meta.institutionName || '-'}`,
+        `: ${instName}`,
         'Tahun Pelajaran / Sem.',
         `: ${meta.academicYear || '-'} / ${semesterLabel}`,
       ],
@@ -389,19 +360,19 @@ export function generateCbtBlueprintPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.8);
   doc.text('Mengetahui,', marginX + 12, signY);
-  doc.text(meta.headTitleLabel || 'Kepala Madrasah', marginX + 12, signY + 4.5);
+  doc.text(meta.institution?.head_title_label || 'Kepala Madrasah', marginX + 12, signY + 4.5);
 
   const rightSignX = landW - marginX - 74;
   doc.text(`Dicetak tanggal, ${dateStr}`, rightSignX, signY);
   doc.text('Guru Mata Pelajaran / Penyusun,', rightSignX, signY + 4.5);
 
   doc.setFont('helvetica', 'bold');
-  doc.text(meta.headmasterName || '______________________________', marginX + 12, signY + 22);
+  doc.text(meta.institution?.headmaster_name || '______________________________', marginX + 12, signY + 22);
   doc.text(meta.authorName || '______________________________', rightSignX, signY + 22);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
-  if (meta.headmasterNip) {
-    doc.text(`NIP. ${meta.headmasterNip}`, marginX + 12, signY + 26.5);
+  if (meta.institution?.headmaster_nip) {
+    doc.text(`NIP. ${meta.institution.headmaster_nip}`, marginX + 12, signY + 26.5);
   }
 
   // =========================================================================
@@ -412,13 +383,17 @@ export function generateCbtBlueprintPdf(
 
   questions.forEach((q, idx) => {
     doc.addPage('a4', 'portrait');
-    const startY = drawKopHeader(
-      doc,
-      portW,
-      portMarginX,
-      meta,
-      `KARTU SOAL NOMOR ${idx + 1}`
-    );
+    const kopYPort = drawInstitutionalKopPdf(doc, {
+      marginX: portMarginX,
+      institution: meta.institution,
+      loadedLogo,
+    });
+    doc.setFont('times', 'bold');
+    doc.setFontSize(11.5);
+    doc.setTextColor(6, 95, 70);
+    doc.text(`KARTU SOAL NOMOR ${idx + 1}`, portW / 2, kopYPort, { align: 'center' });
+    doc.setTextColor(15, 23, 42);
+    const startY = kopYPort + 4;
 
     const cardWidth = portW - portMarginX * 2;
 
@@ -522,7 +497,7 @@ export function generateCbtBlueprintPdf(
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Dokumen Administrasi Penilaian CBT — ${meta.institutionName || 'SIMMS'}`,
+      `Dokumen Administrasi Penilaian CBT — ${instName}`,
       14,
       curH - 8
     );

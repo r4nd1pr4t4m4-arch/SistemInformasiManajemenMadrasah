@@ -71,12 +71,15 @@ export async function GET() {
     const mainDb = createSupabaseAdminClient();
     const cbtDb = createCbtSupabaseAdminClient();
 
-    const { data: activeYear } = await mainDb
-      .from('academic_years')
-      .select('id')
-      .eq('is_active', true)
-      .limit(1)
-      .maybeSingle();
+    const [{ data: activeYear }, { data: allYears }] = await Promise.all([
+      mainDb
+        .from('academic_years')
+        .select('id, name, semester')
+        .eq('is_active', true)
+        .limit(1)
+        .maybeSingle(),
+      mainDb.from('academic_years').select('id, name, semester'),
+    ]);
 
     let classroomsQuery = mainDb
       .from('classrooms')
@@ -104,6 +107,32 @@ export async function GET() {
     const subjectMap = new Map((subjects || []).map((s) => [s.id as string, s.name as string]));
     const classroomMap = new Map((classrooms || []).map((c) => [c.id as string, c.name as string]));
     const periodMap = new Map((examPeriods || []).map((p) => [p.id as string, p.name as string]));
+    const yearMap = new Map(
+      (allYears || []).map((y) => [
+        y.id as string,
+        { name: (y.name as string) || null, semester: (y.semester as string) || null },
+      ])
+    );
+
+    const creatorIds = Array.from(
+      new Set(
+        (exams || [])
+          .map((e) => (typeof e.created_by === 'string' ? e.created_by.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+    const authorMap = new Map<string, string>();
+    if (creatorIds.length > 0) {
+      const { data: creatorProfiles } = await mainDb
+        .from('profiles')
+        .select('id, full_name')
+        .in('id', creatorIds);
+      for (const p of creatorProfiles || []) {
+        if (p.id && p.full_name) {
+          authorMap.set(p.id as string, String(p.full_name));
+        }
+      }
+    }
 
     const countsByExam = new Map<string, { total: number; byType: Record<string, number> }>();
     for (const q of questions || []) {
@@ -129,12 +158,16 @@ export async function GET() {
           classroomIds: clsIds,
           fallback: Number(e.passing_grade ?? 75),
         });
+        const yearMeta = e.academic_year_id ? yearMap.get(e.academic_year_id as string) : null;
         return {
           ...e,
           passing_grade: effectiveKkm,
           subject_name: subjectMap.get(e.subject_id as string) || 'Mapel',
           classroom_names: clsIds.map((id) => classroomMap.get(id) || id),
           exam_period_name: e.exam_period_id ? periodMap.get(e.exam_period_id as string) || null : null,
+          academic_year_name: yearMeta?.name || (activeYear?.name as string | null) || null,
+          semester: (e.semester as string | null) || yearMeta?.semester || (activeYear?.semester as string | null) || null,
+          author_name: (e.created_by ? authorMap.get(e.created_by as string) : null) || null,
           question_count: qInfo.total,
           question_counts_by_type: qInfo.byType,
         };

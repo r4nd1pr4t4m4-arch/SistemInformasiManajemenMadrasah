@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Delete, GripHorizontal, Keyboard, SlidersHorizontal, X } from 'lucide-react';
 
@@ -135,15 +135,176 @@ export function CbtMobileKeyboardDrawer({
   const [shiftOn, setShiftOn] = useState(false);
   const [opacityPct, setOpacityPct] = useState<number>(() => readSavedOpacity());
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const offsetRef = useRef({ x: 0, y: 0 });
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
   const dragRef = useRef<{
     active: boolean;
-    pointerId: number;
+    pointerId: number | null;
     startX: number;
     startY: number;
     baseX: number;
     baseY: number;
-  }>({ active: false, pointerId: -1, startX: 0, startY: 0, baseX: 0, baseY: 0 });
+  }>({ active: false, pointerId: null, startX: 0, startY: 0, baseX: 0, baseY: 0 });
   const previewRef = useRef<HTMLDivElement | null>(null);
+
+  const clampOffset = useCallback((rawX: number, rawY: number) => {
+    if (typeof window === 'undefined') return { x: rawX, y: rawY };
+    const cardW = cardRef.current?.offsetWidth || Math.min(520, window.innerWidth - 16);
+    const cardH = cardRef.current?.offsetHeight || 280;
+    // Batasi horizontal agar minimal sebagian besar keyboard tetap di dalam viewport
+    const maxX = Math.max(0, (window.innerWidth - cardW) / 2 + Math.min(cardW * 0.35, 140));
+    // Batasi vertikal agar bilah header tidak pernah keluar dari atas/bawah layar
+    const maxUp = Math.max(40, window.innerHeight - Math.min(cardH, window.innerHeight - 56) - 12);
+    const maxDown = 8;
+    return {
+      x: Math.round(Math.max(-maxX, Math.min(maxX, rawX))),
+      y: Math.round(Math.max(-maxUp, Math.min(maxDown, rawY))),
+    };
+  }, []);
+
+  const applyTransformDirect = useCallback((x: number, y: number) => {
+    offsetRef.current = { x, y };
+    if (cardRef.current) {
+      cardRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+  }, []);
+
+  // Re-clamp posisi keyboard jika layar di-resize atau orientasi HP berubah (portrait <-> landscape)
+  useEffect(() => {
+    if (!open) return;
+    const syncBounds = () => {
+      const clamped = clampOffset(offsetRef.current.x, offsetRef.current.y);
+      applyTransformDirect(clamped.x, clamped.y);
+      setOffset(clamped);
+    };
+    window.addEventListener('resize', syncBounds);
+    window.addEventListener('orientationchange', syncBounds);
+    return () => {
+      window.removeEventListener('resize', syncBounds);
+      window.removeEventListener('orientationchange', syncBounds);
+    };
+  }, [open, clampOffset, applyTransformDirect]);
+
+  // Engine Drag Native Global (window listeners + non-passive touch prevention pada header)
+  // Menghindari bug pointercancel & kegagalan setPointerCapture di Chrome Android / Safari iOS
+  useEffect(() => {
+    if (!open) return;
+    const headerEl = headerRef.current;
+    if (!headerEl) return;
+
+    const finishDrag = () => {
+      if (!dragRef.current.active) return;
+      dragRef.current.active = false;
+      dragRef.current.pointerId = null;
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      setOffset({ ...offsetRef.current });
+    };
+
+    const updateDragPosition = (clientX: number, clientY: number) => {
+      if (!dragRef.current.active) return;
+      const clamped = clampOffset(
+        dragRef.current.baseX + (clientX - dragRef.current.startX),
+        dragRef.current.baseY + (clientY - dragRef.current.startY)
+      );
+      offsetRef.current = clamped;
+      if (rafRef.current === null) {
+        rafRef.current = window.requestAnimationFrame(() => {
+          rafRef.current = null;
+          if (cardRef.current) {
+            cardRef.current.style.transform = `translate3d(${offsetRef.current.x}px, ${offsetRef.current.y}px, 0)`;
+          }
+        });
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if ((e.target as HTMLElement | null)?.closest('button')) return;
+      e.preventDefault();
+      dragRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        baseX: offsetRef.current.x,
+        baseY: offsetRef.current.y,
+      };
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!dragRef.current.active) return;
+      if (dragRef.current.pointerId !== null && e.pointerId !== dragRef.current.pointerId) return;
+      e.preventDefault();
+      updateDragPosition(e.clientX, e.clientY);
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (dragRef.current.pointerId !== null && e.pointerId !== dragRef.current.pointerId) return;
+      finishDrag();
+    };
+
+    // Fallback & pencegah scroll/pull-to-refresh non-passive khusus sentuhan mobile
+    const onTouchStart = (e: TouchEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('button')) return;
+      if (e.touches.length !== 1) return;
+      e.preventDefault();
+      if (!dragRef.current.active) {
+        const t = e.touches[0];
+        dragRef.current = {
+          active: true,
+          pointerId: null,
+          startX: t.clientX,
+          startY: t.clientY,
+          baseX: offsetRef.current.x,
+          baseY: offsetRef.current.y,
+        };
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!dragRef.current.active || e.touches.length === 0) return;
+      e.preventDefault();
+      const t = e.touches[0];
+      updateDragPosition(t.clientX, t.clientY);
+    };
+
+    const onTouchEnd = () => {
+      finishDrag();
+    };
+
+    headerEl.addEventListener('pointerdown', onPointerDown, { passive: false });
+    headerEl.addEventListener('touchstart', onTouchStart, { passive: false });
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEnd);
+    window.addEventListener('touchcancel', finishDrag);
+    window.addEventListener('blur', finishDrag);
+
+    return () => {
+      headerEl.removeEventListener('pointerdown', onPointerDown);
+      headerEl.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', finishDrag);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', finishDrag);
+      window.removeEventListener('blur', finishDrag);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      dragRef.current.active = false;
+      dragRef.current.pointerId = null;
+    };
+  }, [open, clampOffset]);
 
   useEffect(() => {
     if (previewRef.current) {
@@ -187,52 +348,21 @@ export function CbtMobileKeyboardDrawer({
       aria-label={title}
     >
       <div
+        ref={cardRef}
         style={{
           transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
           opacity: opacityPct / 100,
+          willChange: 'transform',
         }}
-        className="pointer-events-auto w-full max-w-[520px] max-h-[82dvh] overflow-y-auto rounded-2xl border border-slate-300 bg-slate-100 shadow-2xl select-none touch-manipulation"
+        className="pointer-events-auto w-full max-w-[520px] max-h-[82dvh] flex flex-col overflow-hidden rounded-2xl border border-slate-300 bg-slate-100 shadow-2xl select-none"
       >
-        {/* Draggable Header Bar */}
+        {/* Draggable Header Bar (terpisah dari area scroll agar gesture tidak pernah dibajak browser) */}
         <div
-          onPointerDown={(e) => {
-            if ((e.target as HTMLElement).closest('button')) return;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            dragRef.current = {
-              active: true,
-              pointerId: e.pointerId,
-              startX: e.clientX,
-              startY: e.clientY,
-              baseX: offset.x,
-              baseY: offset.y,
-            };
-          }}
-          onPointerMove={(e) => {
-            if (!dragRef.current.active || dragRef.current.pointerId !== e.pointerId) return;
-            const maxX = Math.max(20, window.innerWidth * 0.45);
-            const maxUp = Math.max(120, window.innerHeight - 160);
-            const nextX = Math.max(
-              -maxX,
-              Math.min(maxX, dragRef.current.baseX + (e.clientX - dragRef.current.startX))
-            );
-            const nextY = Math.max(
-              -maxUp,
-              Math.min(24, dragRef.current.baseY + (e.clientY - dragRef.current.startY))
-            );
-            setOffset({ x: nextX, y: nextY });
-          }}
-          onPointerUp={(e) => {
-            if (dragRef.current.pointerId === e.pointerId) {
-              dragRef.current.active = false;
-            }
-          }}
-          onPointerCancel={() => {
-            dragRef.current.active = false;
-          }}
-          className={`${headerBgClass} text-white px-3 py-2 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing touch-none`}
+          ref={headerRef}
+          className={`${headerBgClass} text-white px-3 py-2.5 min-h-[42px] shrink-0 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing touch-none select-none`}
         >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <GripHorizontal className="w-4 h-4 opacity-80 shrink-0" />
+          <div className="flex items-center gap-1.5 min-w-0 pointer-events-none">
+            <GripHorizontal className="w-4 h-4 opacity-85 shrink-0" />
             <span className="text-[11px] font-extrabold truncate">
               {title} (Geser untuk pindah)
             </span>
@@ -245,6 +375,9 @@ export function CbtMobileKeyboardDrawer({
             <X className="w-3 h-3" /> Selesai
           </button>
         </div>
+
+        {/* Body Keyboard Scrollable (terpisah dari header drag) */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-manipulation">
 
         {/* Kontrol Transparansi Persisten */}
         <div className="px-3 py-1.5 bg-slate-200/80 border-b border-slate-200 flex items-center gap-2 text-[10px] text-slate-700">
@@ -370,6 +503,7 @@ export function CbtMobileKeyboardDrawer({
               Clr
             </button>
           </div>
+        </div>
         </div>
       </div>
     </div>,

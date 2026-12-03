@@ -23,7 +23,7 @@ const DROP_CONTENT_TAGS = new Set([
   'head',
 ]);
 
-const VOID_TAGS = new Set(['br', 'hr']);
+const VOID_TAGS = new Set(['br', 'hr', 'img']);
 
 const INLINE_SINGLE_ALLOWED_TAGS = new Set([
   'strong',
@@ -55,6 +55,8 @@ const BLOCK_ALLOWED_TAGS = new Set([
   'blockquote',
   'pre',
   'hr',
+  'img',
+  'audio',
 ]);
 
 const ALIGNABLE_TAGS = new Set(['p', 'h2', 'h3', 'h4', 'blockquote']);
@@ -173,6 +175,23 @@ function sanitizeHref(rawHref: string): string | null {
   }
 }
 
+function sanitizeMediaSrc(rawSrc: string): string | null {
+  const cleaned = rawSrc.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('/') && !cleaned.startsWith('//')) {
+    return cleaned;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return cleaned;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function unwrapSingleLineParagraphs(html: string): string {
   const trimmed = html.trim();
   if (!trimmed) return '';
@@ -262,12 +281,32 @@ export function sanitizeRichTextHtml(
     }
 
     if (VOID_TAGS.has(tagName)) {
+      if (tagName === 'img') {
+        const attrs = parseAttributes(rawAttrs);
+        const safeSrc = attrs.src ? sanitizeMediaSrc(attrs.src) : null;
+        if (!safeSrc) continue;
+        const safeAlt = attrs.alt ? escapeAttr(attrs.alt.slice(0, 200)) : 'Gambar soal';
+        output.push(
+          `<img src="${escapeAttr(safeSrc)}" alt="${safeAlt}" class="my-2 max-h-72 max-w-full rounded-xl border border-slate-200 object-contain" />`
+        );
+        continue;
+      }
       output.push(tagName === 'br' ? '<br />' : '<hr />');
       continue;
     }
 
     const attrs = parseAttributes(rawAttrs);
     const safeAttrStrings: string[] = [];
+
+    if (tagName === 'audio') {
+      const safeSrc = attrs.src ? sanitizeMediaSrc(attrs.src) : null;
+      if (!safeSrc) {
+        continue;
+      }
+      safeAttrStrings.push(`src="${escapeAttr(safeSrc)}"`);
+      safeAttrStrings.push('controls="controls"');
+      safeAttrStrings.push('class="my-2 w-full max-w-md"');
+    }
 
     if (tagName === 'a') {
       const safeHref = attrs.href ? sanitizeHref(attrs.href) : null;
@@ -302,7 +341,7 @@ export function sanitizeRichTextHtml(
 
   const cleaned = output.join('').trim();
 
-  if (!stripHtmlToPlainText(cleaned)) {
+  if (!stripHtmlToPlainText(cleaned) && !/<(img|audio)\b/i.test(cleaned)) {
     return '';
   }
 

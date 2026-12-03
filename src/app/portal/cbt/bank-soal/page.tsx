@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import Link from 'next/link';
-import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
@@ -16,7 +15,6 @@ import {
   FileCheck2,
   FileSpreadsheet,
   FileText,
-  Image as ImageIcon,
   Layers,
   Loader2,
   Music,
@@ -43,6 +41,9 @@ import {
   validateQuestionAgainstQuotas,
 } from '@/lib/domain/cbt';
 import { generateCbtBlueprintPdf } from '@/lib/cbt/question-blueprint-pdf';
+import { generateCbtExamPaperPdf } from '@/lib/cbt/exam-paper-pdf';
+import { fetchInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { fetchPortalUser } from '@/lib/hooks/use-portal-session';
 import {
   CbtItemMediaBar,
   CbtRichTextInput,
@@ -62,8 +63,10 @@ interface ExamOption {
   question_counts_by_type?: Record<string, number>;
   type_quotas?: CbtTypeQuotas;
   duration_minutes?: number;
+  start_at?: string | null;
   semester?: string | null;
   academic_year_name?: string | null;
+  author_name?: string | null;
   status?: string;
 }
 
@@ -620,8 +623,9 @@ export default function CbtBankSoalPage() {
     if (!selectedExamId) return;
 
     const cleanStemHtml = sanitizeRichTextHtml(contentText, 'block');
-    if (!stripHtml(cleanStemHtml) && !mediaUrl.trim() && !audioUrl.trim()) {
-      setToast({ type: 'err', text: 'Teks pertanyaan (atau lampiran gambar/audio) wajib diisi.' });
+    const hasInlineStemMedia = /<(img|audio)\b/i.test(cleanStemHtml);
+    if (!stripHtml(cleanStemHtml) && !hasInlineStemMedia && !mediaUrl.trim() && !audioUrl.trim()) {
+      setToast({ type: 'err', text: 'Teks pertanyaan (atau sisipan gambar/audio) wajib diisi.' });
       return;
     }
 
@@ -1169,43 +1173,50 @@ export default function CbtBankSoalPage() {
     }
   }
 
-  async function handleDownloadBlueprintPdf() {
-    const exam = exams.find((e) => e.id === selectedExamId);
-    if (!exam || questions.length === 0) return;
-
-    type SchoolMeta = {
-      name?: string | null;
-      npsn?: string | null;
-      address?: string | null;
+  async function loadExamPdfMeta(exam: ExamOption) {
+    const [instSettings, currentUser] = await Promise.all([
+      fetchInstitutionSettings().catch(() => null),
+      fetchPortalUser().catch(() => null),
+    ]);
+    const instRecord = instSettings as (typeof instSettings & {
       head_title_label?: string | null;
-      headmaster_name?: string | null;
       headmaster_nip?: string | null;
-    };
-    let instMeta: SchoolMeta | null = null;
-    try {
-      const res = await fetch('/api/public/school');
-      if (res.ok) {
-        const json = (await res.json()) as { school?: SchoolMeta | null };
-        instMeta = json.school ?? null;
-      }
-    } catch {
-      // gunakan fallback default jika gagal memuat profil lembaga
-    }
+    }) | null;
 
-    generateCbtBlueprintPdf(questions, {
+    return {
       examTitle: exam.title,
       subjectName: exam.subject_name || null,
       classroomsLabel: (exam.classroom_names || []).join(', ') || null,
       academicYear: exam.academic_year_name || null,
       semester: exam.semester || null,
       durationMinutes: exam.duration_minutes ?? null,
-      institutionName: instMeta?.name || null,
-      institutionNpsn: instMeta?.npsn || null,
-      institutionAddress: instMeta?.address || null,
-      headTitleLabel: instMeta?.head_title_label || null,
-      headmasterName: instMeta?.headmaster_name || null,
-      headmasterNip: instMeta?.headmaster_nip || null,
-    });
+      startAt: exam.start_at || null,
+      authorName: exam.author_name || currentUser?.fullName || null,
+      institution: instRecord
+        ? {
+            name: instRecord.name || null,
+            short_name: instRecord.short_name || null,
+            npsn: instRecord.npsn || null,
+            nsm: instRecord.nsm || null,
+            accreditation: instRecord.accreditation || null,
+            address: instRecord.address || null,
+            phone: instRecord.phone || null,
+            email: instRecord.email || null,
+            website_url: instRecord.website_url || null,
+            logo_url: instRecord.logo_url || null,
+            head_title_label: instRecord.head_title_label || null,
+            headmaster_name: instRecord.headmaster_name || null,
+            headmaster_nip: instRecord.headmaster_nip || null,
+          }
+        : null,
+    };
+  }
+
+  async function handleDownloadBlueprintPdf() {
+    const exam = exams.find((e) => e.id === selectedExamId);
+    if (!exam || questions.length === 0) return;
+    const meta = await loadExamPdfMeta(exam);
+    await generateCbtBlueprintPdf(questions, meta);
   }
 
   const allFilteredSelected =
@@ -1356,51 +1367,11 @@ export default function CbtBankSoalPage() {
     );
   }
 
-  function handleDownloadExamPaperPdf() {
+  async function handleDownloadExamPaperPdf() {
     const exam = exams.find((e) => e.id === selectedExamId);
     if (!exam || questions.length === 0) return;
-    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
-    doc.text(exam.title, 15, 16);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.text(
-      `Mapel: ${exam.subject_name || '-'}  |  Total Soal: ${questions.length}`,
-      15,
-      22
-    );
-    let y = 30;
-    questions.forEach((q, idx) => {
-      if (y > 270) {
-        doc.addPage();
-        y = 18;
-      }
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9.5);
-      const qLines = doc.splitTextToSize(
-        `${idx + 1}. [${CBT_QUESTION_TYPE_LABELS[q.question_type]}] ${stripHtml(q.content_html)}`,
-        180
-      );
-      doc.text(qLines, 15, y);
-      y += qLines.length * 4.5 + 1;
-
-      if ((q.question_type === 'PG' || q.question_type === 'PG_KOMPLEKS') && Array.isArray(q.options_json)) {
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(9);
-        for (const opt of q.options_json as Array<{ id: string; text: string }>) {
-          if (y > 275) {
-            doc.addPage();
-            y = 18;
-          }
-          const oLines = doc.splitTextToSize(`   ${opt.id}. ${opt.text}`, 175);
-          doc.text(oLines, 18, y);
-          y += oLines.length * 4.2;
-        }
-      }
-      y += 3;
-    });
-    doc.save(`lembar-soal-${exam.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`);
+    const meta = await loadExamPdfMeta(exam);
+    await generateCbtExamPaperPdf(questions, meta);
   }
 
   function handleExportProgressExcel() {
@@ -1792,62 +1763,18 @@ export default function CbtBankSoalPage() {
 
                   <div ref={questionStemRef} className="scroll-mt-24">
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Teks Pertanyaan <span className="text-rose-600">*</span> (Rich Text Editor + Simbol Matematika)
+                      Teks Pertanyaan <span className="text-rose-600">*</span> (Rich Text Editor + Simbol Matematika + Sisip Gambar/Audio)
                     </label>
                     <CbtRichTextInput
                       value={contentText}
                       onChange={setContentText}
                       mode="full"
                       stickyToolbar
-                      placeholder="Tulis pertanyaan di sini..."
+                      allowInlineMedia
+                      onPickGalleryMedia={(kind, onSelect) => void openMediaPicker(kind, onSelect)}
+                      placeholder="Tulis pertanyaan di sini... Gunakan tombol Gambar / Audio di toolbar untuk menyisipkan media langsung."
                       ariaLabel="Teks Pertanyaan"
                     />
-                  </div>
-
-                  {/* Media URLs + R2 Picker */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        URL Gambar Soal (Opsional)
-                      </label>
-                      <div className="flex gap-1.5">
-                        <input
-                          type="url"
-                          value={mediaUrl}
-                          onChange={(e) => setMediaUrl(e.target.value)}
-                          placeholder="https://..."
-                          className="flex-1 min-h-[36px] rounded-xl border border-slate-300 px-3 py-1 text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void openMediaPicker('IMAGE', (url) => setMediaUrl(url))}
-                          className="px-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5" /> Galeri
-                        </button>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        URL Audio Listening (Opsional)
-                      </label>
-                      <div className="flex gap-1.5">
-                        <input
-                          type="url"
-                          value={audioUrl}
-                          onChange={(e) => setAudioUrl(e.target.value)}
-                          placeholder="https://..."
-                          className="flex-1 min-h-[36px] rounded-xl border border-slate-300 px-3 py-1 text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void openMediaPicker('AUDIO', (url) => setAudioUrl(url))}
-                          className="px-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          <Music className="w-3.5 h-3.5" /> Galeri
-                        </button>
-                      </div>
-                    </div>
                   </div>
 
                   {/* Dynamic Option Editor per Type */}
@@ -2850,12 +2777,12 @@ export default function CbtBankSoalPage() {
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
                             Bobot {q.weight}
                           </span>
-                          {q.media_url && (
+                          {(q.media_url || /<img\b/i.test(q.content_html || '')) && (
                             <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] font-semibold">
                               Gambar
                             </span>
                           )}
-                          {q.audio_url && (
+                          {(q.audio_url || /<audio\b/i.test(q.content_html || '')) && (
                             <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 text-[10px] font-semibold">
                               Audio
                             </span>
