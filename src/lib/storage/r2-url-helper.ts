@@ -85,10 +85,19 @@ export function extractGoogleDriveFileId(rawUrl?: string | null): string | null 
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    if (!host.includes('drive.google.com') && !host.includes('docs.google.com')) return null;
+    if (
+      !host.includes('drive.google.com') &&
+      !host.includes('docs.google.com') &&
+      !host.includes('googleusercontent.com')
+    ) {
+      return null;
+    }
 
     const fileMatch = /\/file\/d\/([A-Za-z0-9_-]{10,})/.exec(parsed.pathname);
     if (fileMatch?.[1]) return fileMatch[1];
+
+    const lh3Match = /\/d\/([A-Za-z0-9_-]{10,})/.exec(parsed.pathname);
+    if (lh3Match?.[1]) return lh3Match[1];
 
     const idParam = parsed.searchParams.get('id');
     if (idParam && /^[A-Za-z0-9_-]{10,}$/.test(idParam)) return idParam;
@@ -99,7 +108,24 @@ export function extractGoogleDriveFileId(rawUrl?: string | null): string | null 
 }
 
 /**
- * Menormalkan URL gambar (termasuk R2, Google Drive share link, data:image/, dan path internal)
+ * Mengecek apakah URL media eksternal/internal diizinkan oleh kebijakan aplikasi:
+ * hanya Cloudflare R2 (key/URL), path internal `/...`, data URL gambar/audio, atau Google Drive.
+ */
+export function isAllowedMediaSourceUrl(rawUrl?: string | null): boolean {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:image/') || trimmed.startsWith('data:audio/')) return true;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  if (extractPublicMediaR2Key(trimmed)) return true;
+  if (isDirectR2OrKeyUrl(trimmed, PUBLIC_R2_MEDIA_PREFIXES)) return true;
+  return Boolean(extractGoogleDriveFileId(trimmed));
+}
+
+export const DRIVE_ONLY_URL_ERROR =
+  'URL eksternal hanya mendukung tautan Google Drive (drive.google.com) atau unggahan Cloudflare R2.';
+
+/**
+ * Menormalkan URL gambar (hanya R2, Google Drive share link, data:image/, dan path internal)
  * menjadi src <img> yang aman dan dapat dimuat di browser.
  */
 export function normalizeSafeImageUrl(rawUrl?: string | null, maxWidth = 1200): string | null {
@@ -115,10 +141,5 @@ export function normalizeSafeImageUrl(rawUrl?: string | null, maxWidth = 1200): 
   const proxied = toPublicMediaProxyUrl(trimmed);
   if (proxied.startsWith('/')) return proxied;
 
-  try {
-    const parsed = new URL(proxied);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? proxied : null;
-  } catch {
-    return null;
-  }
+  return null;
 }

@@ -103,35 +103,94 @@ export function resolveCbtMediaUrl(
     return trimmed;
   }
 
-  // URL eksternal (Google Drive share link atau URL situs web lain) -> lewat proxy CBT terproteksi
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      const kindParam = kind === 'AUDIO' ? 'audio' : 'image';
-      return `/api/cbt/media/proxy?url=${encodeURIComponent(trimmed)}&kind=${kindParam}`;
-    }
-  } catch {
-    return '';
+  // URL eksternal: HANYA Google Drive share link -> lewat proxy CBT terproteksi
+  const driveId = extractGoogleDriveFileId(trimmed);
+  if (driveId) {
+    const kindParam = kind === 'AUDIO' ? 'audio' : 'image';
+    return `/api/cbt/media/proxy?url=${encodeURIComponent(trimmed)}&kind=${kindParam}`;
   }
 
   return '';
 }
 
 /**
- * Cek apakah sebuah string merupakan URL/key media yang valid untuk disisipkan ke editor CBT.
+ * Cek apakah sebuah string merupakan URL/key media yang valid untuk disisipkan
+ * (hanya path internal, key/URL Cloudflare R2, atau tautan Google Drive).
  */
 export function isValidCbtMediaInput(rawUrl?: string | null): boolean {
   if (!rawUrl) return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
-  if (CBT_R2_MEDIA_PREFIXES.some((p) => trimmed.startsWith(p))) return true;
-  if (extractGoogleDriveFileId(trimmed)) return true;
+  if (extractCbtR2Key(trimmed) || extractPublicMediaR2Key(trimmed)) return true;
+  return Boolean(extractGoogleDriveFileId(trimmed));
+}
+
+export interface DriveValidationResult {
+  valid: boolean;
+  source?: 'R2' | 'GOOGLE_DRIVE';
+  code?: 'NOT_GOOGLE_DRIVE' | 'PRIVATE_OR_RESTRICTED' | 'NOT_FOUND' | 'WRONG_MEDIA_TYPE' | 'NETWORK_ERROR';
+  message: string;
+  normalizedUrl?: string;
+}
+
+/**
+ * Memvalidasi URL media (khususnya Google Drive) ke server untuk memastikan
+ * berkas dapat diakses publik dan bertipe media yang sesuai.
+ */
+export async function validateMediaUrlLive(
+  rawUrl: string,
+  kind: 'IMAGE' | 'AUDIO' | 'ANY' = 'IMAGE'
+): Promise<DriveValidationResult> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, code: 'NOT_GOOGLE_DRIVE', message: 'URL media tidak boleh kosong.' };
+  }
+  if (!isValidCbtMediaInput(trimmed)) {
+    return {
+      valid: false,
+      code: 'NOT_GOOGLE_DRIVE',
+      message:
+        'URL eksternal hanya mendukung tautan Google Drive (drive.google.com/file/d/...) atau unggahan Cloudflare R2.',
+    };
+  }
+  // Path internal / R2 tidak perlu dicek ke Google Drive
+  if (!extractGoogleDriveFileId(trimmed)) {
+    return {
+      valid: true,
+      source: 'R2',
+      message: 'Media Cloudflare R2 / internal valid.',
+      normalizedUrl: trimmed,
+    };
+  }
+
   try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const res = await fetch('/api/media/validate-drive', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: trimmed, kind }),
+    });
+    const json = (await res.json()) as Partial<DriveValidationResult> & { error?: string };
+    if (!res.ok) {
+      return {
+        valid: false,
+        code: 'NETWORK_ERROR',
+        message: json.error || json.message || 'Gagal memvalidasi tautan Google Drive.',
+      };
+    }
+    return {
+      valid: Boolean(json.valid),
+      source: json.source,
+      code: json.code,
+      message: json.message || (json.valid ? 'Tautan Google Drive valid dan publik.' : 'Tautan Google Drive tidak dapat diakses publik.'),
+      normalizedUrl: json.normalizedUrl,
+    };
   } catch {
-    return false;
+    return {
+      valid: false,
+      code: 'NETWORK_ERROR',
+      message: 'Terjadi kesalahan jaringan saat memeriksa akses publik Google Drive.',
+    };
   }
 }
 

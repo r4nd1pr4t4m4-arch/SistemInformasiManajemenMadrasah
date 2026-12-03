@@ -53,7 +53,7 @@ import {
   sanitizeRichTextHtml,
   stripHtmlToPlainText,
 } from '@/lib/security/rich-text';
-import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
+import { resolveCbtMediaUrl, validateMediaUrlLive } from '@/lib/cbt/media-url';
 
 interface ExamOption {
   id: string;
@@ -780,6 +780,23 @@ export default function CbtBankSoalPage() {
         return;
       }
 
+      const trimmedMediaUrl = mediaUrl.trim();
+      if (trimmedMediaUrl) {
+        const mediaCheck = await validateMediaUrlLive(trimmedMediaUrl, 'IMAGE');
+        if (!mediaCheck.valid) {
+          setToast({ type: 'err', text: `URL Gambar Soal: ${mediaCheck.message}` });
+          return;
+        }
+      }
+      const trimmedAudioUrl = audioUrl.trim();
+      if (trimmedAudioUrl) {
+        const audioCheck = await validateMediaUrlLive(trimmedAudioUrl, 'AUDIO');
+        if (!audioCheck.valid) {
+          setToast({ type: 'err', text: `URL Audio Soal: ${audioCheck.message}` });
+          return;
+        }
+      }
+
       const contentHtml = cleanStemHtml || '<p>(Lihat lampiran media)</p>';
       const cleanRubric = sanitizeRichTextHtml(essayRubric, 'block') || null;
 
@@ -791,8 +808,8 @@ export default function CbtBankSoalPage() {
           exam_id: selectedExamId,
           question_type: qType,
           content_html: contentHtml,
-          media_url: mediaUrl.trim() || null,
-          audio_url: audioUrl.trim() || null,
+          media_url: trimmedMediaUrl || null,
+          audio_url: trimmedAudioUrl || null,
           options_json: optionsJson,
           answer_key_json: answerKeyJson,
           essay_rubric: cleanRubric,

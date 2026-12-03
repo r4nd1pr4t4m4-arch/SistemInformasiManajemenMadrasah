@@ -213,19 +213,8 @@ function sanitizeMediaSrc(
     return resolved || null;
   }
 
-  // Default untuk konten publik (mis. CMS): konversi Google Drive share link ke direct thumbnail URL
-  const safeImg = normalizeSafeImageUrl(cleaned, 1600);
-  if (safeImg) return safeImg;
-
-  try {
-    const parsed = new URL(cleaned);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return cleaned;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  // Default untuk konten publik (mis. CMS): hanya izinkan Google Drive share link / R2 / path internal
+  return normalizeSafeImageUrl(cleaned, 1600);
 }
 
 function unwrapSingleLineParagraphs(html: string): string {

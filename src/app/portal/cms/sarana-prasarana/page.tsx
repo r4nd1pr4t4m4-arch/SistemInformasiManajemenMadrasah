@@ -22,6 +22,7 @@ import {
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
+import { validateMediaUrlLive } from '@/lib/cbt/media-url';
 
 type ConditionType = 'BAIK' | 'RUSAK_RINGAN' | 'RUSAK_BERAT' | 'DALAM_PERBAIKAN';
 
@@ -185,9 +186,12 @@ export default function ManajemenSaranaPrasaranaPage() {
     }
 
     const trimmedImage = form.image_url.trim();
-    if (trimmedImage && !/^https?:\/\//i.test(trimmedImage) && !trimmedImage.startsWith('/')) {
-      notify('err', 'URL foto fasilitas harus diawali http://, https://, atau /.');
-      return;
+    if (trimmedImage) {
+      const check = await validateMediaUrlLive(trimmedImage, 'IMAGE');
+      if (!check.valid) {
+        notify('err', `URL Foto Fasilitas: ${check.message}`);
+        return;
+      }
     }
 
     setSaving(true);

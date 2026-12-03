@@ -634,7 +634,7 @@ test('buildAttemptSnapshot shuffles BENAR_SALAH statements and MENJODOHKAN left 
   assert.ok(disabledErr && disabledErr.includes('tidak diaktifkan'));
 });
 
-test('resolveCbtMediaUrl normalizes R2 keys, r2.dev URLs, Google Drive share links, and external URLs', () => {
+test('resolveCbtMediaUrl normalizes R2 keys, r2.dev URLs, and Google Drive share links while rejecting arbitrary external domains', () => {
   assert.equal(
     resolveCbtMediaUrl('cbt-images/2026/soal-1.png', 'IMAGE'),
     '/api/cbt/media/proxy?key=cbt-images%2F2026%2Fsoal-1.png'
@@ -651,10 +651,8 @@ test('resolveCbtMediaUrl normalizes R2 keys, r2.dev URLs, Google Drive share lin
     resolveCbtMediaUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view', 'AUDIO'),
     '/api/cbt/media/proxy?url=https%3A%2F%2Fdrive.google.com%2Ffile%2Fd%2F1AbCdEfGhIjKlMnOpQrStUvWxYz%2Fview&kind=audio'
   );
-  assert.equal(
-    resolveCbtMediaUrl('https://example.org/assets/diagram.webp', 'IMAGE'),
-    '/api/cbt/media/proxy?url=https%3A%2F%2Fexample.org%2Fassets%2Fdiagram.webp&kind=image'
-  );
+  // External non-Google Drive URLs are now strictly rejected
+  assert.equal(resolveCbtMediaUrl('https://example.org/assets/diagram.webp', 'IMAGE'), '');
   // Already-proxied URL stays idempotent
   assert.equal(
     resolveCbtMediaUrl('/api/cbt/media/proxy?key=cbt-images%2Fdiagram.png', 'IMAGE'),

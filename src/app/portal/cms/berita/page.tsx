@@ -32,6 +32,8 @@ import type { PostItem } from '@/types/database';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { RichTextEditor } from '@/components/cms/rich-text-editor';
+import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
+import { validateMediaUrlLive } from '@/lib/cbt/media-url';
 import {
   prepareRichTextHtmlForRender,
   stripHtmlToPlainText,
@@ -130,18 +132,7 @@ function formatDateId(dateStr: string | null | undefined): string {
 }
 
 function getSafeCoverUrl(rawUrl: string | null | undefined): string | null {
-  const trimmed = rawUrl?.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('/')) return trimmed;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return trimmed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return normalizeSafeImageUrl(rawUrl, 1200);
 }
 
 export default function CmsBeritaPage() {
@@ -259,9 +250,12 @@ export default function CmsBeritaPage() {
       showToast('error', 'Isi konten artikel minimal 10 karakter teks.');
       return;
     }
-    if (trimmedCover && !getSafeCoverUrl(trimmedCover)) {
-      showToast('error', 'URL gambar sampul harus diawali http://, https://, atau /.');
-      return;
+    if (trimmedCover) {
+      const check = await validateMediaUrlLive(trimmedCover, 'IMAGE');
+      if (!check.valid) {
+        showToast('error', `Gambar Sampul: ${check.message}`);
+        return;
+      }
     }
 
     const activeEditId = editingPostId;

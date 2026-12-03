@@ -307,29 +307,34 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // Mode 2: Proxy URL eksternal (Google Drive / URL gambar atau audio eksternal)
+  // Mode 2: Proxy URL eksternal — HANYA Google Drive yang diizinkan
   if (!rawUrl) {
     return NextResponse.json({ error: 'Parameter key atau url wajib diisi.' }, { status: 400 });
   }
 
   const driveId = extractGoogleDriveFileId(rawUrl);
-  const candidateUrls: string[] = [];
+  if (!driveId) {
+    return NextResponse.json(
+      {
+        error:
+          'URL eksternal hanya mendukung tautan Google Drive (drive.google.com) atau berkas Cloudflare R2.',
+      },
+      { status: 400 }
+    );
+  }
 
-  if (driveId) {
-    if (kind === 'audio') {
-      candidateUrls.push(
-        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`,
-        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}&confirm=t`
-      );
-    } else {
-      candidateUrls.push(
-        `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600`,
-        `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=w1600`,
-        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`
-      );
-    }
+  const candidateUrls: string[] = [];
+  if (kind === 'audio') {
+    candidateUrls.push(
+      `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`,
+      `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}&confirm=t`
+    );
   } else {
-    candidateUrls.push(rawUrl);
+    candidateUrls.push(
+      `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600`,
+      `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=w1600`,
+      `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`
+    );
   }
 
   for (const candidate of candidateUrls) {

@@ -15,6 +15,16 @@ import {
   validateQuestionAgainstQuotas,
 } from '@/lib/domain/cbt';
 import type { CbtQuestionType } from '@/lib/cbt/types';
+import { isValidCbtMediaInput } from '@/lib/cbt/media-url';
+import { DRIVE_ONLY_URL_ERROR } from '@/lib/storage/r2-url-helper';
+
+const optionalMediaUrlSchema = z
+  .string()
+  .nullable()
+  .optional()
+  .refine((val) => !val || !val.trim() || isValidCbtMediaInput(val), {
+    message: DRIVE_ONLY_URL_ERROR,
+  });
 
 const SingleQuestionSchema = z.object({
   id: z.string().uuid().optional(),
@@ -22,8 +32,8 @@ const SingleQuestionSchema = z.object({
   question_type: z.enum(['PG', 'PG_KOMPLEKS', 'BENAR_SALAH', 'MENJODOHKAN', 'ISIAN_SINGKAT', 'ESAI']),
   order_no: z.number().int().min(1).optional(),
   content_html: z.string().min(1),
-  media_url: z.string().nullable().optional(),
-  audio_url: z.string().nullable().optional(),
+  media_url: optionalMediaUrlSchema,
+  audio_url: optionalMediaUrlSchema,
   options_json: z.unknown().default([]),
   answer_key_json: z.record(z.string(), z.unknown()).default({}),
   essay_rubric: z.string().nullable().optional(),

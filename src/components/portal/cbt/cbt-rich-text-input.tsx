@@ -32,7 +32,11 @@ import {
   X,
 } from 'lucide-react';
 import { prepareRichTextHtmlForEditor } from '@/lib/security/rich-text';
-import { isValidCbtMediaInput, resolveCbtMediaUrl } from '@/lib/cbt/media-url';
+import {
+  isValidCbtMediaInput,
+  resolveCbtMediaUrl,
+  validateMediaUrlLive,
+} from '@/lib/cbt/media-url';
 
 const MATH_SYMBOLS = ['²', '³', '√', 'π', '±', '×', '÷', '≠', '≤', '≥', '≈', '°', 'α', 'β', 'θ', '∑', '½', '¼', '¾'];
 
@@ -116,6 +120,7 @@ export function CbtRichTextInput({
   const [mediaInsertKind, setMediaInsertKind] = useState<'IMAGE' | 'AUDIO' | null>(null);
   const [mediaUrlDraft, setMediaUrlDraft] = useState('');
   const [mediaUploading, setMediaUploading] = useState(false);
+  const [mediaValidating, setMediaValidating] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -166,13 +171,9 @@ export function CbtRichTextInput({
     }
   }, [value, editor, mode]);
 
-  function insertMediaNode(kind: 'IMAGE' | 'AUDIO', rawUrl: string) {
+  function insertValidatedMediaNode(kind: 'IMAGE' | 'AUDIO', rawUrl: string) {
     if (!editor) return;
     const cleaned = rawUrl.trim();
-    if (!isValidCbtMediaInput(cleaned)) {
-      setMediaError('URL media harus berupa tautan https://, http://, Google Drive, atau path /.');
-      return;
-    }
     const resolvedSrc = resolveCbtMediaUrl(cleaned, kind) || cleaned;
     if (kind === 'IMAGE') {
       editor
@@ -196,6 +197,34 @@ export function CbtRichTextInput({
     setMediaUrlDraft('');
     setMediaError(null);
     setMediaInsertKind(null);
+  }
+
+  async function insertMediaNode(kind: 'IMAGE' | 'AUDIO', rawUrl: string, skipRemoteCheck = false) {
+    if (!editor) return;
+    const cleaned = rawUrl.trim();
+    if (!isValidCbtMediaInput(cleaned)) {
+      setMediaError(
+        'URL eksternal hanya mendukung tautan Google Drive (drive.google.com/file/d/...) atau unggahan Cloudflare R2.'
+      );
+      return;
+    }
+    if (skipRemoteCheck) {
+      insertValidatedMediaNode(kind, cleaned);
+      return;
+    }
+
+    setMediaValidating(true);
+    setMediaError(null);
+    try {
+      const check = await validateMediaUrlLive(cleaned, kind);
+      if (!check.valid) {
+        setMediaError(check.message);
+        return;
+      }
+      insertValidatedMediaNode(kind, cleaned);
+    } finally {
+      setMediaValidating(false);
+    }
   }
 
   async function handleDirectFileUpload(e: ChangeEvent<HTMLInputElement>) {
@@ -223,7 +252,7 @@ export function CbtRichTextInput({
         setMediaError(json.error || 'Gagal mengunggah file media ke R2.');
         return;
       }
-      insertMediaNode(mediaInsertKind, uploadedUrl);
+      void insertMediaNode(mediaInsertKind, uploadedUrl, true);
     } catch {
       setMediaError('Terjadi kesalahan jaringan saat mengunggah media ke R2.');
     } finally {
@@ -499,29 +528,43 @@ export function CbtRichTextInput({
                 <input
                   type="url"
                   value={mediaUrlDraft}
-                  onChange={(e) => setMediaUrlDraft(e.target.value)}
+                  onChange={(e) => {
+                    setMediaUrlDraft(e.target.value);
+                    if (mediaError) setMediaError(null);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      insertMediaNode(mediaInsertKind, mediaUrlDraft);
+                      void insertMediaNode(mediaInsertKind, mediaUrlDraft);
                     }
                   }}
-                  placeholder={`Tempel URL ${mediaInsertKind === 'IMAGE' ? 'gambar' : 'audio'} (https://...)`}
+                  placeholder={`Tempel tautan Google Drive ${mediaInsertKind === 'IMAGE' ? 'gambar' : 'audio'} (https://drive.google.com/...)`}
                   className="w-full min-h-[30px] pl-7 pr-2 py-1 rounded-lg border border-slate-300 text-[11px]"
                 />
               </div>
               <button
                 type="button"
-                disabled={!mediaUrlDraft.trim()}
-                onClick={() => insertMediaNode(mediaInsertKind, mediaUrlDraft)}
-                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold disabled:opacity-40"
+                disabled={!mediaUrlDraft.trim() || mediaValidating}
+                onClick={() => void insertMediaNode(mediaInsertKind, mediaUrlDraft)}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold disabled:opacity-40 inline-flex items-center gap-1"
               >
-                Sisipkan
+                {mediaValidating ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Memeriksa...
+                  </>
+                ) : (
+                  'Sisipkan'
+                )}
               </button>
             </div>
           </div>
 
-          {mediaError && <p className="text-[11px] font-semibold text-rose-600">{mediaError}</p>}
+          {mediaError && (
+            <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 leading-snug">
+              {mediaError}
+            </p>
+          )}
         </div>
       )}
 
@@ -567,6 +610,34 @@ export function CbtItemMediaBar({
 }: CbtItemMediaBarProps) {
   const [editingKind, setEditingKind] = useState<'IMAGE' | 'AUDIO' | null>(null);
   const [draftUrl, setDraftUrl] = useState('');
+  const [validating, setValidating] = useState(false);
+  const [itemUrlError, setItemUrlError] = useState<string | null>(null);
+
+  async function applyDraftUrl() {
+    if (!editingKind) return;
+    const clean = draftUrl.trim();
+    if (!clean) {
+      if (editingKind === 'IMAGE') onChangeImage(null);
+      else onChangeAudio(null);
+      setItemUrlError(null);
+      setEditingKind(null);
+      return;
+    }
+    setValidating(true);
+    setItemUrlError(null);
+    try {
+      const check = await validateMediaUrlLive(clean, editingKind);
+      if (!check.valid) {
+        setItemUrlError(check.message);
+        return;
+      }
+      if (editingKind === 'IMAGE') onChangeImage(clean);
+      else onChangeAudio(clean);
+      setEditingKind(null);
+    } finally {
+      setValidating(false);
+    }
+  }
 
   return (
     <div className="space-y-1.5 pt-1">
@@ -610,33 +681,55 @@ export function CbtItemMediaBar({
       </div>
 
       {editingKind && (
-        <div className="flex items-center gap-1.5">
-          <input
-            type="url"
-            value={draftUrl}
-            onChange={(e) => setDraftUrl(e.target.value)}
-            placeholder={`Tempel URL ${editingKind === 'IMAGE' ? 'gambar' : 'audio'} (https://...)`}
-            className="flex-1 min-h-[32px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px]"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              const clean = draftUrl.trim() || null;
-              if (editingKind === 'IMAGE') onChangeImage(clean);
-              else onChangeAudio(clean);
-              setEditingKind(null);
-            }}
-            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold"
-          >
-            Terapkan
-          </button>
-          <button
-            type="button"
-            onClick={() => setEditingKind(null)}
-            className="p-1.5 rounded-lg border border-slate-200 text-slate-500"
-          >
-            <X className="w-3 h-3" />
-          </button>
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="url"
+              value={draftUrl}
+              onChange={(e) => {
+                setDraftUrl(e.target.value);
+                if (itemUrlError) setItemUrlError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void applyDraftUrl();
+                }
+              }}
+              placeholder={`Tempel tautan Google Drive ${editingKind === 'IMAGE' ? 'gambar' : 'audio'} (https://drive.google.com/...)`}
+              className="flex-1 min-h-[32px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={validating}
+              onClick={() => void applyDraftUrl()}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold disabled:opacity-50 inline-flex items-center gap-1"
+            >
+              {validating ? (
+                <>
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Cek...
+                </>
+              ) : (
+                'Terapkan'
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingKind(null);
+                setItemUrlError(null);
+              }}
+              className="p-1.5 rounded-lg border border-slate-200 text-slate-500"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+          {itemUrlError && (
+            <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1 leading-snug">
+              {itemUrlError}
+            </p>
+          )}
         </div>
       )}
 

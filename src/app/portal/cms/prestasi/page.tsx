@@ -15,6 +15,7 @@ import {
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
+import { validateMediaUrlLive } from '@/lib/cbt/media-url';
 
 interface AchievementRow {
   id: string;
@@ -136,6 +137,14 @@ export default function CmsPrestasiPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!canManage || saving) return;
+    const trimmedImage = form.image_url.trim();
+    if (trimmedImage) {
+      const check = await validateMediaUrlLive(trimmedImage, 'IMAGE');
+      if (!check.valid) {
+        showToast(`URL Foto Prestasi: ${check.message}`, 'err');
+        return;
+      }
+    }
     setSaving(true);
     try {
       const res = await fetch('/api/cms/achievements', {

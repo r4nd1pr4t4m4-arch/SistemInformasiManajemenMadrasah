@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
+import { validateMediaUrlLive } from '@/lib/cbt/media-url';
 
 interface GalleryItem {
   id: string;
@@ -117,6 +118,24 @@ export default function CmsGaleriPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!canManage || saving) return;
+
+    const trimmedMedia = form.media_url.trim();
+    const trimmedThumb = form.thumbnail_url.trim();
+    if (form.media_type === 'FOTO' && trimmedMedia) {
+      const mediaCheck = await validateMediaUrlLive(trimmedMedia, 'IMAGE');
+      if (!mediaCheck.valid) {
+        showToast(`URL Foto Galeri: ${mediaCheck.message}`, 'err');
+        return;
+      }
+    }
+    if (trimmedThumb) {
+      const thumbCheck = await validateMediaUrlLive(trimmedThumb, 'IMAGE');
+      if (!thumbCheck.valid) {
+        showToast(`URL Thumbnail: ${thumbCheck.message}`, 'err');
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       const res = await fetch('/api/cms/gallery', {
