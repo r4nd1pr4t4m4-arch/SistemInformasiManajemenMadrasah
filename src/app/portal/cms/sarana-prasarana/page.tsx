@@ -23,7 +23,10 @@ import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { validateMediaUrlLive } from '@/lib/cbt/media-url';
-import { DriveUrlStatusBadge } from '@/components/shared/drive-url-status-badge';
+import {
+  DriveUrlStatusBadge,
+  type DriveUrlValidationState,
+} from '@/components/shared/drive-url-status-badge';
 
 type ConditionType = 'BAIK' | 'RUSAK_RINGAN' | 'RUSAK_BERAT' | 'DALAM_PERBAIKAN';
 
@@ -84,11 +87,19 @@ export default function ManajemenSaranaPrasaranaPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [imageUrlState, setImageUrlState] = useState<DriveUrlValidationState>({
+    active: false,
+    checking: false,
+    valid: true,
+    result: null,
+  });
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteItem, setConfirmDeleteItem] = useState<FacilityItem | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const isImageBlocked =
+    Boolean(form.image_url.trim()) && (imageUrlState.checking || !imageUrlState.valid);
   const [search, setSearch] = useState('');
   const [filterCondition, setFilterCondition] = useState<string>('ALL');
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
@@ -505,13 +516,17 @@ export default function ManajemenSaranaPrasaranaPage() {
                 placeholder="https://drive.google.com/file/d/..."
                 className={INPUT_CLASS}
               />
-              <DriveUrlStatusBadge url={form.image_url} profile="CMS_IMAGE" />
+              <DriveUrlStatusBadge
+                url={form.image_url}
+                profile="CMS_IMAGE"
+                onStatusChange={setImageUrlState}
+              />
             </div>
           </div>
 
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || isImageBlocked}
             className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-6 py-2.5 rounded-2xl text-sm transition disabled:opacity-60 disabled:cursor-not-allowed shadow-xs"
           >
             {saving ? (

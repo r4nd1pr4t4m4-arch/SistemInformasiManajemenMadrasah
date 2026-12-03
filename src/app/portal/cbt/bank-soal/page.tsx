@@ -53,7 +53,11 @@ import {
   sanitizeRichTextHtml,
   stripHtmlToPlainText,
 } from '@/lib/security/rich-text';
-import { resolveCbtMediaUrl, validateMediaUrlLive } from '@/lib/cbt/media-url';
+import {
+  countInlineMediaInHtml,
+  resolveCbtMediaUrl,
+  validateMediaUrlLive,
+} from '@/lib/cbt/media-url';
 
 interface ExamOption {
   id: string;
@@ -795,6 +799,18 @@ export default function CbtBankSoalPage() {
           setToast({ type: 'err', text: `URL Audio Soal: ${audioCheck.message}` });
           return;
         }
+      }
+
+      const stemTotalMedia =
+        countInlineMediaInHtml(cleanStemHtml) +
+        (trimmedMediaUrl ? 1 : 0) +
+        (trimmedAudioUrl ? 1 : 0);
+      if (stemTotalMedia > 5) {
+        setToast({
+          type: 'err',
+          text: `Teks Pertanyaan maksimal 5 file media (gambar/audio). Saat ini terdeteksi ${stemTotalMedia} media.`,
+        });
+        return;
       }
 
       const contentHtml = cleanStemHtml || '<p>(Lihat lampiran media)</p>';
@@ -1830,8 +1846,10 @@ export default function CbtBankSoalPage() {
                       mode="full"
                       stickyToolbar
                       allowInlineMedia
+                      maxMediaCount={5}
+                      extraMediaCount={(mediaUrl.trim() ? 1 : 0) + (audioUrl.trim() ? 1 : 0)}
                       onPickGalleryMedia={(kind, onSelect) => void openMediaPicker(kind, onSelect)}
-                      placeholder="Tulis pertanyaan di sini... Gunakan tombol Gambar / Audio di toolbar untuk menyisipkan media langsung."
+                      placeholder="Tulis pertanyaan di sini... Gunakan tombol Gambar / Audio di toolbar untuk menyisipkan hingga 5 media langsung."
                       ariaLabel="Teks Pertanyaan"
                     />
                   </div>
@@ -1877,12 +1895,22 @@ export default function CbtBankSoalPage() {
                                   )
                                 }
                                 mode="compact"
+                                allowInlineMedia
+                                maxMediaCount={3}
+                                extraMediaCount={(opt.imageUrl ? 1 : 0) + (opt.audioUrl ? 1 : 0)}
+                                onPickGalleryMedia={(kind, onSelect) => void openMediaPicker(kind, onSelect)}
                                 placeholder={`Teks opsi ${opt.id}...`}
                                 ariaLabel={`Opsi ${opt.id}`}
                               />
                               <CbtItemMediaBar
                                 imageUrl={opt.imageUrl}
                                 audioUrl={opt.audioUrl}
+                                maxMediaCount={3}
+                                currentTotalMedia={
+                                  countInlineMediaInHtml(opt.text) +
+                                  (opt.imageUrl ? 1 : 0) +
+                                  (opt.audioUrl ? 1 : 0)
+                                }
                                 onChangeImage={(url) =>
                                   setPgOptions((prev) =>
                                     prev.map((item, i) => (i === idx ? { ...item, imageUrl: url } : item))
@@ -1972,12 +2000,22 @@ export default function CbtBankSoalPage() {
                                   )
                                 }
                                 mode="compact"
+                                allowInlineMedia
+                                maxMediaCount={3}
+                                extraMediaCount={(st.imageUrl ? 1 : 0) + (st.audioUrl ? 1 : 0)}
+                                onPickGalleryMedia={(kind, onSelect) => void openMediaPicker(kind, onSelect)}
                                 placeholder={`Pernyataan ${idx + 1}...`}
                                 ariaLabel={`Pernyataan ${idx + 1}`}
                               />
                               <CbtItemMediaBar
                                 imageUrl={st.imageUrl}
                                 audioUrl={st.audioUrl}
+                                maxMediaCount={3}
+                                currentTotalMedia={
+                                  countInlineMediaInHtml(st.text) +
+                                  (st.imageUrl ? 1 : 0) +
+                                  (st.audioUrl ? 1 : 0)
+                                }
                                 onChangeImage={(url) =>
                                   setBsStatements((prev) =>
                                     prev.map((x, i) => (i === idx ? { ...x, imageUrl: url } : x))
@@ -2078,6 +2116,10 @@ export default function CbtBankSoalPage() {
                                 )
                               }
                               mode="compact"
+                              allowInlineMedia
+                              maxMediaCount={3}
+                              extraMediaCount={(pair.leftImageUrl ? 1 : 0) + (pair.leftAudioUrl ? 1 : 0)}
+                              onPickGalleryMedia={(kind, onSelect) => void openMediaPicker(kind, onSelect)}
                               placeholder={`Pernyataan Kiri ${idx + 1}...`}
                               ariaLabel={`Pernyataan Kiri ${idx + 1}`}
                             />
@@ -2085,6 +2127,12 @@ export default function CbtBankSoalPage() {
                               labelPrefix="Kiri"
                               imageUrl={pair.leftImageUrl}
                               audioUrl={pair.leftAudioUrl}
+                              maxMediaCount={3}
+                              currentTotalMedia={
+                                countInlineMediaInHtml(pair.left) +
+                                (pair.leftImageUrl ? 1 : 0) +
+                                (pair.leftAudioUrl ? 1 : 0)
+                              }
                               onChangeImage={(url) =>
                                 setJodohPairs((prev) =>
                                   prev.map((x, i) => (i === idx ? { ...x, leftImageUrl: url } : x))
@@ -2123,6 +2171,10 @@ export default function CbtBankSoalPage() {
                                 )
                               }
                               mode="compact"
+                              allowInlineMedia
+                              maxMediaCount={3}
+                              extraMediaCount={(pair.rightImageUrl ? 1 : 0) + (pair.rightAudioUrl ? 1 : 0)}
+                              onPickGalleryMedia={(kind, onSelect) => void openMediaPicker(kind, onSelect)}
                               placeholder={`Pasangan Kanan ${idx + 1}...`}
                               ariaLabel={`Pasangan Kanan ${idx + 1}`}
                             />
@@ -2130,6 +2182,12 @@ export default function CbtBankSoalPage() {
                               labelPrefix="Kanan"
                               imageUrl={pair.rightImageUrl}
                               audioUrl={pair.rightAudioUrl}
+                              maxMediaCount={3}
+                              currentTotalMedia={
+                                countInlineMediaInHtml(pair.right) +
+                                (pair.rightImageUrl ? 1 : 0) +
+                                (pair.rightAudioUrl ? 1 : 0)
+                              }
                               onChangeImage={(url) =>
                                 setJodohPairs((prev) =>
                                   prev.map((x, i) => (i === idx ? { ...x, rightImageUrl: url } : x))
@@ -2231,6 +2289,10 @@ export default function CbtBankSoalPage() {
                                 )
                               }
                               mode="compact"
+                              allowInlineMedia
+                              maxMediaCount={3}
+                              extraMediaCount={(dist.rightImageUrl ? 1 : 0) + (dist.rightAudioUrl ? 1 : 0)}
+                              onPickGalleryMedia={(kind, onSelect) => void openMediaPicker(kind, onSelect)}
                               placeholder={`Pilihan pengecoh kanan ${idx + 1}...`}
                               ariaLabel={`Pengecoh kanan ${idx + 1}`}
                             />
@@ -2238,6 +2300,12 @@ export default function CbtBankSoalPage() {
                               labelPrefix="Pengecoh"
                               imageUrl={dist.rightImageUrl}
                               audioUrl={dist.rightAudioUrl}
+                              maxMediaCount={3}
+                              currentTotalMedia={
+                                countInlineMediaInHtml(dist.right) +
+                                (dist.rightImageUrl ? 1 : 0) +
+                                (dist.rightAudioUrl ? 1 : 0)
+                              }
                               onChangeImage={(url) =>
                                 setJodohDistractors((prev) =>
                                   prev.map((x, i) => (i === idx ? { ...x, rightImageUrl: url } : x))
@@ -2383,6 +2451,9 @@ export default function CbtBankSoalPage() {
                         value={essayRubric}
                         onChange={setEssayRubric}
                         mode="full"
+                        allowInlineMedia
+                        maxMediaCount={3}
+                        onPickGalleryMedia={(kind, onSelect) => void openMediaPicker(kind, onSelect)}
                         minHeightClass="min-h-[76px]"
                         placeholder="Tuliskan poin kunci penilaian esai..."
                         ariaLabel="Rubrik Esai"

@@ -8,11 +8,19 @@ import {
 } from '@/lib/cbt/media-url';
 import type { MediaMimeProfile } from '@/lib/storage/media-mime';
 
+export interface DriveUrlValidationState {
+  active: boolean;
+  checking: boolean;
+  valid: boolean;
+  result: DriveValidationResult | null;
+}
+
 interface DriveUrlStatusBadgeProps {
   url: string;
   profile: MediaMimeProfile;
   enabled?: boolean;
   onValidated?: (result: DriveValidationResult | null) => void;
+  onStatusChange?: (state: DriveUrlValidationState) => void;
 }
 
 /**
@@ -24,16 +32,19 @@ export function DriveUrlStatusBadge({
   profile,
   enabled = true,
   onValidated,
+  onStatusChange,
 }: DriveUrlStatusBadgeProps) {
   const [resolved, setResolved] = useState<{
     key: string;
     result: DriveValidationResult;
   } | null>(null);
   const onValidatedRef = useRef(onValidated);
+  const onStatusChangeRef = useRef(onStatusChange);
 
   useEffect(() => {
     onValidatedRef.current = onValidated;
-  }, [onValidated]);
+    onStatusChangeRef.current = onStatusChange;
+  }, [onValidated, onStatusChange]);
 
   const trimmed = url.trim();
   const activeKey = enabled && trimmed ? `${profile}::${trimmed}` : '';
@@ -41,8 +52,21 @@ export function DriveUrlStatusBadge({
   useEffect(() => {
     if (!activeKey) {
       onValidatedRef.current?.(null);
+      onStatusChangeRef.current?.({
+        active: false,
+        checking: false,
+        valid: true,
+        result: null,
+      });
       return;
     }
+
+    onStatusChangeRef.current?.({
+      active: true,
+      checking: true,
+      valid: false,
+      result: null,
+    });
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -50,6 +74,12 @@ export function DriveUrlStatusBadge({
         if (cancelled) return;
         setResolved({ key: activeKey, result: res });
         onValidatedRef.current?.(res);
+        onStatusChangeRef.current?.({
+          active: true,
+          checking: false,
+          valid: res.valid,
+          result: res,
+        });
       });
     }, 450);
 

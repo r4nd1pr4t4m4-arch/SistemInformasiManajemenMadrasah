@@ -33,11 +33,15 @@ import {
 } from 'lucide-react';
 import { prepareRichTextHtmlForEditor } from '@/lib/security/rich-text';
 import {
+  countInlineMediaInHtml,
   isValidCbtMediaInput,
   resolveCbtMediaUrl,
   validateMediaUrlLive,
 } from '@/lib/cbt/media-url';
-import { DriveUrlStatusBadge } from '@/components/shared/drive-url-status-badge';
+import {
+  DriveUrlStatusBadge,
+  type DriveUrlValidationState,
+} from '@/components/shared/drive-url-status-badge';
 
 const MATH_SYMBOLS = ['²', '³', '√', 'π', '±', '×', '÷', '≠', '≤', '≥', '≈', '°', 'α', 'β', 'θ', '∑', '½', '¼', '¾'];
 
@@ -103,6 +107,8 @@ interface CbtRichTextInputProps {
   ariaLabel?: string;
   stickyToolbar?: boolean;
   allowInlineMedia?: boolean;
+  maxMediaCount?: number;
+  extraMediaCount?: number;
   onPickGalleryMedia?: (kind: 'IMAGE' | 'AUDIO', onSelectUrl: (url: string) => void) => void;
 }
 
@@ -115,14 +121,27 @@ export function CbtRichTextInput({
   ariaLabel,
   stickyToolbar = false,
   allowInlineMedia = false,
+  maxMediaCount,
+  extraMediaCount = 0,
   onPickGalleryMedia,
 }: CbtRichTextInputProps) {
+  const effectiveMaxMedia = maxMediaCount ?? (mode === 'full' ? 5 : 3);
+  const inlineMediaCount = countInlineMediaInHtml(value);
+  const totalMediaCount = inlineMediaCount + extraMediaCount;
+  const remainingMediaSlots = Math.max(0, effectiveMaxMedia - totalMediaCount);
+
   const [showSymbols, setShowSymbols] = useState(false);
   const [mediaInsertKind, setMediaInsertKind] = useState<'IMAGE' | 'AUDIO' | null>(null);
   const [mediaUrlDraft, setMediaUrlDraft] = useState('');
   const [mediaUploading, setMediaUploading] = useState(false);
   const [mediaValidating, setMediaValidating] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [urlValidationState, setUrlValidationState] = useState<DriveUrlValidationState>({
+    active: false,
+    checking: false,
+    valid: false,
+    result: null,
+  });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const editor = useEditor({
@@ -202,6 +221,14 @@ export function CbtRichTextInput({
 
   async function insertMediaNode(kind: 'IMAGE' | 'AUDIO', rawUrl: string, skipRemoteCheck = false) {
     if (!editor) return;
+    const currentInline = countInlineMediaInHtml(editor.getHTML());
+    if (currentInline + extraMediaCount >= effectiveMaxMedia) {
+      setMediaError(
+        `Maksimal ${effectiveMaxMedia} file media (gambar/audio) pada bidang ini. Hapus salah satu media terlebih dahulu.`
+      );
+      return;
+    }
+
     const cleaned = rawUrl.trim();
     if (!isValidCbtMediaInput(cleaned)) {
       setMediaError(
@@ -210,6 +237,17 @@ export function CbtRichTextInput({
       return;
     }
     if (skipRemoteCheck) {
+      insertValidatedMediaNode(kind, cleaned);
+      return;
+    }
+
+    // Jika sudah tervalidasi valid secara live oleh DriveUrlStatusBadge, langsung sisipkan
+    if (
+      urlValidationState.active &&
+      !urlValidationState.checking &&
+      urlValidationState.valid &&
+      cleaned === mediaUrlDraft.trim()
+    ) {
       insertValidatedMediaNode(kind, cleaned);
       return;
     }
@@ -232,31 +270,80 @@ export function CbtRichTextInput({
   }
 
   async function handleDirectFileUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+    const selectedFiles = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file || !mediaInsertKind) return;
+    if (selectedFiles.length === 0 || !mediaInsertKind || !editor) return;
+
+    const currentInline = countInlineMediaInHtml(editor.getHTML());
+    const slotsAvailable = Math.max(0, effectiveMaxMedia - (currentInline + extraMediaCount));
+    if (slotsAvailable <= 0) {
+      setMediaError(
+        `Maksimal ${effectiveMaxMedia} file media (gambar/audio) pada bidang ini telah tercapai.`
+      );
+      return;
+    }
+
+    const filesToUpload = selectedFiles.slice(0, slotsAvailable);
+    const trimmedCount = selectedFiles.length - filesToUpload.length;
 
     setMediaUploading(true);
     setMediaError(null);
+    let insertedCount = 0;
+    let lastError = '';
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('title', file.name.replace(/\.[^.]+$/, ''));
-      const res = await fetch('/api/cbt/media', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        asset?: { file_url?: string; public_url?: string };
-      };
-      const uploadedUrl = json.asset?.file_url || json.asset?.public_url;
-      if (!res.ok || !uploadedUrl) {
-        setMediaError(json.error || 'Gagal mengunggah file media ke R2.');
-        return;
+      for (const file of filesToUpload) {
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('title', file.name.replace(/\.[^.]+$/, ''));
+        const res = await fetch('/api/cbt/media', {
+          method: 'POST',
+          body: formData,
+        });
+        const json = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          asset?: { file_url?: string; public_url?: string };
+        };
+        const uploadedUrl = json.asset?.file_url || json.asset?.public_url;
+        if (!res.ok || !uploadedUrl) {
+          lastError = json.error || 'Gagal mengunggah file media ke R2.';
+          continue;
+        }
+        const resolvedSrc = resolveCbtMediaUrl(uploadedUrl, mediaInsertKind) || uploadedUrl;
+        if (mediaInsertKind === 'IMAGE') {
+          editor
+            .chain()
+            .focus()
+            .insertContent([
+              { type: 'cbtInlineImage', attrs: { src: resolvedSrc, alt: 'Gambar soal' } },
+              { type: 'paragraph' },
+            ])
+            .run();
+        } else {
+          editor
+            .chain()
+            .focus()
+            .insertContent([
+              { type: 'cbtInlineAudio', attrs: { src: resolvedSrc } },
+              { type: 'paragraph' },
+            ])
+            .run();
+        }
+        insertedCount += 1;
       }
-      void insertMediaNode(mediaInsertKind, uploadedUrl, true);
+
+      if (trimmedCount > 0) {
+        setMediaError(
+          `${insertedCount} berkas disisipkan. ${trimmedCount} berkas dilewati karena batas maksimal ${effectiveMaxMedia} media.`
+        );
+      } else if (lastError && insertedCount === 0) {
+        setMediaError(lastError);
+      } else if (lastError) {
+        setMediaError(`${insertedCount} berkas berhasil, sebagian gagal: ${lastError}`);
+      } else {
+        setMediaUrlDraft('');
+        setMediaInsertKind(null);
+      }
     } catch {
       setMediaError('Terjadi kesalahan jaringan saat mengunggah media ke R2.');
     } finally {
@@ -461,6 +548,16 @@ export function CbtRichTextInput({
               <Music className="w-3.5 h-3.5 text-violet-600" />
               <span className="text-[10px] font-bold">Audio</span>
             </button>
+            <span
+              className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                remainingMediaSlots <= 0
+                  ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                  : 'bg-slate-200/70 text-slate-600'
+              }`}
+              title={`Jumlah media (gambar + audio): ${totalMediaCount} dari maksimal ${effectiveMaxMedia}`}
+            >
+              {totalMediaCount}/{effectiveMaxMedia} media
+            </span>
           </>
         )}
       </div>
@@ -474,7 +571,8 @@ export function CbtRichTextInput({
               ) : (
                 <Music className="w-3.5 h-3.5 text-violet-600" />
               )}
-              Sisipkan {mediaInsertKind === 'IMAGE' ? 'Gambar' : 'Audio'} ke Teks Pertanyaan
+              Sisipkan {mediaInsertKind === 'IMAGE' ? 'Gambar' : 'Audio'} (Sisa kuota:{' '}
+              {remainingMediaSlots}/{effectiveMaxMedia})
             </span>
             <button
               type="button"
@@ -489,19 +587,26 @@ export function CbtRichTextInput({
             </button>
           </div>
 
+          {remainingMediaSlots <= 0 && (
+            <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              Batas maksimal {effectiveMaxMedia} file media (gambar/audio) pada bidang ini telah tercapai. Hapus salah satu media di editor untuk mengganti.
+            </p>
+          )}
+
           <div className="flex flex-wrap items-center gap-1.5">
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               accept={mediaInsertKind === 'IMAGE' ? 'image/*' : 'audio/*'}
               onChange={(e) => void handleDirectFileUpload(e)}
               className="hidden"
             />
             <button
               type="button"
-              disabled={mediaUploading}
+              disabled={mediaUploading || remainingMediaSlots <= 0}
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-40"
             >
               {mediaUploading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -514,12 +619,12 @@ export function CbtRichTextInput({
             {onPickGalleryMedia && (
               <button
                 type="button"
-                disabled={mediaUploading}
+                disabled={mediaUploading || remainingMediaSlots <= 0}
                 onClick={() => {
                   const kind = mediaInsertKind;
-                  onPickGalleryMedia(kind, (url) => insertMediaNode(kind, url));
+                  onPickGalleryMedia(kind, (url) => void insertMediaNode(kind, url, true));
                 }}
-                className="min-h-[30px] px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1.5"
+                className="min-h-[30px] px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1.5 disabled:opacity-40"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-amber-600" />
                 Pilih dari Galeri R2
@@ -531,6 +636,7 @@ export function CbtRichTextInput({
                 <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="url"
+                  disabled={remainingMediaSlots <= 0}
                   value={mediaUrlDraft}
                   onChange={(e) => {
                     setMediaUrlDraft(e.target.value);
@@ -539,20 +645,34 @@ export function CbtRichTextInput({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      void insertMediaNode(mediaInsertKind, mediaUrlDraft);
+                      if (
+                        mediaUrlDraft.trim() &&
+                        !mediaValidating &&
+                        !urlValidationState.checking &&
+                        urlValidationState.valid &&
+                        remainingMediaSlots > 0
+                      ) {
+                        void insertMediaNode(mediaInsertKind, mediaUrlDraft);
+                      }
                     }
                   }}
                   placeholder={`Tempel tautan Google Drive ${mediaInsertKind === 'IMAGE' ? 'gambar' : 'audio'} (https://drive.google.com/...)`}
-                  className="w-full min-h-[30px] pl-7 pr-2 py-1 rounded-lg border border-slate-300 text-[11px]"
+                  className="w-full min-h-[30px] pl-7 pr-2 py-1 rounded-lg border border-slate-300 text-[11px] disabled:bg-slate-100"
                 />
               </div>
               <button
                 type="button"
-                disabled={!mediaUrlDraft.trim() || mediaValidating}
+                disabled={
+                  !mediaUrlDraft.trim() ||
+                  mediaValidating ||
+                  urlValidationState.checking ||
+                  !urlValidationState.valid ||
+                  remainingMediaSlots <= 0
+                }
                 onClick={() => void insertMediaNode(mediaInsertKind, mediaUrlDraft)}
-                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold disabled:opacity-40 inline-flex items-center gap-1"
+                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1"
               >
-                {mediaValidating ? (
+                {mediaValidating || urlValidationState.checking ? (
                   <>
                     <Loader2 className="w-3 h-3 animate-spin" />
                     Memeriksa...
@@ -568,6 +688,7 @@ export function CbtRichTextInput({
             <DriveUrlStatusBadge
               url={mediaUrlDraft}
               profile={mediaInsertKind === 'AUDIO' ? 'CBT_AUDIO' : 'CBT_IMAGE'}
+              onStatusChange={setUrlValidationState}
             />
           )}
 
@@ -609,6 +730,8 @@ interface CbtItemMediaBarProps {
   onChangeAudio: (url: string | null) => void;
   onPickGallery: (kind: 'IMAGE' | 'AUDIO') => void;
   labelPrefix?: string;
+  currentTotalMedia?: number;
+  maxMediaCount?: number;
 }
 
 export function CbtItemMediaBar({
@@ -618,14 +741,35 @@ export function CbtItemMediaBar({
   onChangeAudio,
   onPickGallery,
   labelPrefix,
+  currentTotalMedia,
+  maxMediaCount = 3,
 }: CbtItemMediaBarProps) {
   const [editingKind, setEditingKind] = useState<'IMAGE' | 'AUDIO' | null>(null);
   const [draftUrl, setDraftUrl] = useState('');
   const [validating, setValidating] = useState(false);
   const [itemUrlError, setItemUrlError] = useState<string | null>(null);
+  const [itemUrlState, setItemUrlState] = useState<DriveUrlValidationState>({
+    active: false,
+    checking: false,
+    valid: true,
+    result: null,
+  });
+
+  const barCount = (imageUrl ? 1 : 0) + (audioUrl ? 1 : 0);
+  const totalCount = currentTotalMedia ?? barCount;
+  const isAtQuota = totalCount >= maxMediaCount;
+
+  const isReplacingExistingSlot =
+    (editingKind === 'IMAGE' && Boolean(imageUrl)) ||
+    (editingKind === 'AUDIO' && Boolean(audioUrl));
+  const blockedByQuota = Boolean(draftUrl.trim()) && isAtQuota && !isReplacingExistingSlot;
+  const applyDisabled =
+    validating ||
+    blockedByQuota ||
+    (Boolean(draftUrl.trim()) && (itemUrlState.checking || !itemUrlState.valid));
 
   async function applyDraftUrl() {
-    if (!editingKind) return;
+    if (!editingKind || applyDisabled) return;
     const clean = draftUrl.trim();
     if (!clean) {
       if (editingKind === 'IMAGE') onChangeImage(null);
@@ -634,6 +778,14 @@ export function CbtItemMediaBar({
       setEditingKind(null);
       return;
     }
+
+    if (itemUrlState.active && !itemUrlState.checking && itemUrlState.valid) {
+      if (editingKind === 'IMAGE') onChangeImage(clean);
+      else onChangeAudio(clean);
+      setEditingKind(null);
+      return;
+    }
+
     setValidating(true);
     setItemUrlError(null);
     try {
@@ -658,16 +810,18 @@ export function CbtItemMediaBar({
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
+          disabled={isAtQuota && !imageUrl}
           onClick={() => onPickGallery('IMAGE')}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-rose-300 hover:bg-rose-50/50 text-[11px] font-semibold text-slate-700 transition"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-rose-300 hover:bg-rose-50/50 text-[11px] font-semibold text-slate-700 transition disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <ImageIcon className="w-3 h-3 text-rose-600" />
           <span>{labelPrefix ? `Gambar ${labelPrefix}` : 'Sisip Gambar'}</span>
         </button>
         <button
           type="button"
+          disabled={isAtQuota && !audioUrl}
           onClick={() => onPickGallery('AUDIO')}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-violet-300 hover:bg-violet-50/50 text-[11px] font-semibold text-slate-700 transition"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-violet-300 hover:bg-violet-50/50 text-[11px] font-semibold text-slate-700 transition disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <Music className="w-3 h-3 text-violet-600" />
           <span>{labelPrefix ? `Audio ${labelPrefix}` : 'Sisip Audio'}</span>
@@ -715,14 +869,14 @@ export function CbtItemMediaBar({
             />
             <button
               type="button"
-              disabled={validating}
+              disabled={applyDisabled}
               onClick={() => void applyDraftUrl()}
-              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold disabled:opacity-50 inline-flex items-center gap-1"
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1"
             >
-              {validating ? (
+              {validating || (Boolean(draftUrl.trim()) && itemUrlState.checking) ? (
                 <>
                   <Loader2 className="w-3 h-3 animate-spin" />
-                  Cek...
+                  Memeriksa...
                 </>
               ) : (
                 'Terapkan'
@@ -739,10 +893,16 @@ export function CbtItemMediaBar({
               <X className="w-3 h-3" />
             </button>
           </div>
+          {blockedByQuota && (
+            <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+              Batas maksimal {maxMediaCount} file media (gambar/audio) untuk bidang ini telah tercapai.
+            </p>
+          )}
           {draftUrl.trim() && !itemUrlError && (
             <DriveUrlStatusBadge
               url={draftUrl}
               profile={editingKind === 'AUDIO' ? 'CBT_AUDIO' : 'CBT_IMAGE'}
+              onStatusChange={setItemUrlState}
             />
           )}
           {itemUrlError && (

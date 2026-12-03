@@ -34,7 +34,10 @@ import { PERMISSIONS } from '@/lib/auth/rbac';
 import { RichTextEditor } from '@/components/cms/rich-text-editor';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { validateMediaUrlLive } from '@/lib/cbt/media-url';
-import { DriveUrlStatusBadge } from '@/components/shared/drive-url-status-badge';
+import {
+  DriveUrlStatusBadge,
+  type DriveUrlValidationState,
+} from '@/components/shared/drive-url-status-badge';
 import {
   prepareRichTextHtmlForRender,
   stripHtmlToPlainText,
@@ -144,6 +147,12 @@ export default function CmsBeritaPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [coverUrlState, setCoverUrlState] = useState<DriveUrlValidationState>({
+    active: false,
+    checking: false,
+    valid: true,
+    result: null,
+  });
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeletePost, setConfirmDeletePost] = useState<PostItem | null>(null);
   const [previewPost, setPreviewPost] = useState<PostItem | null>(null);
@@ -695,7 +704,11 @@ export default function CmsBeritaPage() {
                 placeholder="https://drive.google.com/file/d/... atau /api/public/media?..."
                 className={INPUT_CLASS}
               />
-              <DriveUrlStatusBadge url={newPost.cover_image_url} profile="CMS_IMAGE" />
+              <DriveUrlStatusBadge
+                url={newPost.cover_image_url}
+                profile="CMS_IMAGE"
+                onStatusChange={setCoverUrlState}
+              />
               {showFormCoverPreview && formCoverPreviewUrl && (
                 <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 aspect-[16/7]">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -765,7 +778,11 @@ export default function CmsBeritaPage() {
             <div className="flex flex-col sm:flex-row gap-2 pt-1">
               <button
                 type="submit"
-                disabled={saving}
+                disabled={
+                  saving ||
+                  (Boolean(newPost.cover_image_url.trim()) &&
+                    (coverUrlState.checking || !coverUrlState.valid))
+                }
                 aria-busy={saving}
                 className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-4 rounded-2xl text-sm transition shadow-xs"
               >

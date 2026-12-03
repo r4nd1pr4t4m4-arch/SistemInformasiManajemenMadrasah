@@ -230,3 +230,13 @@ export function extractInlineMediaFromHtml(html?: string | null): {
   const hasAudio = /<audio\b/i.test(html);
   return { imageUrls, hasAudio };
 }
+
+/**
+ * Menghitung total node media inline (`<img>` + `<audio>`) di dalam HTML konten soal/opsi.
+ */
+export function countInlineMediaInHtml(html?: string | null): number {
+  if (!html) return 0;
+  const imgMatches = html.match(/<img\b/gi);
+  const audioMatches = html.match(/<audio\b/gi);
+  return (imgMatches ? imgMatches.length : 0) + (audioMatches ? audioMatches.length : 0);
+}

@@ -33,6 +33,7 @@ import {
   prepareRichTextHtmlForRender,
 } from '../../security/rich-text';
 import {
+  countInlineMediaInHtml,
   extractInlineMediaFromHtml,
   resolveCbtMediaUrl,
 } from '../../cbt/media-url';
@@ -676,6 +677,11 @@ test('prepareRichTextHtmlForRender rewrites inline CBT img/audio URLs and collec
   const inline = extractInlineMediaFromHtml(html);
   assert.deepEqual(inline.imageUrls, ['https://pub-abc.r2.dev/cbt-images/g1.png']);
   assert.equal(inline.hasAudio, true);
+  assert.equal(countInlineMediaInHtml(html), 2);
+  assert.equal(
+    countInlineMediaInHtml('<img src="a" /><img src="b" /><audio src="c"></audio><img src="d" /><audio src="e"></audio>'),
+    5
+  );
 
   const collected = collectQuestionMediaForPdf({
     question_type: 'PG',
