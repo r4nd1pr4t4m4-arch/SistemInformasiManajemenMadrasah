@@ -1,4 +1,13 @@
 import { renderLatexInHtml } from '@/lib/cbt/latex-render';
+import {
+  buildCbtR2ProxyUrl,
+  extractCbtR2Key,
+  resolveCbtMediaUrl,
+} from '@/lib/cbt/media-url';
+import {
+  normalizeSafeImageUrl,
+  toPublicMediaProxyUrl,
+} from '@/lib/storage/r2-url-helper';
 
 const SAFE_COLOR_REGEX =
   /^(#[0-9a-f]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(0|1|0?\.\d+)\s*\))$/i;
@@ -175,12 +184,39 @@ function sanitizeHref(rawHref: string): string | null {
   }
 }
 
-function sanitizeMediaSrc(rawSrc: string): string | null {
+function sanitizeMediaSrc(
+  rawSrc: string,
+  kind: 'IMAGE' | 'AUDIO' = 'IMAGE',
+  proxyExternalMedia = false
+): string | null {
   const cleaned = rawSrc.replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!cleaned) return null;
+
   if (cleaned.startsWith('/') && !cleaned.startsWith('//')) {
     return cleaned;
   }
+
+  // R2 key atau URL R2 milik CBT (cbt-images/, cbt-audio/) -> selalu arahkan ke proxy CBT
+  const cbtKey = extractCbtR2Key(cleaned);
+  if (cbtKey) {
+    return buildCbtR2ProxyUrl(cbtKey);
+  }
+
+  // R2 key atau URL R2 publik (cms-posts/, gallery/, institution-logos/, avatars/, ebooks/)
+  const pubProxied = toPublicMediaProxyUrl(cleaned);
+  if (pubProxied.startsWith('/api/public/media')) {
+    return pubProxied;
+  }
+
+  if (proxyExternalMedia || kind === 'AUDIO') {
+    const resolved = resolveCbtMediaUrl(cleaned, kind);
+    return resolved || null;
+  }
+
+  // Default untuk konten publik (mis. CMS): konversi Google Drive share link ke direct thumbnail URL
+  const safeImg = normalizeSafeImageUrl(cleaned, 1600);
+  if (safeImg) return safeImg;
+
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -223,8 +259,10 @@ function stripDangerousBlocks(html: string): string {
  */
 export function sanitizeRichTextHtml(
   raw: string | null | undefined,
-  mode: 'inline-single' | 'inline' | 'block' = 'block'
+  mode: 'inline-single' | 'inline' | 'block' = 'block',
+  options?: { proxyExternalMedia?: boolean }
 ): string {
+  const proxyExternalMedia = Boolean(options?.proxyExternalMedia);
   if (!raw || typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -283,7 +321,7 @@ export function sanitizeRichTextHtml(
     if (VOID_TAGS.has(tagName)) {
       if (tagName === 'img') {
         const attrs = parseAttributes(rawAttrs);
-        const safeSrc = attrs.src ? sanitizeMediaSrc(attrs.src) : null;
+        const safeSrc = attrs.src ? sanitizeMediaSrc(attrs.src, 'IMAGE', proxyExternalMedia) : null;
         if (!safeSrc) continue;
         const safeAlt = attrs.alt ? escapeAttr(attrs.alt.slice(0, 200)) : 'Gambar soal';
         output.push(
@@ -299,7 +337,7 @@ export function sanitizeRichTextHtml(
     const safeAttrStrings: string[] = [];
 
     if (tagName === 'audio') {
-      const safeSrc = attrs.src ? sanitizeMediaSrc(attrs.src) : null;
+      const safeSrc = attrs.src ? sanitizeMediaSrc(attrs.src, 'AUDIO', proxyExternalMedia) : null;
       if (!safeSrc) {
         continue;
       }
@@ -370,7 +408,8 @@ function hasHtmlTags(raw: string): boolean {
  */
 export function prepareRichTextHtmlForEditor(
   raw: string | null | undefined,
-  mode: 'inline-single' | 'inline' | 'block' = 'block'
+  mode: 'inline-single' | 'inline' | 'block' = 'block',
+  options?: { proxyExternalMedia?: boolean }
 ): string {
   if (!raw || typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -387,7 +426,7 @@ export function prepareRichTextHtmlForEditor(
       .join('');
   }
 
-  return sanitizeRichTextHtml(trimmed, mode);
+  return sanitizeRichTextHtml(trimmed, mode, options);
 }
 
 /**
@@ -396,9 +435,10 @@ export function prepareRichTextHtmlForEditor(
  */
 export function prepareRichTextHtmlForRender(
   raw: string | null | undefined,
-  mode: 'inline-single' | 'inline' | 'block' = 'block'
+  mode: 'inline-single' | 'inline' | 'block' = 'block',
+  options?: { proxyExternalMedia?: boolean }
 ): string {
-  const editorHtml = prepareRichTextHtmlForEditor(raw, mode);
+  const editorHtml = prepareRichTextHtmlForEditor(raw, mode, options);
   if (!editorHtml) return '';
   return renderLatexInHtml(editorHtml);
 }

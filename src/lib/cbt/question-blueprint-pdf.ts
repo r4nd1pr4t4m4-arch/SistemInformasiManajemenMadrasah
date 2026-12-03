@@ -14,11 +14,26 @@ import {
   formatSemesterLabel,
   type CbtInstitutionKopMeta,
 } from '@/lib/cbt/exam-paper-pdf';
+import {
+  createLatexAutoTableHooks,
+  drawRichLatexBlock,
+  formatLatexForPdfFallback,
+  hasLatexExpression,
+} from '@/lib/cbt/latex-pdf';
+import { extractInlineMediaFromHtml } from '@/lib/cbt/media-url';
+import {
+  collectQuestionMediaForPdf,
+  drawPdfImageBlock,
+  fitPdfImageDimensions,
+  preloadCbtPdfImages,
+} from '@/lib/cbt/pdf-media-helper';
 
 export interface BlueprintQuestionItem {
   order_no: number;
   question_type: CbtQuestionType;
   content_html: string;
+  media_url?: string | null;
+  audio_url?: string | null;
   options_json: unknown;
   answer_key_json: Record<string, unknown>;
   essay_rubric: string | null;
@@ -105,25 +120,34 @@ function summarizeAnswerKeyClean(q: BlueprintQuestionItem): string {
 
 function formatQuestionBodyForCard(q: BlueprintQuestionItem): string {
   const stem = stripHtmlToPlainText(q.content_html || '') || '(Soal berbasis media gambar/audio)';
+  const stemInline = extractInlineMediaFromHtml(q.content_html);
   const lines: string[] = [stem];
+  if (q.audio_url?.trim() || stemInline.hasAudio) {
+    lines.push('[Lampiran Audio Listening]');
+  }
 
   if (
     (q.question_type === 'PG' || q.question_type === 'PG_KOMPLEKS') &&
     Array.isArray(q.options_json)
   ) {
     lines.push('');
-    const opts = q.options_json as Array<{ id?: string; text?: string }>;
+    const opts = q.options_json as Array<{ id?: string; text?: string; audioUrl?: string | null }>;
     opts.forEach((o, i) => {
       const letter = o.id || String.fromCharCode(65 + i);
+      const hasAudio = Boolean(o.audioUrl?.trim()) || extractInlineMediaFromHtml(o.text).hasAudio;
       const txt = stripHtmlToPlainText(o.text || '') || '(Media gambar/audio)';
-      lines.push(`${letter}. ${txt}`);
+      lines.push(`${letter}. ${hasAudio ? `${txt} [Lampiran Audio Listening]` : txt}`);
     });
   } else if (q.question_type === 'BENAR_SALAH' && Array.isArray(q.options_json)) {
     lines.push('');
     lines.push('Pernyataan:');
-    const stmts = q.options_json as Array<{ text?: string }>;
+    const stmts = q.options_json as Array<{ text?: string; audioUrl?: string | null }>;
     stmts.forEach((s, i) => {
-      lines.push(`${i + 1}. ${stripHtmlToPlainText(s.text || '') || '(Media)'}   [ Benar / Salah ]`);
+      const hasAudio = Boolean(s.audioUrl?.trim()) || extractInlineMediaFromHtml(s.text).hasAudio;
+      const txt = stripHtmlToPlainText(s.text || '') || '(Media)';
+      lines.push(
+        `${i + 1}. ${hasAudio ? `${txt} [Lampiran Audio Listening]` : txt}   [ Benar / Salah ]`
+      );
     });
   } else if (q.question_type === 'MENJODOHKAN' && Array.isArray(q.options_json)) {
     const items = q.options_json as Array<{
@@ -186,7 +210,15 @@ export async function generateCbtBlueprintPdf(
 ): Promise<void> {
   if (questions.length === 0) return;
 
-  const loadedLogo = await loadInstitutionLogoForPdf(meta.institution?.logo_url);
+  const mediaByQuestion = questions.map((q) => collectQuestionMediaForPdf(q));
+  const allImageUrls = mediaByQuestion.flatMap((m) => [
+    ...m.stemImages,
+    ...m.itemImages.map((item) => item.url),
+  ]);
+  const [loadedLogo, imageCache] = await Promise.all([
+    loadInstitutionLogoForPdf(meta.institution?.logo_url),
+    preloadCbtPdfImages(allImageUrls),
+  ]);
   const instName = meta.institution?.name?.trim() || 'Madrasah / Satuan Pendidikan';
 
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
@@ -257,6 +289,23 @@ export async function generateCbtBlueprintPdf(
     ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? afterKopY + 20) + 3;
 
   // Tabel Kisi-Kisi Standar Nasional
+  const rawKisiRows = questions.map((q, idx) => [
+    String(idx + 1),
+    q.kd_tp?.trim() || '(Belum diisi)',
+    meta.classroomsLabel || '-',
+    q.cognitive_level ? CBT_COGNITIVE_LEVEL_LABELS[q.cognitive_level] : '-',
+    CBT_QUESTION_TYPE_LABELS[q.question_type],
+    String(q.weight),
+    String(idx + 1),
+    summarizeAnswerKeyClean(q),
+  ]);
+  const kisiHooks = createLatexAutoTableHooks({
+    doc,
+    rawMatrix: rawKisiRows,
+    fontName: 'helvetica',
+    fontSize: 8,
+  });
+
   autoTable(doc, {
     startY: lastIdentityY,
     margin: { left: marginX, right: marginX, bottom: 18 },
@@ -299,16 +348,17 @@ export async function generateCbtBlueprintPdf(
         'Ringkasan Kunci / Indikator',
       ],
     ],
-    body: questions.map((q, idx) => [
-      String(idx + 1),
-      q.kd_tp?.trim() || '(Belum diisi)',
-      meta.classroomsLabel || '-',
-      q.cognitive_level ? CBT_COGNITIVE_LEVEL_LABELS[q.cognitive_level] : '-',
-      CBT_QUESTION_TYPE_LABELS[q.question_type],
-      String(q.weight),
-      String(idx + 1),
-      summarizeAnswerKeyClean(q),
+    body: rawKisiRows.map((r) => [
+      r[0],
+      formatLatexForPdfFallback(r[1]),
+      r[2],
+      r[3],
+      r[4],
+      r[5],
+      r[6],
+      formatLatexForPdfFallback(r[7]),
     ]),
+    ...kisiHooks,
   });
 
   // Ringkasan Distribusi Bentuk Soal & Level Kognitif
@@ -396,6 +446,16 @@ export async function generateCbtBlueprintPdf(
     const startY = kopYPort + 4;
 
     const cardWidth = portW - portMarginX * 2;
+    const rawKdTp = q.kd_tp?.trim() || '(Belum diisi)';
+    const rawBody = formatQuestionBodyForCard(q);
+    const rawKey = summarizeAnswerKeyClean(q);
+
+    // Peta sel khusus pada Kartu Soal yang bisa mengandung kode LaTeX
+    const cardLatexCells: Record<string, { raw: string; fontSize: number; bold?: boolean }> = {
+      '4:1': { raw: rawKdTp, fontSize: 8.5 },
+      '6:0': { raw: rawBody, fontSize: 9 },
+      '8:1': { raw: rawKey, fontSize: 8.5, bold: true },
+    };
 
     // Tabel Metadata & Struktur Resmi Kartu Soal
     autoTable(doc, {
@@ -443,7 +503,7 @@ export async function generateCbtBlueprintPdf(
         ],
         [
           { content: 'KD / Tujuan Pembelajaran (TP)', styles: { fontStyle: 'bold', fillColor: [248, 250, 252] } },
-          { content: q.kd_tp?.trim() || '(Belum diisi)', colSpan: 3 },
+          { content: formatLatexForPdfFallback(rawKdTp), colSpan: 3 },
         ],
         [
           {
@@ -459,7 +519,7 @@ export async function generateCbtBlueprintPdf(
         ],
         [
           {
-            content: formatQuestionBodyForCard(q),
+            content: formatLatexForPdfFallback(rawBody),
             colSpan: 4,
             styles: { minCellHeight: 48, fontSize: 9, cellPadding: 3.5 },
           },
@@ -477,14 +537,114 @@ export async function generateCbtBlueprintPdf(
         ],
         [
           { content: 'Kunci Jawaban', styles: { fontStyle: 'bold', fillColor: [248, 250, 252] } },
-          { content: summarizeAnswerKeyClean(q), colSpan: 3, styles: { fontStyle: 'bold' } },
+          { content: formatLatexForPdfFallback(rawKey), colSpan: 3, styles: { fontStyle: 'bold' } },
         ],
         [
           { content: 'Pedoman Penskoran', styles: { fontStyle: 'bold', fillColor: [248, 250, 252] } },
           { content: formatScoringGuide(q), colSpan: 3 },
         ],
       ],
+      willDrawCell(data) {
+        if (data.section !== 'body') return;
+        const spec = cardLatexCells[`${data.row.index}:${data.column.index}`];
+        if (spec && hasLatexExpression(spec.raw)) {
+          data.cell.text = [];
+        }
+      },
+      didDrawCell(data) {
+        if (data.section !== 'body') return;
+        const spec = cardLatexCells[`${data.row.index}:${data.column.index}`];
+        if (!spec || !hasLatexExpression(spec.raw)) return;
+        const pad =
+          typeof data.cell.styles.cellPadding === 'number'
+            ? data.cell.styles.cellPadding
+            : 2.5;
+        doc.setTextColor(15, 23, 42);
+        drawRichLatexBlock(
+          doc,
+          spec.raw,
+          data.cell.x + pad,
+          data.cell.y + pad + spec.fontSize * 0.34,
+          Math.max(20, data.cell.width - pad * 2),
+          {
+            fontName: 'helvetica',
+            fontStyle: spec.bold ? 'bold' : 'normal',
+            fontSize: spec.fontSize,
+            lineHeightMm: spec.fontSize * 0.46,
+          }
+        );
+      },
     });
+
+    // Lampiran Gambar Butir Soal (Gambar Utama / Inline + Opsi / Pernyataan / Pasangan)
+    const qMedia = mediaByQuestion[idx];
+    const cardAttachments: Array<{ label: string; url: string }> = [
+      ...(qMedia?.stemImages || []).map((url, si) => ({
+        label: qMedia.stemImages.length > 1 ? `Gambar Soal ${si + 1}` : 'Gambar Soal',
+        url,
+      })),
+      ...(qMedia?.itemImages || []).map((item) => ({
+        label: `Gambar ${item.label}`,
+        url: item.url,
+      })),
+    ];
+    const loadedAttachments = cardAttachments
+      .map((att) => ({ label: att.label, img: imageCache.get(att.url) || null }))
+      .filter((att): att is { label: string; img: NonNullable<typeof att.img> } => Boolean(att.img));
+
+    if (loadedAttachments.length > 0) {
+      let mediaY =
+        ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 180) +
+        5;
+      if (mediaY > 250) {
+        doc.addPage('a4', 'portrait');
+        mediaY = 18;
+      }
+
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.2);
+      doc.rect(portMarginX, mediaY, cardWidth, 6, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(6, 95, 70);
+      doc.text(`LAMPIRAN GAMBAR SOAL NOMOR ${idx + 1}`, portMarginX + 2.5, mediaY + 4.1);
+      doc.setTextColor(15, 23, 42);
+      mediaY += 8.5;
+
+      const colGap = 6;
+      const colW = (cardWidth - colGap) / 2;
+      const maxImgH = 42;
+
+      for (let i = 0; i < loadedAttachments.length; i += 2) {
+        const leftAtt = loadedAttachments[i];
+        const rightAtt = loadedAttachments[i + 1];
+        const leftDim = fitPdfImageDimensions(leftAtt.img, colW, maxImgH);
+        const rightDim = rightAtt
+          ? fitPdfImageDimensions(rightAtt.img, colW, maxImgH)
+          : { drawW: 0, drawH: 0 };
+        const rowH = Math.max(leftDim.drawH, rightDim.drawH) + 6;
+
+        if (mediaY + rowH > 280) {
+          doc.addPage('a4', 'portrait');
+          mediaY = 18;
+        }
+
+        drawPdfImageBlock(doc, leftAtt.img, portMarginX, mediaY, colW, maxImgH, leftAtt.label);
+        if (rightAtt) {
+          drawPdfImageBlock(
+            doc,
+            rightAtt.img,
+            portMarginX + colW + colGap,
+            mediaY,
+            colW,
+            maxImgH,
+            rightAtt.label
+          );
+        }
+        mediaY += rowH + 2;
+      }
+    }
   });
 
   // Footer Nomor Halaman pada seluruh halaman (Landscape & Portrait)

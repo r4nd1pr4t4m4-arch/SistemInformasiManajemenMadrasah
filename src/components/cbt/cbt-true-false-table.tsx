@@ -2,6 +2,7 @@
 
 import { Check } from 'lucide-react';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 
 export interface TrueFalseStatementItem {
   id: string;
@@ -90,21 +91,28 @@ export function CbtTrueFalseTable({
                       <div
                         className={`prose max-w-none text-slate-800 leading-relaxed ${fontClass}`}
                         dangerouslySetInnerHTML={{
-                          __html: prepareRichTextHtmlForRender(st.text, 'inline'),
+                          __html: prepareRichTextHtmlForRender(st.text, 'inline', {
+                            proxyExternalMedia: true,
+                          }),
                         }}
                       />
                     )}
                     {st.imageUrl && (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={st.imageUrl}
+                        src={resolveCbtMediaUrl(st.imageUrl, 'IMAGE')}
                         alt={`Gambar pernyataan ${idx + 1}`}
-                        onClick={() => onZoomImage?.(st.imageUrl || '')}
+                        onClick={() => onZoomImage?.(resolveCbtMediaUrl(st.imageUrl, 'IMAGE'))}
                         className="max-h-36 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
                       />
                     )}
                     {st.audioUrl && (
-                      <audio controls src={st.audioUrl} className="w-full max-w-sm h-8" />
+                      <audio
+                        controls
+                        preload="metadata"
+                        src={resolveCbtMediaUrl(st.audioUrl, 'AUDIO')}
+                        className="w-full max-w-sm h-8"
+                      />
                     )}
                   </div>
                 </td>

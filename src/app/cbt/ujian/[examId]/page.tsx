@@ -42,6 +42,7 @@ import {
   validatePgkSelection,
   validateStudentTextQuality,
 } from '@/lib/cbt/answer-quality';
+import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 
 interface ExamQuestion {
   id: string;
@@ -1414,7 +1415,9 @@ export default function CbtExamRunnerPage() {
                 <div
                   className={`${FONT_SIZE_CLASSES[fontLevel]} text-slate-900 leading-relaxed`}
                   dangerouslySetInnerHTML={{
-                    __html: prepareRichTextHtmlForRender(currentQ.content_html, 'block'),
+                    __html: prepareRichTextHtmlForRender(currentQ.content_html, 'block', {
+                      proxyExternalMedia: true,
+                    }),
                   }}
                 />
               )}
@@ -1424,10 +1427,10 @@ export default function CbtExamRunnerPage() {
                 <div>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={currentQ.media_url}
+                    src={resolveCbtMediaUrl(currentQ.media_url, 'IMAGE')}
                     alt="Gambar soal"
                     onClick={() => {
-                      setZoomImg(currentQ.media_url);
+                      setZoomImg(resolveCbtMediaUrl(currentQ.media_url, 'IMAGE'));
                       setZoomScale(1);
                     }}
                     className="max-h-72 rounded-xl border border-slate-200 object-contain cursor-zoom-in"
@@ -1461,8 +1464,9 @@ export default function CbtExamRunnerPage() {
                   ) : (
                     <audio
                       controls
+                      preload="metadata"
                       controlsList="nodownload"
-                      src={currentQ.audio_url}
+                      src={resolveCbtMediaUrl(currentQ.audio_url, 'AUDIO')}
                       className="w-full"
                       onEnded={() => {
                         if (Number(currentQ.max_audio_plays ?? 0) <= 0 || !attemptId) return;
@@ -1532,18 +1536,20 @@ export default function CbtExamRunnerPage() {
                             <div
                               className={`prose max-w-none ${FONT_SIZE_CLASSES[fontLevel]}`}
                               dangerouslySetInnerHTML={{
-                                __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
+                                __html: prepareRichTextHtmlForRender(opt.text, 'inline', {
+                                  proxyExternalMedia: true,
+                                }),
                               }}
                             />
                           )}
                           {opt.imageUrl && (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
-                              src={opt.imageUrl}
+                              src={resolveCbtMediaUrl(opt.imageUrl, 'IMAGE')}
                               alt={`Gambar opsi ${displayLetter}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setZoomImg(opt.imageUrl || null);
+                                setZoomImg(resolveCbtMediaUrl(opt.imageUrl, 'IMAGE') || null);
                                 setZoomScale(1);
                               }}
                               className="max-h-40 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
@@ -1551,7 +1557,12 @@ export default function CbtExamRunnerPage() {
                           )}
                           {opt.audioUrl && (
                             <div onClick={(e) => e.stopPropagation()}>
-                              <audio controls src={opt.audioUrl} className="w-full max-w-sm h-8" />
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={resolveCbtMediaUrl(opt.audioUrl, 'AUDIO')}
+                                className="w-full max-w-sm h-8"
+                              />
                             </div>
                           )}
                         </div>
@@ -1611,18 +1622,20 @@ export default function CbtExamRunnerPage() {
                             <div
                               className={`prose max-w-none ${FONT_SIZE_CLASSES[fontLevel]}`}
                               dangerouslySetInnerHTML={{
-                                __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
+                                __html: prepareRichTextHtmlForRender(opt.text, 'inline', {
+                                  proxyExternalMedia: true,
+                                }),
                               }}
                             />
                           )}
                           {opt.imageUrl && (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
-                              src={opt.imageUrl}
+                              src={resolveCbtMediaUrl(opt.imageUrl, 'IMAGE')}
                               alt={`Gambar opsi ${opt.id}`}
                               onClick={(e) => {
                                 e.preventDefault();
-                                setZoomImg(opt.imageUrl || null);
+                                setZoomImg(resolveCbtMediaUrl(opt.imageUrl, 'IMAGE') || null);
                                 setZoomScale(1);
                               }}
                               className="max-h-40 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
@@ -1630,7 +1643,12 @@ export default function CbtExamRunnerPage() {
                           )}
                           {opt.audioUrl && (
                             <div onClick={(e) => e.preventDefault()}>
-                              <audio controls src={opt.audioUrl} className="w-full max-w-sm h-8" />
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={resolveCbtMediaUrl(opt.audioUrl, 'AUDIO')}
+                                className="w-full max-w-sm h-8"
+                              />
                             </div>
                           )}
                         </div>

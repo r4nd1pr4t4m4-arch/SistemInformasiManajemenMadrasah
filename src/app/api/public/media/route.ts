@@ -17,6 +17,15 @@ const PUBLIC_MEDIA_ALLOWED_MIMES = new Set([
   'video/webm',
   'video/ogg',
   'video/quicktime',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/webm',
+  'audio/aac',
 ]);
 
 const MAX_PUBLIC_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
@@ -43,14 +52,14 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Format media publik tidak diizinkan.' }, { status: 400 });
   }
 
-  const isVideo = inferredMime.startsWith('video/');
+  const isStreamable = inferredMime.startsWith('video/') || inferredMime.startsWith('audio/');
 
   try {
     const bytes = await getR2ObjectBuffer(rawKey);
     const buffer = Buffer.from(bytes);
     const fileName = rawKey.split('/').pop() || 'media';
 
-    if (isVideo) {
+    if (isStreamable) {
       if (buffer.byteLength > MAX_PUBLIC_VIDEO_BYTES) {
         return NextResponse.json(
           { error: 'Ukuran video melebihi batas yang diizinkan.' },

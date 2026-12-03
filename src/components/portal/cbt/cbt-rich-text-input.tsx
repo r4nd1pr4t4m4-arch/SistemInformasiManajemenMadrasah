@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { prepareRichTextHtmlForEditor } from '@/lib/security/rich-text';
+import { isValidCbtMediaInput, resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 
 const MATH_SYMBOLS = ['²', '³', '√', 'π', '±', '×', '÷', '≠', '≤', '≥', '≈', '°', 'α', 'β', 'θ', '∑', '½', '¼', '¾'];
 
@@ -131,7 +132,9 @@ export function CbtRichTextInput({
       Placeholder.configure({ placeholder }),
       ...(allowInlineMedia ? [CbtInlineImage, CbtInlineAudio] : []),
     ],
-    content: prepareRichTextHtmlForEditor(value, mode === 'full' ? 'block' : 'inline'),
+    content: prepareRichTextHtmlForEditor(value, mode === 'full' ? 'block' : 'inline', {
+      proxyExternalMedia: true,
+    }),
     editorProps: {
       attributes: {
         ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
@@ -152,7 +155,8 @@ export function CbtRichTextInput({
     if (!editor) return;
     const normalizedIncoming = prepareRichTextHtmlForEditor(
       value,
-      mode === 'full' ? 'block' : 'inline'
+      mode === 'full' ? 'block' : 'inline',
+      { proxyExternalMedia: true }
     );
     const rawCurrent = editor.getHTML();
     const currentHtml =
@@ -165,16 +169,17 @@ export function CbtRichTextInput({
   function insertMediaNode(kind: 'IMAGE' | 'AUDIO', rawUrl: string) {
     if (!editor) return;
     const cleaned = rawUrl.trim();
-    if (!cleaned || (!/^https?:\/\//i.test(cleaned) && !cleaned.startsWith('/'))) {
-      setMediaError('URL media harus diawali https://, http://, atau /.');
+    if (!isValidCbtMediaInput(cleaned)) {
+      setMediaError('URL media harus berupa tautan https://, http://, Google Drive, atau path /.');
       return;
     }
+    const resolvedSrc = resolveCbtMediaUrl(cleaned, kind) || cleaned;
     if (kind === 'IMAGE') {
       editor
         .chain()
         .focus()
         .insertContent([
-          { type: 'cbtInlineImage', attrs: { src: cleaned, alt: 'Gambar soal' } },
+          { type: 'cbtInlineImage', attrs: { src: resolvedSrc, alt: 'Gambar soal' } },
           { type: 'paragraph' },
         ])
         .run();
@@ -183,7 +188,7 @@ export function CbtRichTextInput({
         .chain()
         .focus()
         .insertContent([
-          { type: 'cbtInlineAudio', attrs: { src: cleaned } },
+          { type: 'cbtInlineAudio', attrs: { src: resolvedSrc } },
           { type: 'paragraph' },
         ])
         .run();
@@ -211,13 +216,14 @@ export function CbtRichTextInput({
       const json = (await res.json()) as {
         ok?: boolean;
         error?: string;
-        asset?: { public_url?: string };
+        asset?: { file_url?: string; public_url?: string };
       };
-      if (!res.ok || !json.asset?.public_url) {
+      const uploadedUrl = json.asset?.file_url || json.asset?.public_url;
+      if (!res.ok || !uploadedUrl) {
         setMediaError(json.error || 'Gagal mengunggah file media ke R2.');
         return;
       }
-      insertMediaNode(mediaInsertKind, json.asset.public_url);
+      insertMediaNode(mediaInsertKind, uploadedUrl);
     } catch {
       setMediaError('Terjadi kesalahan jaringan saat mengunggah media ke R2.');
     } finally {
@@ -640,7 +646,7 @@ export function CbtItemMediaBar({
             <div className="relative inline-flex items-center gap-1.5 p-1 rounded-lg border border-slate-200 bg-white">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={imageUrl}
+                src={resolveCbtMediaUrl(imageUrl, 'IMAGE')}
                 alt="Lampiran opsi"
                 className="h-12 w-16 object-contain rounded bg-slate-50"
               />
@@ -656,7 +662,7 @@ export function CbtItemMediaBar({
           )}
           {audioUrl && (
             <div className="inline-flex items-center gap-1.5 p-1.5 rounded-lg border border-slate-200 bg-white max-w-full">
-              <audio controls src={audioUrl} className="h-7 max-w-[200px]" />
+              <audio controls src={resolveCbtMediaUrl(audioUrl, 'AUDIO')} className="h-7 max-w-[200px]" />
               <button
                 type="button"
                 onClick={() => onChangeAudio(null)}

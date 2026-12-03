@@ -11,6 +11,19 @@ import {
   loadInstitutionLogoForPdf,
   type LoadedPdfLogo,
 } from '@/lib/domain/pdf-logo-helper';
+import {
+  createLatexAutoTableHooks,
+  drawRichLatexBlock,
+  formatLatexForPdfFallback,
+} from '@/lib/cbt/latex-pdf';
+import { extractInlineMediaFromHtml } from '@/lib/cbt/media-url';
+import {
+  collectQuestionMediaForPdf,
+  drawPdfAudioBadge,
+  drawPdfImageBlock,
+  fitPdfImageDimensions,
+  preloadCbtPdfImages,
+} from '@/lib/cbt/pdf-media-helper';
 
 export interface CbtInstitutionKopMeta {
   name?: string | null;
@@ -32,6 +45,8 @@ export interface ExamPaperQuestionItem {
   order_no: number;
   question_type: CbtQuestionType;
   content_html: string;
+  media_url?: string | null;
+  audio_url?: string | null;
   options_json: unknown;
   answer_key_json: Record<string, unknown>;
   essay_rubric: string | null;
@@ -248,7 +263,17 @@ export async function generateCbtExamPaperPdf(
 ): Promise<void> {
   if (questions.length === 0) return;
 
-  const loadedLogo = await loadInstitutionLogoForPdf(meta.institution?.logo_url);
+  const mediaByQuestion = questions.map((q) => collectQuestionMediaForPdf(q));
+  const allImageUrls = mediaByQuestion.flatMap((m) => [
+    ...m.stemImages,
+    ...m.itemImages.map((item) => item.url),
+  ]);
+  const [loadedLogo, imageCache] = await Promise.all([
+    loadInstitutionLogoForPdf(meta.institution?.logo_url),
+    preloadCbtPdfImages(allImageUrls),
+  ]);
+  const mediaMap = new Map<ExamPaperQuestionItem, ReturnType<typeof collectQuestionMediaForPdf>>();
+  questions.forEach((q, idx) => mediaMap.set(q, mediaByQuestion[idx]));
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = 210;
@@ -403,35 +428,116 @@ export async function generateCbtExamPaperPdf(
     for (const { no, q } of sec.items) {
       const stemClean =
         stripHtmlToPlainText(q.content_html || '') || '(Perhatikan gambar/audio pada soal)';
-      doc.setFont('times', 'normal');
-      doc.setFontSize(10);
-      const stemLines = doc.splitTextToSize(`${no}. ${stemClean}`, contentW);
-      ensureSpace(stemLines.length * 4.5 + 10);
+      const measuredStemEnd = drawRichLatexBlock(doc, stemClean, marginX + 7, 0, contentW - 7, {
+        fontName: 'times',
+        fontStyle: 'normal',
+        fontSize: 10,
+        lineHeightMm: 4.5,
+        measureOnly: true,
+      });
+      ensureSpace(measuredStemEnd + 10);
 
       doc.setFont('times', 'bold');
+      doc.setFontSize(10);
       doc.text(`${no}.`, marginX, y);
-      doc.setFont('times', 'normal');
-      const indentedStem = doc.splitTextToSize(stemClean, contentW - 7);
-      doc.text(indentedStem, marginX + 7, y);
-      y += indentedStem.length * 4.5 + 1.5;
+      y =
+        drawRichLatexBlock(doc, stemClean, marginX + 7, y, contentW - 7, {
+          fontName: 'times',
+          fontStyle: 'normal',
+          fontSize: 10,
+          lineHeightMm: 4.5,
+        }) + 1.5;
+
+      const qMedia = mediaMap.get(q);
+      if (qMedia?.hasStemAudio) {
+        ensureSpace(8);
+        y += drawPdfAudioBadge(doc, marginX + 7, y);
+      }
+      if (qMedia && qMedia.stemImages.length > 0) {
+        for (const imgUrl of qMedia.stemImages) {
+          const loadedImg = imageCache.get(imgUrl);
+          if (!loadedImg) continue;
+          const { drawH } = fitPdfImageDimensions(loadedImg, 110, 52);
+          ensureSpace(drawH + 4);
+          y += drawPdfImageBlock(doc, loadedImg, marginX + 7, y, 110, 52) + 2.5;
+        }
+      }
 
       if (
         (q.question_type === 'PG' || q.question_type === 'PG_KOMPLEKS') &&
         Array.isArray(q.options_json)
       ) {
-        const opts = q.options_json as Array<{ id?: string; text?: string }>;
-        doc.setFontSize(9.5);
+        const opts = q.options_json as Array<{
+          id?: string;
+          text?: string;
+          imageUrl?: string | null;
+          audioUrl?: string | null;
+        }>;
         opts.forEach((opt, oi) => {
           const letter = opt.id || String.fromCharCode(65 + oi);
-          const optTxt = stripHtmlToPlainText(opt.text || '') || '(Media)';
-          const lines = doc.splitTextToSize(`${letter}. ${optTxt}`, contentW - 10);
-          ensureSpace(lines.length * 4.2 + 1);
-          doc.text(lines, marginX + 9, y);
-          y += lines.length * 4.2 + 0.8;
+          const inlineOpt = extractInlineMediaFromHtml(opt.text);
+          const hasOptAudio = Boolean(opt.audioUrl?.trim()) || inlineOpt.hasAudio;
+          const optImgUrls = Array.from(
+            new Set([
+              ...inlineOpt.imageUrls,
+              ...(opt.imageUrl?.trim() ? [opt.imageUrl.trim()] : []),
+            ])
+          );
+          const optBaseTxt =
+            stripHtmlToPlainText(opt.text || '') ||
+            (optImgUrls.length > 0 ? '(Lihat gambar)' : hasOptAudio ? '' : '(Media)');
+          const optTxt = hasOptAudio
+            ? `${optBaseTxt ? `${optBaseTxt} ` : ''}[Lampiran Audio Listening]`
+            : optBaseTxt;
+          const optFull = `${letter}. ${optTxt}`;
+          const optH = drawRichLatexBlock(doc, optFull, marginX + 9, 0, contentW - 10, {
+            fontName: 'times',
+            fontStyle: 'normal',
+            fontSize: 9.5,
+            lineHeightMm: 4.2,
+            measureOnly: true,
+          });
+          ensureSpace(optH + 1);
+          y =
+            drawRichLatexBlock(doc, optFull, marginX + 9, y, contentW - 10, {
+              fontName: 'times',
+              fontStyle: 'normal',
+              fontSize: 9.5,
+              lineHeightMm: 4.2,
+            }) + 0.8;
+
+          for (const optImgUrl of optImgUrls) {
+            const loadedOptImg = imageCache.get(optImgUrl);
+            if (!loadedOptImg) continue;
+            const { drawH } = fitPdfImageDimensions(loadedOptImg, 68, 34);
+            ensureSpace(drawH + 3);
+            y += drawPdfImageBlock(doc, loadedOptImg, marginX + 14, y, 68, 34) + 2;
+          }
         });
         y += 2;
       } else if (q.question_type === 'BENAR_SALAH' && Array.isArray(q.options_json)) {
-        const stmts = q.options_json as Array<{ text?: string }>;
+        const stmts = q.options_json as Array<{
+          text?: string;
+          imageUrl?: string | null;
+          audioUrl?: string | null;
+        }>;
+        const rawBsRows = stmts.map((s, si) => {
+          const inlineSt = extractInlineMediaFromHtml(s.text);
+          const hasAudio = Boolean(s.audioUrl?.trim()) || inlineSt.hasAudio;
+          const base = stripHtmlToPlainText(s.text || '') || '(Media)';
+          return [
+            String(si + 1),
+            hasAudio ? `${base} [Lampiran Audio Listening]` : base,
+            '[   ]',
+            '[   ]',
+          ];
+        });
+        const bsHooks = createLatexAutoTableHooks({
+          doc,
+          rawMatrix: rawBsRows,
+          fontName: 'times',
+          fontSize: 8.8,
+        });
         autoTable(doc, {
           startY: y,
           margin: { left: marginX + 7, right: marginX, bottom: 18 },
@@ -459,32 +565,59 @@ export async function generateCbtExamPaperPdf(
             3: { cellWidth: 13, halign: 'center' },
           },
           head: [['No', 'Pernyataan', 'Benar', 'Salah']],
-          body: stmts.map((s, si) => [
-            String(si + 1),
-            stripHtmlToPlainText(s.text || '') || '(Media)',
-            '[   ]',
-            '[   ]',
-          ]),
+          body: rawBsRows.map((r) => [r[0], formatLatexForPdfFallback(r[1]), r[2], r[3]]),
+          ...bsHooks,
         });
         y =
           ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y) +
           4;
+
+        if (qMedia && qMedia.itemImages.length > 0) {
+          for (const item of qMedia.itemImages) {
+            const loaded = imageCache.get(item.url);
+            if (!loaded) continue;
+            const { drawH } = fitPdfImageDimensions(loaded, 66, 32);
+            ensureSpace(drawH + 7);
+            y += drawPdfImageBlock(doc, loaded, marginX + 7, y, 66, 32, `Gambar ${item.label}`) + 2;
+          }
+        }
       } else if (q.question_type === 'MENJODOHKAN' && Array.isArray(q.options_json)) {
         const raw = q.options_json as Array<{
           id: string;
           left?: string;
           right?: string;
           isDistractor?: boolean;
+          leftAudioUrl?: string | null;
+          rightAudioUrl?: string | null;
         }>;
         const lefts = raw.filter((p) => !p.isDistractor);
         const rights = raw
-          .map((p, idx) => stripHtmlToPlainText(p.right || '') || `Pilihan ${idx + 1}`)
+          .map((p, idx) => {
+            const hasAudio = Boolean(p.rightAudioUrl?.trim()) || extractInlineMediaFromHtml(p.right).hasAudio;
+            const base = stripHtmlToPlainText(p.right || '') || `Pilihan ${idx + 1}`;
+            return hasAudio ? `${base} [Lampiran Audio Listening]` : base;
+          })
           .sort((a, b) => a.localeCompare(b, 'id'));
         const maxRows = Math.max(lefts.length, rights.length);
-        const rows = Array.from({ length: maxRows }, (_, ri) => [
-          lefts[ri] ? `${ri + 1}. ${stripHtmlToPlainText(lefts[ri].left || '')}` : '',
-          rights[ri] ? `${String.fromCharCode(65 + (ri % 26))}. ${rights[ri]}` : '',
-        ]);
+        const rawJodohRows = Array.from({ length: maxRows }, (_, ri) => {
+          const leftItem = lefts[ri];
+          const leftHasAudio =
+            leftItem &&
+            (Boolean(leftItem.leftAudioUrl?.trim()) || extractInlineMediaFromHtml(leftItem.left).hasAudio);
+          const leftBase = leftItem ? stripHtmlToPlainText(leftItem.left || '') || '(Media)' : '';
+          return [
+            leftItem
+              ? `${ri + 1}. ${leftHasAudio ? `${leftBase} [Lampiran Audio Listening]` : leftBase}`
+              : '',
+            rights[ri] ? `${String.fromCharCode(65 + (ri % 26))}. ${rights[ri]}` : '',
+          ];
+        });
+        const jodohHooks = createLatexAutoTableHooks({
+          doc,
+          rawMatrix: rawJodohRows,
+          fontName: 'times',
+          fontSize: 8.8,
+        });
         autoTable(doc, {
           startY: y,
           margin: { left: marginX + 7, right: marginX, bottom: 18 },
@@ -505,11 +638,25 @@ export async function generateCbtExamPaperPdf(
             lineWidth: 0.2,
           },
           head: [['Pernyataan (Kiri)', 'Pilihan Pasangan (Kanan)']],
-          body: rows,
+          body: rawJodohRows.map((r) => [
+            formatLatexForPdfFallback(r[0]),
+            formatLatexForPdfFallback(r[1]),
+          ]),
+          ...jodohHooks,
         });
         y =
           ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y) +
           4;
+
+        if (qMedia && qMedia.itemImages.length > 0) {
+          for (const item of qMedia.itemImages) {
+            const loaded = imageCache.get(item.url);
+            if (!loaded) continue;
+            const { drawH } = fitPdfImageDimensions(loaded, 60, 30);
+            ensureSpace(drawH + 7);
+            y += drawPdfImageBlock(doc, loaded, marginX + 7, y, 60, 30, `Gambar ${item.label}`) + 2;
+          }
+        }
       } else if (q.question_type === 'ISIAN_SINGKAT') {
         ensureSpace(8);
         doc.setFontSize(9);
@@ -554,6 +701,19 @@ export async function generateCbtExamPaperPdf(
 
   const totalWeight = orderedWithNum.reduce((acc, item) => acc + (Number(item.q.weight) || 0), 0);
 
+  const rawKeyRows = orderedWithNum.map(({ no, q }) => [
+    String(no),
+    CBT_QUESTION_TYPE_LABELS[q.question_type],
+    String(q.weight),
+    summarizeAnswerKeyForPaper(q),
+  ]);
+  const keyHooks = createLatexAutoTableHooks({
+    doc,
+    rawMatrix: rawKeyRows,
+    fontName: 'times',
+    fontSize: 8.8,
+  });
+
   autoTable(doc, {
     startY: keyStartY + 9,
     margin: { left: marginX, right: marginX, bottom: 18 },
@@ -582,12 +742,8 @@ export async function generateCbtExamPaperPdf(
       3: { cellWidth: contentW - 60 },
     },
     head: [['No', 'Bentuk Soal', 'Bobot', 'Kunci Jawaban / Pedoman Penskoran']],
-    body: orderedWithNum.map(({ no, q }) => [
-      String(no),
-      CBT_QUESTION_TYPE_LABELS[q.question_type],
-      String(q.weight),
-      summarizeAnswerKeyForPaper(q),
-    ]),
+    body: rawKeyRows.map((r) => [r[0], r[1], r[2], formatLatexForPdfFallback(r[3])]),
+    ...keyHooks,
     foot: [['', 'TOTAL BOBOT POIN', String(totalWeight), `${orderedWithNum.length} Butir Soal`]],
     footStyles: {
       fillColor: [241, 245, 249],

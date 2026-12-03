@@ -17,6 +17,12 @@ export const EXT_TO_MIME: Record<string, string> = {
   webm: 'video/webm',
   ogg: 'video/ogg',
   mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  oga: 'audio/ogg',
+  opus: 'audio/ogg',
 };
 
 const INLINE_ALLOWED_MIMES = new Set([
@@ -29,6 +35,15 @@ const INLINE_ALLOWED_MIMES = new Set([
   'video/webm',
   'video/ogg',
   'video/quicktime',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/webm',
+  'audio/aac',
 ]);
 
 export const DEFAULT_MAX_PROXY_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -113,13 +128,16 @@ export function sanitizeDownloadFilename(
 }
 
 export function isDisallowedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   return (
     host === 'localhost' ||
+    host === '0.0.0.0' ||
     host === '127.0.0.1' ||
     host === '::1' ||
     host.endsWith('.local') ||
-    /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.)/.test(host)
+    host.endsWith('.internal') ||
+    /^(0\.|10\.|127\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.)/.test(host) ||
+    /^(fc|fd|fe80:|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:172\.(1[6-9]|2\d|3[01])\.)/.test(host)
   );
 }
 

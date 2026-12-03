@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronUp, Link2, Unlink, X } from 'lucide-react';
 import { prepareRichTextHtmlForRender, stripHtmlToPlainText } from '@/lib/security/rich-text';
+import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 
 export interface MatchingOptionItem {
   id: string;
@@ -464,26 +465,33 @@ export function CbtMatchingBoard({
                           <div
                             className={`${RICH_CONTENT_WRAP_CLASSES} ${fontClass}`}
                             dangerouslySetInnerHTML={{
-                              __html: prepareRichTextHtmlForRender(item.left, 'inline'),
+                              __html: prepareRichTextHtmlForRender(item.left, 'inline', {
+                                proxyExternalMedia: true,
+                              }),
                             }}
                           />
                         )}
                         {item.leftImageUrl && (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
-                            src={item.leftImageUrl}
+                            src={resolveCbtMediaUrl(item.leftImageUrl, 'IMAGE')}
                             alt={`Gambar kiri ${idx + 1}`}
                             onLoad={computeLines}
                             onClick={(e) => {
                               e.stopPropagation();
-                              onZoomImage?.(item.leftImageUrl || '');
+                              onZoomImage?.(resolveCbtMediaUrl(item.leftImageUrl, 'IMAGE'));
                             }}
                             className="max-h-28 max-w-full rounded-lg border border-slate-200 object-contain cursor-zoom-in"
                           />
                         )}
                         {item.leftAudioUrl && (
                           <div onClick={(e) => e.stopPropagation()} className="max-w-full">
-                            <audio controls src={item.leftAudioUrl} className="w-full h-8" />
+                            <audio
+                              controls
+                              preload="metadata"
+                              src={resolveCbtMediaUrl(item.leftAudioUrl, 'AUDIO')}
+                              className="w-full h-8"
+                            />
                           </div>
                         )}
                         {pairedRightIdx >= 0 && (
@@ -608,26 +616,33 @@ export function CbtMatchingBoard({
                           <div
                             className={`${RICH_CONTENT_WRAP_CLASSES} ${fontClass}`}
                             dangerouslySetInnerHTML={{
-                              __html: prepareRichTextHtmlForRender(rc.html || rc.label, 'inline'),
+                              __html: prepareRichTextHtmlForRender(rc.html || rc.label, 'inline', {
+                                proxyExternalMedia: true,
+                              }),
                             }}
                           />
                         )}
                         {rc.imageUrl && (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
-                            src={rc.imageUrl}
+                            src={resolveCbtMediaUrl(rc.imageUrl, 'IMAGE')}
                             alt={rc.label}
                             onLoad={computeLines}
                             onClick={(e) => {
                               e.stopPropagation();
-                              onZoomImage?.(rc.imageUrl || '');
+                              onZoomImage?.(resolveCbtMediaUrl(rc.imageUrl, 'IMAGE'));
                             }}
                             className="max-h-28 max-w-full rounded-lg border border-slate-200 object-contain cursor-zoom-in"
                           />
                         )}
                         {rc.audioUrl && (
                           <div onClick={(e) => e.stopPropagation()} className="max-w-full">
-                            <audio controls src={rc.audioUrl} className="w-full h-8" />
+                            <audio
+                              controls
+                              preload="metadata"
+                              src={resolveCbtMediaUrl(rc.audioUrl, 'AUDIO')}
+                              className="w-full h-8"
+                            />
                           </div>
                         )}
                         {owner && (
@@ -679,21 +694,28 @@ export function CbtMatchingBoard({
                     <div
                       className={`${RICH_CONTENT_WRAP_CLASSES} ${fontClass}`}
                       dangerouslySetInnerHTML={{
-                        __html: prepareRichTextHtmlForRender(item.left, 'inline'),
+                        __html: prepareRichTextHtmlForRender(item.left, 'inline', {
+                          proxyExternalMedia: true,
+                        }),
                       }}
                     />
                   )}
                   {item.leftImageUrl && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={item.leftImageUrl}
+                      src={resolveCbtMediaUrl(item.leftImageUrl, 'IMAGE')}
                       alt={`Gambar kiri ${idx + 1}`}
-                      onClick={() => onZoomImage?.(item.leftImageUrl || '')}
+                      onClick={() => onZoomImage?.(resolveCbtMediaUrl(item.leftImageUrl, 'IMAGE'))}
                       className="max-h-32 max-w-full rounded-lg border border-slate-200 object-contain cursor-zoom-in"
                     />
                   )}
                   {item.leftAudioUrl && (
-                    <audio controls src={item.leftAudioUrl} className="w-full h-8" />
+                    <audio
+                      controls
+                      preload="metadata"
+                      src={resolveCbtMediaUrl(item.leftAudioUrl, 'AUDIO')}
+                      className="w-full h-8"
+                    />
                   )}
                 </div>
               </div>
@@ -801,24 +823,31 @@ export function CbtMatchingBoard({
                           <div
                             className={`${RICH_CONTENT_WRAP_CLASSES} ${fontClass}`}
                             dangerouslySetInnerHTML={{
-                              __html: prepareRichTextHtmlForRender(rc.html || rc.label, 'inline'),
+                              __html: prepareRichTextHtmlForRender(rc.html || rc.label, 'inline', {
+                                proxyExternalMedia: true,
+                              }),
                             }}
                           />
                           {rc.imageUrl && (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
-                              src={rc.imageUrl}
+                              src={resolveCbtMediaUrl(rc.imageUrl, 'IMAGE')}
                               alt={rc.label}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onZoomImage?.(rc.imageUrl || '');
+                                onZoomImage?.(resolveCbtMediaUrl(rc.imageUrl, 'IMAGE'));
                               }}
                               className="max-h-28 max-w-full rounded-lg border border-slate-200 object-contain"
                             />
                           )}
                           {rc.audioUrl && (
                             <div onClick={(e) => e.stopPropagation()}>
-                              <audio controls src={rc.audioUrl} className="w-full h-8" />
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={resolveCbtMediaUrl(rc.audioUrl, 'AUDIO')}
+                                className="w-full h-8"
+                              />
                             </div>
                           )}
                           {isUsedByOther && owner && (

@@ -25,9 +25,18 @@ import {
 } from '../../cbt/answer-quality';
 import { renderLatexInHtml } from '../../cbt/latex-render';
 import {
+  formatLatexForPdfFallback,
+  hasLatexExpression,
+} from '../../cbt/latex-pdf';
+import {
   prepareRichTextHtmlForEditor,
   prepareRichTextHtmlForRender,
 } from '../../security/rich-text';
+import {
+  extractInlineMediaFromHtml,
+  resolveCbtMediaUrl,
+} from '../../cbt/media-url';
+import { collectQuestionMediaForPdf } from '../../cbt/pdf-media-helper';
 
 test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
   const input = `[PG]
@@ -543,6 +552,15 @@ test('renderLatexInHtml renders inline & display LaTeX via KaTeX without breakin
   // Sedangkan prepareRichTextHtmlForRender tetap merender KaTeX untuk tampilan baca/ujian
   const forRender = prepareRichTextHtmlForRender(rawChemical, 'block');
   assert.ok(forRender.includes('katex'));
+
+  // PDF LaTeX detector & WinAnsi fallback formatter
+  assert.equal(hasLatexExpression('($O_2$) dengan ($CO_2$)'), true);
+  assert.equal(hasLatexExpression('Hasilnya $1$'), true);
+  assert.equal(hasLatexExpression('Harga buku $100 dan $250'), false);
+  assert.equal(
+    formatLatexForPdfFallback('Hitung $\\frac{1}{2} \\times 4$ dan ($O_2$) = $1$'),
+    'Hitung (1/2) × 4 dan (O2) = 1'
+  );
 });
 
 test('validatePgkSelection rejects single-option or all-options selections while allowing 2..(N-1)', () => {
@@ -614,4 +632,64 @@ test('buildAttemptSnapshot shuffles BENAR_SALAH statements and MENJODOHKAN left 
     addingCount: 1,
   });
   assert.ok(disabledErr && disabledErr.includes('tidak diaktifkan'));
+});
+
+test('resolveCbtMediaUrl normalizes R2 keys, r2.dev URLs, Google Drive share links, and external URLs', () => {
+  assert.equal(
+    resolveCbtMediaUrl('cbt-images/2026/soal-1.png', 'IMAGE'),
+    '/api/cbt/media/proxy?key=cbt-images%2F2026%2Fsoal-1.png'
+  );
+  assert.equal(
+    resolveCbtMediaUrl('https://pub-123456.r2.dev/cbt-audio/listening-01.mp3', 'AUDIO'),
+    '/api/cbt/media/proxy?key=cbt-audio%2Flistening-01.mp3'
+  );
+  assert.equal(
+    resolveCbtMediaUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing', 'IMAGE'),
+    '/api/cbt/media/proxy?url=https%3A%2F%2Fdrive.google.com%2Ffile%2Fd%2F1AbCdEfGhIjKlMnOpQrStUvWxYz%2Fview%3Fusp%3Dsharing&kind=image'
+  );
+  assert.equal(
+    resolveCbtMediaUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view', 'AUDIO'),
+    '/api/cbt/media/proxy?url=https%3A%2F%2Fdrive.google.com%2Ffile%2Fd%2F1AbCdEfGhIjKlMnOpQrStUvWxYz%2Fview&kind=audio'
+  );
+  assert.equal(
+    resolveCbtMediaUrl('https://example.org/assets/diagram.webp', 'IMAGE'),
+    '/api/cbt/media/proxy?url=https%3A%2F%2Fexample.org%2Fassets%2Fdiagram.webp&kind=image'
+  );
+  // Already-proxied URL stays idempotent
+  assert.equal(
+    resolveCbtMediaUrl('/api/cbt/media/proxy?key=cbt-images%2Fdiagram.png', 'IMAGE'),
+    '/api/cbt/media/proxy?key=cbt-images%2Fdiagram.png'
+  );
+});
+
+test('prepareRichTextHtmlForRender rewrites inline CBT img/audio URLs and collectQuestionMediaForPdf extracts all attachments', () => {
+  const html =
+    '<p>Perhatikan gambar:</p><img src="https://pub-abc.r2.dev/cbt-images/g1.png" alt="G1" /><audio src="https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view"></audio>';
+  const rendered = prepareRichTextHtmlForRender(html, 'block', { proxyExternalMedia: true });
+  assert.ok(rendered.includes('/api/cbt/media/proxy?key=cbt-images%2Fg1.png'));
+  assert.ok(rendered.includes('/api/cbt/media/proxy?url=https%3A%2F%2Fdrive.google.com'));
+
+  const inline = extractInlineMediaFromHtml(html);
+  assert.deepEqual(inline.imageUrls, ['https://pub-abc.r2.dev/cbt-images/g1.png']);
+  assert.equal(inline.hasAudio, true);
+
+  const collected = collectQuestionMediaForPdf({
+    question_type: 'PG',
+    content_html: html,
+    media_url: 'https://example.org/extra.jpg',
+    audio_url: null,
+    options_json: [
+      { id: 'A', text: 'Opsi A', imageUrl: 'https://example.org/opt-a.png', audioUrl: null },
+      { id: 'B', text: '<img src="https://example.org/opt-b.png" />', imageUrl: null, audioUrl: null },
+    ],
+  });
+  assert.deepEqual(collected.stemImages, [
+    'https://pub-abc.r2.dev/cbt-images/g1.png',
+    'https://example.org/extra.jpg',
+  ]);
+  assert.equal(collected.hasStemAudio, true);
+  assert.deepEqual(collected.itemImages, [
+    { label: 'Opsi A', url: 'https://example.org/opt-a.png' },
+    { label: 'Opsi B', url: 'https://example.org/opt-b.png' },
+  ]);
 });

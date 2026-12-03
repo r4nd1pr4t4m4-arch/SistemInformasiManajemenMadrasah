@@ -8,6 +8,7 @@ import {
 } from '@/lib/supabase/cbt-admin';
 import { deleteR2Object, isR2Configured, uploadBufferToR2 } from '@/lib/storage/r2';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
+import { buildCbtR2ProxyUrl, resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 
 const ALLOWED_IMAGE_MIME = new Set([
   'image/jpeg',
@@ -66,11 +67,24 @@ export async function GET(request: NextRequest) {
       return apiErrorResponse(error, 'Gagal memuat galeri media CBT.', 500, 'GET /api/cbt/media');
     }
 
+    const normalizedAssets = (data || []).map((row) => {
+      const r2Key = typeof row.r2_key === 'string' && row.r2_key.trim() ? row.r2_key.trim() : null;
+      const assetKind = row.asset_type === 'AUDIO' ? 'AUDIO' : 'IMAGE';
+      const resolvedUrl = r2Key
+        ? buildCbtR2ProxyUrl(r2Key)
+        : resolveCbtMediaUrl(String(row.file_url || ''), assetKind);
+      return {
+        ...row,
+        file_url: resolvedUrl || row.file_url,
+        public_url: resolvedUrl || row.file_url,
+      };
+    });
+
     return NextResponse.json({
       ok: true,
       configured: true,
       r2Configured: isR2Configured(),
-      assets: data || [],
+      assets: normalizedAssets,
     });
   } catch (err) {
     return apiErrorResponse(err, 'Gagal memuat galeri media CBT.', 500, 'GET /api/cbt/media');
@@ -125,6 +139,8 @@ export async function POST(request: NextRequest) {
       body: buffer,
     });
 
+    const proxyFileUrl = buildCbtR2ProxyUrl(uploaded.objectKey);
+
     const cbtDb = createCbtSupabaseAdminClient();
     const { data, error } = await cbtDb
       .from('cbt_media_assets')
@@ -132,7 +148,7 @@ export async function POST(request: NextRequest) {
         asset_type: isImage ? 'IMAGE' : 'AUDIO',
         title: customTitle || file.name,
         r2_key: uploaded.objectKey,
-        file_url: uploaded.publicUrl,
+        file_url: proxyFileUrl,
         mime_type: file.type,
         file_size: file.size,
         subject_id: subjectId,
@@ -154,7 +170,17 @@ export async function POST(request: NextRequest) {
       summary: `Mengunggah ${isImage ? 'gambar' : 'audio'} soal "${data.title}"`,
     });
 
-    return NextResponse.json({ ok: true, asset: data }, { status: 201 });
+    return NextResponse.json(
+      {
+        ok: true,
+        asset: {
+          ...data,
+          file_url: proxyFileUrl,
+          public_url: proxyFileUrl,
+        },
+      },
+      { status: 201 }
+    );
   } catch (err) {
     return apiErrorResponse(err, 'Gagal mengunggah media CBT ke R2.', 500, 'POST /api/cbt/media');
   }

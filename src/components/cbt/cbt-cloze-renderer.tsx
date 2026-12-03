@@ -53,7 +53,9 @@ export function CbtClozeRenderer({
   showAnswerKey = false,
   answerKeyBlanks = [],
 }: CbtClozeRendererProps) {
-  const safeHtml = prepareRichTextHtmlForRender(contentHtml, 'block');
+  const safeHtml = prepareRichTextHtmlForRender(contentHtml, 'block', {
+    proxyExternalMedia: true,
+  });
   const renderedBlankIds = new Set<string>();
 
   const parts = safeHtml.split(/(\{\{\s*[1-9]\d*\s*\}\})/g);

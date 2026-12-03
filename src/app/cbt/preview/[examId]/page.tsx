@@ -41,6 +41,7 @@ import {
   validatePgkSelection,
   validateStudentTextQuality,
 } from '@/lib/cbt/answer-quality';
+import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 
 const FONT_SIZE_KEY = 'simms_cbt_exam_font_size';
 const SEPIA_MODE_KEY = 'simms_cbt_exam_sepia_mode';
@@ -632,7 +633,9 @@ export default function CbtExamPreviewPage() {
                 <div
                   className={`prose max-w-none text-slate-900 leading-relaxed ${FONT_SIZE_CLASSES[fontLevel]}`}
                   dangerouslySetInnerHTML={{
-                    __html: prepareRichTextHtmlForRender(currentQ.content_html, 'block'),
+                    __html: prepareRichTextHtmlForRender(currentQ.content_html, 'block', {
+                      proxyExternalMedia: true,
+                    }),
                   }}
                 />
               )}
@@ -642,10 +645,10 @@ export default function CbtExamPreviewPage() {
                 <div>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={currentQ.media_url}
+                    src={resolveCbtMediaUrl(currentQ.media_url, 'IMAGE')}
                     alt="Gambar soal"
                     onClick={() => {
-                      setZoomImg(currentQ.media_url);
+                      setZoomImg(resolveCbtMediaUrl(currentQ.media_url, 'IMAGE'));
                       setZoomScale(1);
                     }}
                     className="max-h-72 rounded-xl border border-slate-200 object-contain cursor-zoom-in"
@@ -657,7 +660,12 @@ export default function CbtExamPreviewPage() {
               {/* Audio Player */}
               {currentQ.audio_url && (
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <audio controls src={currentQ.audio_url} className="w-full" />
+                  <audio
+                    controls
+                    preload="metadata"
+                    src={resolveCbtMediaUrl(currentQ.audio_url, 'AUDIO')}
+                    className="w-full"
+                  />
                 </div>
               )}
 
@@ -717,7 +725,9 @@ export default function CbtExamPreviewPage() {
                               <div
                                 className={`prose max-w-none flex-1 ${FONT_SIZE_CLASSES[fontLevel]}`}
                                 dangerouslySetInnerHTML={{
-                                  __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
+                                  __html: prepareRichTextHtmlForRender(opt.text, 'inline', {
+                                    proxyExternalMedia: true,
+                                  }),
                                 }}
                               />
                             )}
@@ -730,11 +740,11 @@ export default function CbtExamPreviewPage() {
                           {opt.imageUrl && (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
-                              src={opt.imageUrl}
+                              src={resolveCbtMediaUrl(opt.imageUrl, 'IMAGE')}
                               alt={`Gambar opsi ${displayLetter}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setZoomImg(opt.imageUrl || null);
+                                setZoomImg(resolveCbtMediaUrl(opt.imageUrl, 'IMAGE') || null);
                                 setZoomScale(1);
                               }}
                               className="max-h-40 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
@@ -742,7 +752,12 @@ export default function CbtExamPreviewPage() {
                           )}
                           {opt.audioUrl && (
                             <div onClick={(e) => e.stopPropagation()}>
-                              <audio controls src={opt.audioUrl} className="w-full max-w-sm h-8" />
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={resolveCbtMediaUrl(opt.audioUrl, 'AUDIO')}
+                                className="w-full max-w-sm h-8"
+                              />
                             </div>
                           )}
                         </div>
@@ -809,7 +824,9 @@ export default function CbtExamPreviewPage() {
                               <div
                                 className={`prose max-w-none flex-1 ${FONT_SIZE_CLASSES[fontLevel]}`}
                                 dangerouslySetInnerHTML={{
-                                  __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
+                                  __html: prepareRichTextHtmlForRender(opt.text, 'inline', {
+                                    proxyExternalMedia: true,
+                                  }),
                                 }}
                               />
                             )}
@@ -822,11 +839,11 @@ export default function CbtExamPreviewPage() {
                           {opt.imageUrl && (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
-                              src={opt.imageUrl}
+                              src={resolveCbtMediaUrl(opt.imageUrl, 'IMAGE')}
                               alt={`Gambar opsi ${opt.id}`}
                               onClick={(e) => {
                                 e.preventDefault();
-                                setZoomImg(opt.imageUrl || null);
+                                setZoomImg(resolveCbtMediaUrl(opt.imageUrl, 'IMAGE') || null);
                                 setZoomScale(1);
                               }}
                               className="max-h-40 rounded-lg border border-slate-200 object-contain cursor-zoom-in"
@@ -834,7 +851,12 @@ export default function CbtExamPreviewPage() {
                           )}
                           {opt.audioUrl && (
                             <div onClick={(e) => e.preventDefault()}>
-                              <audio controls src={opt.audioUrl} className="w-full max-w-sm h-8" />
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={resolveCbtMediaUrl(opt.audioUrl, 'AUDIO')}
+                                className="w-full max-w-sm h-8"
+                              />
                             </div>
                           )}
                         </div>

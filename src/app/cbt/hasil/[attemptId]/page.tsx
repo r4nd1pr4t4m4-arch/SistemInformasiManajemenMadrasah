@@ -202,7 +202,9 @@ export default function CbtStudentResultPage() {
                       <div
                         className="prose prose-xs max-w-none text-slate-800"
                         dangerouslySetInnerHTML={{
-                          __html: prepareRichTextHtmlForRender(item.content_html, 'block'),
+                          __html: prepareRichTextHtmlForRender(item.content_html, 'block', {
+                            proxyExternalMedia: true,
+                          }),
                         }}
                       />
                       {data.canShowReview && (

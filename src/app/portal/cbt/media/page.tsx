@@ -14,6 +14,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 
 interface MediaAsset {
   id: string;
@@ -247,14 +248,19 @@ export default function CbtMediaGalleryPage() {
                 <div className="aspect-video bg-slate-100 overflow-hidden flex items-center justify-center">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={asset.file_url}
+                    src={resolveCbtMediaUrl(asset.file_url, 'IMAGE')}
                     alt={asset.title}
                     className="w-full h-full object-contain"
                   />
                 </div>
               ) : (
                 <div className="p-4 bg-slate-50 border-b border-slate-100">
-                  <audio controls src={asset.file_url} className="w-full h-9" />
+                  <audio
+                    controls
+                    preload="metadata"
+                    src={resolveCbtMediaUrl(asset.file_url, 'AUDIO')}
+                    className="w-full h-9"
+                  />
                 </div>
               )}
               <div className="p-3 flex-1 flex flex-col justify-between gap-2">

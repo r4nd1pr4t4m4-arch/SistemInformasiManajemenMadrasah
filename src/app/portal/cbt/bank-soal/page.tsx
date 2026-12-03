@@ -53,6 +53,7 @@ import {
   sanitizeRichTextHtml,
   stripHtmlToPlainText,
 } from '@/lib/security/rich-text';
+import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 
 interface ExamOption {
   id: string;
@@ -2883,19 +2884,26 @@ export default function CbtBankSoalPage() {
             <div
               className="prose prose-sm max-w-none text-slate-900 leading-relaxed"
               dangerouslySetInnerHTML={{
-                __html: prepareRichTextHtmlForRender(previewQuestion.content_html, 'block'),
+                __html: prepareRichTextHtmlForRender(previewQuestion.content_html, 'block', {
+                  proxyExternalMedia: true,
+                }),
               }}
             />
             {previewQuestion.media_url && (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={previewQuestion.media_url}
+                src={resolveCbtMediaUrl(previewQuestion.media_url, 'IMAGE')}
                 alt="Ilustrasi soal"
                 className="max-h-60 rounded-xl border border-slate-200 object-contain"
               />
             )}
             {previewQuestion.audio_url && (
-              <audio controls src={previewQuestion.audio_url} className="w-full" />
+              <audio
+                controls
+                preload="metadata"
+                src={resolveCbtMediaUrl(previewQuestion.audio_url, 'AUDIO')}
+                className="w-full"
+              />
             )}
 
             {/* Pratinjau Opsi / Pernyataan / Pasangan beserta Gambar & Audio */}
@@ -2909,15 +2917,28 @@ export default function CbtBankSoalPage() {
                         <div
                           className="prose prose-xs max-w-none"
                           dangerouslySetInnerHTML={{
-                            __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
+                            __html: prepareRichTextHtmlForRender(opt.text, 'inline', {
+                              proxyExternalMedia: true,
+                            }),
                           }}
                         />
                       </div>
                       {opt.imageUrl && (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={opt.imageUrl} alt={`Opsi ${opt.id}`} className="max-h-32 rounded-lg border border-slate-200 object-contain" />
+                        <img
+                          src={resolveCbtMediaUrl(opt.imageUrl, 'IMAGE')}
+                          alt={`Opsi ${opt.id}`}
+                          className="max-h-32 rounded-lg border border-slate-200 object-contain"
+                        />
                       )}
-                      {opt.audioUrl && <audio controls src={opt.audioUrl} className="w-full h-8" />}
+                      {opt.audioUrl && (
+                        <audio
+                          controls
+                          preload="metadata"
+                          src={resolveCbtMediaUrl(opt.audioUrl, 'AUDIO')}
+                          className="w-full h-8"
+                        />
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2933,15 +2954,28 @@ export default function CbtBankSoalPage() {
                         <div
                           className="prose prose-xs max-w-none"
                           dangerouslySetInnerHTML={{
-                            __html: prepareRichTextHtmlForRender(st.text, 'inline'),
+                            __html: prepareRichTextHtmlForRender(st.text, 'inline', {
+                              proxyExternalMedia: true,
+                            }),
                           }}
                         />
                       </div>
                       {st.imageUrl && (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={st.imageUrl} alt={`Pernyataan ${idx + 1}`} className="max-h-32 rounded-lg border border-slate-200 object-contain" />
+                        <img
+                          src={resolveCbtMediaUrl(st.imageUrl, 'IMAGE')}
+                          alt={`Pernyataan ${idx + 1}`}
+                          className="max-h-32 rounded-lg border border-slate-200 object-contain"
+                        />
                       )}
-                      {st.audioUrl && <audio controls src={st.audioUrl} className="w-full h-8" />}
+                      {st.audioUrl && (
+                        <audio
+                          controls
+                          preload="metadata"
+                          src={resolveCbtMediaUrl(st.audioUrl, 'AUDIO')}
+                          className="w-full h-8"
+                        />
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2956,27 +2990,53 @@ export default function CbtBankSoalPage() {
                         <div
                           className="prose prose-xs max-w-none"
                           dangerouslySetInnerHTML={{
-                            __html: prepareRichTextHtmlForRender(p.left, 'inline'),
+                            __html: prepareRichTextHtmlForRender(p.left, 'inline', {
+                              proxyExternalMedia: true,
+                            }),
                           }}
                         />
                         {p.leftImageUrl && (
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={p.leftImageUrl} alt={`Kiri ${idx + 1}`} className="max-h-24 rounded border object-contain" />
+                          <img
+                            src={resolveCbtMediaUrl(p.leftImageUrl, 'IMAGE')}
+                            alt={`Kiri ${idx + 1}`}
+                            className="max-h-24 rounded border object-contain"
+                          />
                         )}
-                        {p.leftAudioUrl && <audio controls src={p.leftAudioUrl} className="w-full h-7" />}
+                        {p.leftAudioUrl && (
+                          <audio
+                            controls
+                            preload="metadata"
+                            src={resolveCbtMediaUrl(p.leftAudioUrl, 'AUDIO')}
+                            className="w-full h-7"
+                          />
+                        )}
                       </div>
                       <div className="space-y-1 border-l border-slate-200 pl-2">
                         <div
                           className="prose prose-xs max-w-none"
                           dangerouslySetInnerHTML={{
-                            __html: prepareRichTextHtmlForRender(p.right, 'inline'),
+                            __html: prepareRichTextHtmlForRender(p.right, 'inline', {
+                              proxyExternalMedia: true,
+                            }),
                           }}
                         />
                         {p.rightImageUrl && (
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={p.rightImageUrl} alt={`Kanan ${idx + 1}`} className="max-h-24 rounded border object-contain" />
+                          <img
+                            src={resolveCbtMediaUrl(p.rightImageUrl, 'IMAGE')}
+                            alt={`Kanan ${idx + 1}`}
+                            className="max-h-24 rounded border object-contain"
+                          />
                         )}
-                        {p.rightAudioUrl && <audio controls src={p.rightAudioUrl} className="w-full h-7" />}
+                        {p.rightAudioUrl && (
+                          <audio
+                            controls
+                            preload="metadata"
+                            src={resolveCbtMediaUrl(p.rightAudioUrl, 'AUDIO')}
+                            className="w-full h-7"
+                          />
+                        )}
                       </div>
                     </div>
                   ))}
@@ -3085,19 +3145,28 @@ export default function CbtBankSoalPage() {
                   <div
                     className="prose prose-sm max-w-none text-slate-900 leading-relaxed"
                     dangerouslySetInnerHTML={{
-                      __html: prepareRichTextHtmlForRender(q.content_html, 'block'),
+                      __html: prepareRichTextHtmlForRender(q.content_html, 'block', {
+                        proxyExternalMedia: true,
+                      }),
                     }}
                   />
 
                   {q.media_url && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={q.media_url}
+                      src={resolveCbtMediaUrl(q.media_url, 'IMAGE')}
                       alt={`Ilustrasi soal ${qIdx + 1}`}
                       className="max-h-56 rounded-xl border border-slate-200 object-contain"
                     />
                   )}
-                  {q.audio_url && <audio controls src={q.audio_url} className="w-full" />}
+                  {q.audio_url && (
+                    <audio
+                      controls
+                      preload="metadata"
+                      src={resolveCbtMediaUrl(q.audio_url, 'AUDIO')}
+                      className="w-full"
+                    />
+                  )}
 
                   {(q.question_type === 'PG' || q.question_type === 'PG_KOMPLEKS') &&
                     Array.isArray(q.options_json) && (
@@ -3112,19 +3181,28 @@ export default function CbtBankSoalPage() {
                               <div
                                 className="prose prose-xs max-w-none"
                                 dangerouslySetInnerHTML={{
-                                  __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
+                                  __html: prepareRichTextHtmlForRender(opt.text, 'inline', {
+                                    proxyExternalMedia: true,
+                                  }),
                                 }}
                               />
                             </div>
                             {opt.imageUrl && (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
-                                src={opt.imageUrl}
+                                src={resolveCbtMediaUrl(opt.imageUrl, 'IMAGE')}
                                 alt={`Opsi ${opt.id}`}
                                 className="max-h-28 rounded border border-slate-200 object-contain"
                               />
                             )}
-                            {opt.audioUrl && <audio controls src={opt.audioUrl} className="w-full h-8" />}
+                            {opt.audioUrl && (
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={resolveCbtMediaUrl(opt.audioUrl, 'AUDIO')}
+                                className="w-full h-8"
+                              />
+                            )}
                           </div>
                         ))}
                       </div>
@@ -3135,15 +3213,35 @@ export default function CbtBankSoalPage() {
                       {(q.options_json as BsStatementDraft[]).map((st, sIdx) => (
                         <div
                           key={st.id}
-                          className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 flex items-start gap-2 text-xs"
+                          className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1 text-xs"
                         >
-                          <span className="font-bold text-slate-600">{sIdx + 1}.</span>
-                          <div
-                            className="prose prose-xs max-w-none flex-1"
-                            dangerouslySetInnerHTML={{
-                              __html: prepareRichTextHtmlForRender(st.text, 'inline'),
-                            }}
-                          />
+                          <div className="flex items-start gap-2">
+                            <span className="font-bold text-slate-600">{sIdx + 1}.</span>
+                            <div
+                              className="prose prose-xs max-w-none flex-1"
+                              dangerouslySetInnerHTML={{
+                                __html: prepareRichTextHtmlForRender(st.text, 'inline', {
+                                  proxyExternalMedia: true,
+                                }),
+                              }}
+                            />
+                          </div>
+                          {st.imageUrl && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={resolveCbtMediaUrl(st.imageUrl, 'IMAGE')}
+                              alt={`Pernyataan ${sIdx + 1}`}
+                              className="max-h-28 rounded border border-slate-200 object-contain"
+                            />
+                          )}
+                          {st.audioUrl && (
+                            <audio
+                              controls
+                              preload="metadata"
+                              src={resolveCbtMediaUrl(st.audioUrl, 'AUDIO')}
+                              className="w-full h-8"
+                            />
+                          )}
                         </div>
                       ))}
                     </div>
@@ -3156,23 +3254,64 @@ export default function CbtBankSoalPage() {
                           key={p.id}
                           className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 grid grid-cols-2 gap-2 text-xs"
                         >
-                          <div className="prose prose-xs max-w-none">
+                          <div className="space-y-1">
                             {p.isDistractor ? (
                               <span className="italic text-slate-400">(Pengecoh kanan)</span>
                             ) : (
                               <div
+                                className="prose prose-xs max-w-none"
                                 dangerouslySetInnerHTML={{
-                                  __html: prepareRichTextHtmlForRender(p.left, 'inline'),
+                                  __html: prepareRichTextHtmlForRender(p.left, 'inline', {
+                                    proxyExternalMedia: true,
+                                  }),
                                 }}
                               />
                             )}
+                            {p.leftImageUrl && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={resolveCbtMediaUrl(p.leftImageUrl, 'IMAGE')}
+                                alt={`Kiri ${pIdx + 1}`}
+                                className="max-h-24 rounded border object-contain"
+                              />
+                            )}
+                            {p.leftAudioUrl && (
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={resolveCbtMediaUrl(p.leftAudioUrl, 'AUDIO')}
+                                className="w-full h-7"
+                              />
+                            )}
                           </div>
-                          <div
-                            className="prose prose-xs max-w-none border-l border-slate-200 pl-2"
-                            dangerouslySetInnerHTML={{
-                              __html: prepareRichTextHtmlForRender(p.right || `Pilihan ${pIdx + 1}`, 'inline'),
-                            }}
-                          />
+                          <div className="space-y-1 border-l border-slate-200 pl-2">
+                            <div
+                              className="prose prose-xs max-w-none"
+                              dangerouslySetInnerHTML={{
+                                __html: prepareRichTextHtmlForRender(
+                                  p.right || `Pilihan ${pIdx + 1}`,
+                                  'inline',
+                                  { proxyExternalMedia: true }
+                                ),
+                              }}
+                            />
+                            {p.rightImageUrl && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={resolveCbtMediaUrl(p.rightImageUrl, 'IMAGE')}
+                                alt={`Kanan ${pIdx + 1}`}
+                                className="max-h-24 rounded border object-contain"
+                              />
+                            )}
+                            {p.rightAudioUrl && (
+                              <audio
+                                controls
+                                preload="metadata"
+                                src={resolveCbtMediaUrl(p.rightAudioUrl, 'AUDIO')}
+                                className="w-full h-7"
+                              />
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -3222,7 +3361,7 @@ export default function CbtBankSoalPage() {
                     {a.asset_type === 'IMAGE' ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={a.file_url}
+                        src={resolveCbtMediaUrl(a.file_url, 'IMAGE')}
                         alt={a.title}
                         className="w-full h-24 object-contain bg-slate-50 rounded-lg mb-1.5"
                       />
