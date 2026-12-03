@@ -219,10 +219,18 @@ export default function CbtStudentResultPage() {
                               </div>
                             ) : null
                           ) : (
-                            <p>
+                            <div>
                               <strong>Kunci Jawaban:</strong>{' '}
-                              {formatReviewKey(item.question_type, item.answer_key)}
-                            </p>
+                              <span
+                                className="prose prose-xs max-w-none inline [&_p]:inline [&_p]:m-0"
+                                dangerouslySetInnerHTML={{
+                                  __html: prepareRichTextHtmlForRender(
+                                    formatReviewKey(item.question_type, item.answer_key),
+                                    'inline'
+                                  ),
+                                }}
+                              />
+                            </div>
                           )}
                         </div>
                       )}

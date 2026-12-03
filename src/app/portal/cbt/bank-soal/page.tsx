@@ -202,7 +202,7 @@ BOBOT: 3`,
   ISIAN_SINGKAT: {
     label: '[ISIAN]',
     snippet: `[ISIAN]
-Nama Ibu Kota Baru Indonesia, yakni ..... yang sekarang terletak di .....
+Nama Ibu Kota Baru Indonesia, yakni {{1}} yang sekarang terletak di {{2}}.
 KUNCI1: Nusantara | IKN
 KUNCI2: Kalimantan Timur | Kaltim
 BOBOT: 4`,
@@ -1241,13 +1241,18 @@ export default function CbtBankSoalPage() {
       const correctId = String(key.correctOptionId || '').trim().toUpperCase();
       const opts = Array.isArray(q.options_json) ? (q.options_json as PgOptionDraft[]) : [];
       const matched = opts.find((o) => o.id.toUpperCase() === correctId);
-      const optText = matched ? stripHtml(matched.text || '') : '';
+      const optHtml = matched?.text ? prepareRichTextHtmlForRender(matched.text, 'inline') : '';
       return (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="px-2 py-0.5 rounded-md bg-emerald-700 text-white font-extrabold text-[11px]">
+          <span className="px-2 py-0.5 rounded-md bg-emerald-700 text-white font-extrabold text-[11px] shrink-0">
             Opsi {correctId || '—'}
           </span>
-          {optText && <span className="text-emerald-950 font-medium">{optText}</span>}
+          {optHtml && (
+            <span
+              className="prose prose-xs max-w-none text-emerald-950 font-medium [&_p]:inline [&_p]:m-0"
+              dangerouslySetInnerHTML={{ __html: optHtml }}
+            />
+          )}
         </div>
       );
     }
@@ -1262,13 +1267,20 @@ export default function CbtBankSoalPage() {
         <ul className="space-y-1 mt-1">
           {ids.map((id) => {
             const matched = opts.find((o) => o.id.toUpperCase() === id);
-            const optText = matched ? stripHtml(matched.text || '') : '';
+            const optHtml = matched?.text ? prepareRichTextHtmlForRender(matched.text, 'inline') : '';
             return (
               <li key={id} className="flex items-start gap-1.5">
                 <span className="px-1.5 py-0.5 rounded bg-emerald-700 text-white font-extrabold text-[10px] shrink-0">
                   {id}
                 </span>
-                <span className="text-emerald-950 font-medium">{optText || `Opsi ${id}`}</span>
+                {optHtml ? (
+                  <span
+                    className="prose prose-xs max-w-none text-emerald-950 font-medium [&_p]:inline [&_p]:m-0"
+                    dangerouslySetInnerHTML={{ __html: optHtml }}
+                  />
+                ) : (
+                  <span className="text-emerald-950 font-medium">Opsi {id}</span>
+                )}
               </li>
             );
           })}
@@ -1312,14 +1324,20 @@ export default function CbtBankSoalPage() {
       return (
         <ul className="space-y-1 mt-1">
           {items.map((p, idx) => {
-            const leftClean = stripHtml(p.left || '') || `Item ${idx + 1}`;
-            const rightRaw = pairsMap[p.id] || p.right || '';
-            const rightClean = stripHtml(rightRaw) || '—';
+            const leftHtml = prepareRichTextHtmlForRender(p.left || `Item ${idx + 1}`, 'inline');
+            const rightHtml = prepareRichTextHtmlForRender(pairsMap[p.id] || p.right || '—', 'inline');
             return (
-              <li key={p.id} className="text-emerald-950">
-                <span className="font-bold">{idx + 1}.</span> {leftClean}{' '}
-                <span className="font-extrabold text-emerald-700">→</span>{' '}
-                <span className="font-semibold">{rightClean}</span>
+              <li key={p.id} className="text-emerald-950 flex flex-wrap items-baseline gap-1">
+                <span className="font-bold">{idx + 1}.</span>
+                <span
+                  className="prose prose-xs max-w-none [&_p]:inline [&_p]:m-0"
+                  dangerouslySetInnerHTML={{ __html: leftHtml }}
+                />
+                <span className="font-extrabold text-emerald-700">→</span>
+                <span
+                  className="prose prose-xs max-w-none font-semibold [&_p]:inline [&_p]:m-0"
+                  dangerouslySetInnerHTML={{ __html: rightHtml }}
+                />
               </li>
             );
           })}
@@ -1329,40 +1347,63 @@ export default function CbtBankSoalPage() {
 
     if (q.question_type === 'ISIAN_SINGKAT') {
       const blanksKey = Array.isArray(key.blanks)
-        ? (key.blanks as Array<{ id?: string; label?: string; acceptedAnswers?: string[] }>)
+        ? (key.blanks as Array<{
+            id?: string;
+            label?: string;
+            acceptedAnswers?: string[];
+            acceptedAnswersHtml?: string;
+          }>)
         : [];
       if (blanksKey.length > 0) {
         return (
           <ul className="space-y-1 mt-1">
             {blanksKey.map((b, idx) => {
-              const accepted = Array.isArray(b.acceptedAnswers)
-                ? b.acceptedAnswers.map((a) => stripHtml(String(a))).filter(Boolean)
-                : [];
+              const rawSource =
+                typeof b.acceptedAnswersHtml === 'string' && b.acceptedAnswersHtml.trim()
+                  ? b.acceptedAnswersHtml
+                  : Array.isArray(b.acceptedAnswers)
+                  ? b.acceptedAnswers.join(' / ')
+                  : '—';
               return (
-                <li key={b.id || idx} className="text-emerald-950">
-                  <span className="font-bold">{b.label || `Isian ${idx + 1}`}:</span>{' '}
-                  <span className="font-semibold">{accepted.join(' / ') || '—'}</span>
+                <li key={b.id || idx} className="text-emerald-950 flex flex-wrap items-baseline gap-1">
+                  <span className="font-bold">{b.label || `Isian ${idx + 1}`}:</span>
+                  <span
+                    className="prose prose-xs max-w-none font-semibold [&_p]:inline [&_p]:m-0"
+                    dangerouslySetInnerHTML={{
+                      __html: prepareRichTextHtmlForRender(rawSource, 'inline'),
+                    }}
+                  />
                 </li>
               );
             })}
           </ul>
         );
       }
-      const accepted = Array.isArray(key.acceptedAnswers)
-        ? (key.acceptedAnswers as string[]).map((a) => stripHtml(String(a))).filter(Boolean)
-        : [];
-      return (
-        <span className="font-semibold text-emerald-950">
-          {accepted.join(' / ') || 'Belum ada kunci jawaban'}
-        </span>
+      const rawSource =
+        typeof key.acceptedAnswersHtml === 'string' && key.acceptedAnswersHtml.trim()
+          ? key.acceptedAnswersHtml
+          : Array.isArray(key.acceptedAnswers) && key.acceptedAnswers.length > 0
+          ? (key.acceptedAnswers as string[]).join(' / ')
+          : '';
+      return rawSource ? (
+        <span
+          className="prose prose-xs max-w-none font-semibold text-emerald-950 [&_p]:inline [&_p]:m-0"
+          dangerouslySetInnerHTML={{ __html: prepareRichTextHtmlForRender(rawSource, 'inline') }}
+        />
+      ) : (
+        <span className="text-slate-500 italic">Belum ada kunci jawaban</span>
       );
     }
 
     // ESAI
-    const rubricPlain = q.essay_rubric ? stripHtml(q.essay_rubric) : '';
-    return (
+    return q.essay_rubric ? (
+      <div
+        className="prose prose-xs max-w-none text-emerald-950 mt-0.5"
+        dangerouslySetInnerHTML={{ __html: prepareRichTextHtmlForRender(q.essay_rubric, 'block') }}
+      />
+    ) : (
       <span className="text-emerald-950">
-        {rubricPlain || 'Dikoreksi manual oleh guru berdasarkan rubrik penilaian.'}
+        Dikoreksi manual oleh guru berdasarkan rubrik penilaian.
       </span>
     );
   }

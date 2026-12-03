@@ -24,6 +24,10 @@ import {
   validateStudentTextQuality,
 } from '../../cbt/answer-quality';
 import { renderLatexInHtml } from '../../cbt/latex-render';
+import {
+  prepareRichTextHtmlForEditor,
+  prepareRichTextHtmlForRender,
+} from '../../security/rich-text';
 
 test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
   const input = `[PG]
@@ -522,6 +526,23 @@ test('renderLatexInHtml renders inline & display LaTeX via KaTeX without breakin
 
   const currency = renderLatexInHtml('<p>Harga buku $100 dan $250</p>');
   assert.equal(currency, '<p>Harga buku $100 dan $250</p>');
+
+  // Angka tunggal dalam LaTeX ($1$, $0$, $3.14$) dan delimiter \(...\) wajib dirender KaTeX
+  const singleNum = renderLatexInHtml('<p>Hasilnya adalah $1$ dan $3.14$ serta \\(x+1\\)</p>');
+  assert.ok(singleNum.includes('katex'));
+  assert.ok(!singleNum.includes('$1$'));
+  assert.ok(!singleNum.includes('$3.14$'));
+  assert.ok(!singleNum.includes('\\(x+1\\)'));
+
+  // Regresi: prepareRichTextHtmlForEditor TIDAK boleh mengubah LaTeX menjadi HTML KaTeX
+  const rawChemical = '<p>($O_2$) dengan karbon dioksida ($CO_2$)</p>';
+  const forEditor = prepareRichTextHtmlForEditor(rawChemical, 'block');
+  assert.equal(forEditor, rawChemical);
+  assert.ok(!forEditor.includes('katex'));
+
+  // Sedangkan prepareRichTextHtmlForRender tetap merender KaTeX untuk tampilan baca/ujian
+  const forRender = prepareRichTextHtmlForRender(rawChemical, 'block');
+  assert.ok(forRender.includes('katex'));
 });
 
 test('validatePgkSelection rejects single-option or all-options selections while allowing 2..(N-1)', () => {

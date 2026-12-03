@@ -365,9 +365,10 @@ function hasHtmlTags(raw: string): boolean {
 
 /**
  * Safely prepares either rich HTML or legacy plain text (with \n line breaks)
- * for rendering with `dangerouslySetInnerHTML`.
+ * for TipTap / Rich Text Editor input WITHOUT transforming LaTeX ($...$ / $$...$$)
+ * into KaTeX HTML (which would corrupt raw LaTeX while typing/editing).
  */
-export function prepareRichTextHtmlForRender(
+export function prepareRichTextHtmlForEditor(
   raw: string | null | undefined,
   mode: 'inline-single' | 'inline' | 'block' = 'block'
 ): string {
@@ -378,25 +379,28 @@ export function prepareRichTextHtmlForRender(
   if (!hasHtmlTags(trimmed)) {
     const escaped = escapeHtml(trimmed);
     if (mode === 'inline-single') {
-      return renderLatexInHtml(escaped.replace(/\s+/g, ' ').trim());
+      return escaped.replace(/\s+/g, ' ').trim();
     }
-    if (mode === 'inline') {
-      return renderLatexInHtml(
-        escaped
-          .split(/\r?\n\s*\r?\n/)
-          .map((para) => `<p>${para.replace(/\r?\n/g, '<br />')}</p>`)
-          .join('')
-      );
-    }
-    return renderLatexInHtml(
-      escaped
-        .split(/\r?\n\s*\r?\n/)
-        .map((para) => `<p>${para.replace(/\r?\n/g, '<br />')}</p>`)
-        .join('')
-    );
+    return escaped
+      .split(/\r?\n\s*\r?\n/)
+      .map((para) => `<p>${para.replace(/\r?\n/g, '<br />')}</p>`)
+      .join('');
   }
 
-  return renderLatexInHtml(sanitizeRichTextHtml(trimmed, mode));
+  return sanitizeRichTextHtml(trimmed, mode);
+}
+
+/**
+ * Safely prepares either rich HTML or legacy plain text (with \n line breaks)
+ * for read-only rendering with `dangerouslySetInnerHTML` (including KaTeX LaTeX rendering).
+ */
+export function prepareRichTextHtmlForRender(
+  raw: string | null | undefined,
+  mode: 'inline-single' | 'inline' | 'block' = 'block'
+): string {
+  const editorHtml = prepareRichTextHtmlForEditor(raw, mode);
+  if (!editorHtml) return '';
+  return renderLatexInHtml(editorHtml);
 }
 
 export function isRichTextEmpty(raw: string | null | undefined): boolean {

@@ -27,10 +27,7 @@ import {
 } from 'lucide-react';
 import { CBT_QUESTION_TYPE_LABELS, type CbtQuestionType } from '@/lib/cbt/types';
 import { extractClozeBlanksFromOptions, gradeQuestionAnswer } from '@/lib/domain/cbt';
-import {
-  prepareRichTextHtmlForRender,
-  stripHtmlToPlainText,
-} from '@/lib/security/rich-text';
+import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
 import {
   CbtMobileKeyboardButton,
   CbtMobileKeyboardDrawer,
@@ -939,9 +936,24 @@ export default function CbtExamPreviewPage() {
                             const keyPairs = (currentQ.answer_key_json?.pairs ||
                               {}) as Record<string, string>;
                             return (
-                              <li key={p.id}>
-                                <strong>{idx + 1}. {stripHtmlToPlainText(p.left)}</strong> →{' '}
-                                {stripHtmlToPlainText(keyPairs[p.id] || p.right)}
+                              <li key={p.id} className="flex flex-wrap items-baseline gap-1">
+                                <strong>{idx + 1}.</strong>
+                                <span
+                                  className="prose prose-xs max-w-none font-bold [&_p]:inline [&_p]:m-0"
+                                  dangerouslySetInnerHTML={{
+                                    __html: prepareRichTextHtmlForRender(p.left || '', 'inline'),
+                                  }}
+                                />
+                                <span>→</span>
+                                <span
+                                  className="prose prose-xs max-w-none [&_p]:inline [&_p]:m-0"
+                                  dangerouslySetInnerHTML={{
+                                    __html: prepareRichTextHtmlForRender(
+                                      keyPairs[p.id] || p.right || '',
+                                      'inline'
+                                    ),
+                                  }}
+                                />
                               </li>
                             );
                           })}

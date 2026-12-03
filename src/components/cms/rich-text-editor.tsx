@@ -39,7 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  prepareRichTextHtmlForRender,
+  prepareRichTextHtmlForEditor,
   sanitizeRichTextHtml,
   stripHtmlToPlainText,
 } from '@/lib/security/rich-text';
@@ -177,7 +177,7 @@ function toEditorHtml(raw: string, variant: RichTextEditorVariant): string {
       : variant === 'summary'
       ? 'inline'
       : 'block';
-  return prepareRichTextHtmlForRender(trimmed, mode);
+  return prepareRichTextHtmlForEditor(trimmed, mode);
 }
 
 function normalizeEmittedHtml(rawHtml: string, variant: RichTextEditorVariant): string {

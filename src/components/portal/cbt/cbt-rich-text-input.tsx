@@ -31,7 +31,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { prepareRichTextHtmlForEditor } from '@/lib/security/rich-text';
 
 const MATH_SYMBOLS = ['²', '³', '√', 'π', '±', '×', '÷', '≠', '≤', '≥', '≈', '°', 'α', 'β', 'θ', '∑', '½', '¼', '¾'];
 
@@ -131,7 +131,7 @@ export function CbtRichTextInput({
       Placeholder.configure({ placeholder }),
       ...(allowInlineMedia ? [CbtInlineImage, CbtInlineAudio] : []),
     ],
-    content: prepareRichTextHtmlForRender(value, mode === 'full' ? 'block' : 'inline'),
+    content: prepareRichTextHtmlForEditor(value, mode === 'full' ? 'block' : 'inline'),
     editorProps: {
       attributes: {
         ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
@@ -150,7 +150,7 @@ export function CbtRichTextInput({
   // Sinkronkan konten eksternal (misal saat klik Edit Soal atau Reset Form)
   useEffect(() => {
     if (!editor) return;
-    const normalizedIncoming = prepareRichTextHtmlForRender(
+    const normalizedIncoming = prepareRichTextHtmlForEditor(
       value,
       mode === 'full' ? 'block' : 'inline'
     );
