@@ -782,7 +782,7 @@ export default function CbtBankSoalPage() {
 
       const trimmedMediaUrl = mediaUrl.trim();
       if (trimmedMediaUrl) {
-        const mediaCheck = await validateMediaUrlLive(trimmedMediaUrl, 'IMAGE');
+        const mediaCheck = await validateMediaUrlLive(trimmedMediaUrl, 'CBT_IMAGE');
         if (!mediaCheck.valid) {
           setToast({ type: 'err', text: `URL Gambar Soal: ${mediaCheck.message}` });
           return;
@@ -790,7 +790,7 @@ export default function CbtBankSoalPage() {
       }
       const trimmedAudioUrl = audioUrl.trim();
       if (trimmedAudioUrl) {
-        const audioCheck = await validateMediaUrlLive(trimmedAudioUrl, 'AUDIO');
+        const audioCheck = await validateMediaUrlLive(trimmedAudioUrl, 'CBT_AUDIO');
         if (!audioCheck.valid) {
           setToast({ type: 'err', text: `URL Audio Soal: ${audioCheck.message}` });
           return;

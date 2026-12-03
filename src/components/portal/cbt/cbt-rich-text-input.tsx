@@ -37,6 +37,7 @@ import {
   resolveCbtMediaUrl,
   validateMediaUrlLive,
 } from '@/lib/cbt/media-url';
+import { DriveUrlStatusBadge } from '@/components/shared/drive-url-status-badge';
 
 const MATH_SYMBOLS = ['²', '³', '√', 'π', '±', '×', '÷', '≠', '≤', '≥', '≈', '°', 'α', 'β', 'θ', '∑', '½', '¼', '¾'];
 
@@ -216,7 +217,10 @@ export function CbtRichTextInput({
     setMediaValidating(true);
     setMediaError(null);
     try {
-      const check = await validateMediaUrlLive(cleaned, kind);
+      const check = await validateMediaUrlLive(
+        cleaned,
+        kind === 'AUDIO' ? 'CBT_AUDIO' : 'CBT_IMAGE'
+      );
       if (!check.valid) {
         setMediaError(check.message);
         return;
@@ -560,6 +564,13 @@ export function CbtRichTextInput({
             </div>
           </div>
 
+          {mediaUrlDraft.trim() && !mediaError && (
+            <DriveUrlStatusBadge
+              url={mediaUrlDraft}
+              profile={mediaInsertKind === 'AUDIO' ? 'CBT_AUDIO' : 'CBT_IMAGE'}
+            />
+          )}
+
           {mediaError && (
             <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 leading-snug">
               {mediaError}
@@ -626,7 +637,10 @@ export function CbtItemMediaBar({
     setValidating(true);
     setItemUrlError(null);
     try {
-      const check = await validateMediaUrlLive(clean, editingKind);
+      const check = await validateMediaUrlLive(
+        clean,
+        editingKind === 'AUDIO' ? 'CBT_AUDIO' : 'CBT_IMAGE'
+      );
       if (!check.valid) {
         setItemUrlError(check.message);
         return;
@@ -725,6 +739,12 @@ export function CbtItemMediaBar({
               <X className="w-3 h-3" />
             </button>
           </div>
+          {draftUrl.trim() && !itemUrlError && (
+            <DriveUrlStatusBadge
+              url={draftUrl}
+              profile={editingKind === 'AUDIO' ? 'CBT_AUDIO' : 'CBT_IMAGE'}
+            />
+          )}
           {itemUrlError && (
             <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1 leading-snug">
               {itemUrlError}

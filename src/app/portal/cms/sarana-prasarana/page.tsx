@@ -23,6 +23,7 @@ import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { validateMediaUrlLive } from '@/lib/cbt/media-url';
+import { DriveUrlStatusBadge } from '@/components/shared/drive-url-status-badge';
 
 type ConditionType = 'BAIK' | 'RUSAK_RINGAN' | 'RUSAK_BERAT' | 'DALAM_PERBAIKAN';
 
@@ -187,7 +188,7 @@ export default function ManajemenSaranaPrasaranaPage() {
 
     const trimmedImage = form.image_url.trim();
     if (trimmedImage) {
-      const check = await validateMediaUrlLive(trimmedImage, 'IMAGE');
+      const check = await validateMediaUrlLive(trimmedImage, 'CMS_IMAGE');
       if (!check.valid) {
         notify('err', `URL Foto Fasilitas: ${check.message}`);
         return;
@@ -501,9 +502,10 @@ export default function ManajemenSaranaPrasaranaPage() {
                 type="url"
                 value={form.image_url}
                 onChange={(e) => setForm({ ...form, image_url: e.target.value })}
-                placeholder="https://..."
+                placeholder="https://drive.google.com/file/d/..."
                 className={INPUT_CLASS}
               />
+              <DriveUrlStatusBadge url={form.image_url} profile="CMS_IMAGE" />
             </div>
           </div>
 

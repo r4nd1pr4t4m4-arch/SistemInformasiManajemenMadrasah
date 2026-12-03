@@ -16,6 +16,7 @@ import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { validateMediaUrlLive } from '@/lib/cbt/media-url';
+import { DriveUrlStatusBadge } from '@/components/shared/drive-url-status-badge';
 
 interface AchievementRow {
   id: string;
@@ -139,7 +140,7 @@ export default function CmsPrestasiPage() {
     if (!canManage || saving) return;
     const trimmedImage = form.image_url.trim();
     if (trimmedImage) {
-      const check = await validateMediaUrlLive(trimmedImage, 'IMAGE');
+      const check = await validateMediaUrlLive(trimmedImage, 'CMS_IMAGE');
       if (!check.valid) {
         showToast(`URL Foto Prestasi: ${check.message}`, 'err');
         return;
@@ -333,9 +334,10 @@ export default function CmsPrestasiPage() {
               <input
                 value={form.image_url}
                 onChange={(e) => setForm((prev) => ({ ...prev, image_url: e.target.value }))}
-                placeholder="https://..."
+                placeholder="https://drive.google.com/file/d/..."
                 className={INPUT_CLASS}
               />
+              <DriveUrlStatusBadge url={form.image_url} profile="CMS_IMAGE" />
             </div>
             <div className="sm:col-span-2 lg:col-span-3 min-w-0">
               <label className="block text-xs font-semibold text-slate-700 mb-1">Deskripsi</label>

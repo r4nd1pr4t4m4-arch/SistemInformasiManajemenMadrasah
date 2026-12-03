@@ -16,6 +16,7 @@ import {
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { validateMediaUrlLive } from '@/lib/cbt/media-url';
+import { DriveUrlStatusBadge } from '@/components/shared/drive-url-status-badge';
 
 interface GalleryItem {
   id: string;
@@ -122,14 +123,21 @@ export default function CmsGaleriPage() {
     const trimmedMedia = form.media_url.trim();
     const trimmedThumb = form.thumbnail_url.trim();
     if (form.media_type === 'FOTO' && trimmedMedia) {
-      const mediaCheck = await validateMediaUrlLive(trimmedMedia, 'IMAGE');
+      const mediaCheck = await validateMediaUrlLive(trimmedMedia, 'CMS_IMAGE');
       if (!mediaCheck.valid) {
         showToast(`URL Foto Galeri: ${mediaCheck.message}`, 'err');
         return;
       }
     }
+    if (form.media_type === 'VIDEO_PROFIL' && trimmedMedia) {
+      const videoCheck = await validateMediaUrlLive(trimmedMedia, 'CMS_VIDEO');
+      if (!videoCheck.valid) {
+        showToast(`URL Video Profil: ${videoCheck.message}`, 'err');
+        return;
+      }
+    }
     if (trimmedThumb) {
-      const thumbCheck = await validateMediaUrlLive(trimmedThumb, 'IMAGE');
+      const thumbCheck = await validateMediaUrlLive(trimmedThumb, 'CMS_IMAGE');
       if (!thumbCheck.valid) {
         showToast(`URL Thumbnail: ${thumbCheck.message}`, 'err');
         return;
@@ -295,9 +303,19 @@ export default function CmsGaleriPage() {
                 required
                 value={form.media_url}
                 onChange={(e) => setForm((prev) => ({ ...prev, media_url: e.target.value }))}
-                placeholder="https://..."
+                placeholder={
+                  form.media_type === 'YOUTUBE'
+                    ? 'https://www.youtube.com/watch?v=...'
+                    : 'https://drive.google.com/file/d/...'
+                }
                 className={INPUT_CLASS}
               />
+              {form.media_type !== 'YOUTUBE' && (
+                <DriveUrlStatusBadge
+                  url={form.media_url}
+                  profile={form.media_type === 'VIDEO_PROFIL' ? 'CMS_VIDEO' : 'CMS_IMAGE'}
+                />
+              )}
             </div>
             <div className="min-w-0">
               <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -306,9 +324,10 @@ export default function CmsGaleriPage() {
               <input
                 value={form.thumbnail_url}
                 onChange={(e) => setForm((prev) => ({ ...prev, thumbnail_url: e.target.value }))}
-                placeholder="https://..."
+                placeholder="https://drive.google.com/file/d/..."
                 className={INPUT_CLASS}
               />
+              <DriveUrlStatusBadge url={form.thumbnail_url} profile="CMS_IMAGE" />
             </div>
             <div className="sm:col-span-2 min-w-0">
               <label className="block text-xs font-semibold text-slate-700 mb-1">

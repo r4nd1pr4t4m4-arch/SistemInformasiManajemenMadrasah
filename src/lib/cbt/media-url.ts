@@ -3,6 +3,7 @@ import {
   extractPublicMediaR2Key,
   PUBLIC_R2_MEDIA_PREFIXES,
 } from '@/lib/storage/r2-url-helper';
+import type { MediaMimeProfile } from '@/lib/storage/media-mime';
 
 export type CbtMediaKind = 'IMAGE' | 'AUDIO';
 
@@ -130,17 +131,20 @@ export interface DriveValidationResult {
   valid: boolean;
   source?: 'R2' | 'GOOGLE_DRIVE';
   code?: 'NOT_GOOGLE_DRIVE' | 'PRIVATE_OR_RESTRICTED' | 'NOT_FOUND' | 'WRONG_MEDIA_TYPE' | 'NETWORK_ERROR';
+  mimeType?: string;
+  fileName?: string;
+  expectedLabel?: string;
   message: string;
   normalizedUrl?: string;
 }
 
 /**
- * Memvalidasi URL media (khususnya Google Drive) ke server untuk memastikan
- * berkas dapat diakses publik dan bertipe media yang sesuai.
+ * Memvalidasi URL media (khususnya Google Drive) ke server untuk mendeteksi MIME type asli
+ * berkas, memastikan akses publik, dan memverifikasi kesesuaian whitelist MIME modul.
  */
 export async function validateMediaUrlLive(
   rawUrl: string,
-  kind: 'IMAGE' | 'AUDIO' | 'ANY' = 'IMAGE'
+  kindOrProfile: 'IMAGE' | 'AUDIO' | 'ANY' | MediaMimeProfile = 'CBT_IMAGE'
 ): Promise<DriveValidationResult> {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
@@ -168,7 +172,7 @@ export async function validateMediaUrlLive(
     const res = await fetch('/api/media/validate-drive', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: trimmed, kind }),
+      body: JSON.stringify({ url: trimmed, profile: kindOrProfile, kind: kindOrProfile }),
     });
     const json = (await res.json()) as Partial<DriveValidationResult> & { error?: string };
     if (!res.ok) {
@@ -182,14 +186,21 @@ export async function validateMediaUrlLive(
       valid: Boolean(json.valid),
       source: json.source,
       code: json.code,
-      message: json.message || (json.valid ? 'Tautan Google Drive valid dan publik.' : 'Tautan Google Drive tidak dapat diakses publik.'),
+      mimeType: json.mimeType,
+      fileName: json.fileName,
+      expectedLabel: json.expectedLabel,
+      message:
+        json.message ||
+        (json.valid
+          ? 'Tautan Google Drive valid dan publik.'
+          : 'Tautan Google Drive tidak dapat diakses publik.'),
       normalizedUrl: json.normalizedUrl,
     };
   } catch {
     return {
       valid: false,
       code: 'NETWORK_ERROR',
-      message: 'Terjadi kesalahan jaringan saat memeriksa akses publik Google Drive.',
+      message: 'Terjadi kesalahan jaringan saat memeriksa akses publik & MIME type Google Drive.',
     };
   }
 }

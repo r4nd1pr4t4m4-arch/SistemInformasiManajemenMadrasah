@@ -37,6 +37,12 @@ import {
   resolveCbtMediaUrl,
 } from '../../cbt/media-url';
 import { collectQuestionMediaForPdf } from '../../cbt/pdf-media-helper';
+import {
+  detectTrueMimeFromBytes,
+  extractFilenameFromContentDisposition,
+  isMimeAllowedForProfile,
+  resolveDetectedMediaMime,
+} from '../../storage/media-mime';
 
 test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
   const input = `[PG]
@@ -690,4 +696,46 @@ test('prepareRichTextHtmlForRender rewrites inline CBT img/audio URLs and collec
     { label: 'Opsi A', url: 'https://example.org/opt-a.png' },
     { label: 'Opsi B', url: 'https://example.org/opt-b.png' },
   ]);
+});
+
+test('detectTrueMimeFromBytes & isMimeAllowedForProfile accurately detect real file types and enforce per-module MIME whitelists', () => {
+  // PNG magic bytes
+  const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.equal(detectTrueMimeFromBytes(pngBytes), 'image/png');
+  assert.equal(isMimeAllowedForProfile('image/png', 'CBT_IMAGE'), true);
+  assert.equal(isMimeAllowedForProfile('image/png', 'CMS_IMAGE'), true);
+
+  // PDF magic bytes (%PDF-) — MUST be rejected by CBT_IMAGE & CMS_IMAGE even if Drive sends octet-stream
+  const pdfBytes = Buffer.from('%PDF-1.7\n1 0 obj', 'ascii');
+  const detectedPdf = resolveDetectedMediaMime({
+    sampleBytes: pdfBytes,
+    headerContentType: 'application/octet-stream',
+    fileName: 'soal-uas.pdf',
+  });
+  assert.equal(detectedPdf, 'application/pdf');
+  assert.equal(isMimeAllowedForProfile(detectedPdf, 'CBT_IMAGE'), false);
+  assert.equal(isMimeAllowedForProfile(detectedPdf, 'CMS_IMAGE'), false);
+  assert.equal(isMimeAllowedForProfile(detectedPdf, 'DOCUMENT_PDF'), true);
+
+  // SVG — allowed in CBT_IMAGE, blocked in public CMS_IMAGE
+  const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+  assert.equal(detectTrueMimeFromBytes(svgBytes), 'image/svg+xml');
+  assert.equal(isMimeAllowedForProfile('image/svg+xml', 'CBT_IMAGE'), true);
+  assert.equal(isMimeAllowedForProfile('image/svg+xml', 'CMS_IMAGE'), false);
+
+  // MP3 (ID3 header) — allowed in CBT_AUDIO, blocked in CBT_IMAGE
+  const mp3Bytes = Buffer.from('ID3\x03\x00\x00\x00\x00', 'binary');
+  assert.equal(detectTrueMimeFromBytes(mp3Bytes), 'audio/mpeg');
+  assert.equal(isMimeAllowedForProfile('audio/mpeg', 'CBT_AUDIO'), true);
+  assert.equal(isMimeAllowedForProfile('audio/mpeg', 'CBT_IMAGE'), false);
+
+  // Content-Disposition filename parser (standard & RFC 5987 UTF-8)
+  assert.equal(
+    extractFilenameFromContentDisposition('attachment; filename="diagram-sel.png"'),
+    'diagram-sel.png'
+  );
+  assert.equal(
+    extractFilenameFromContentDisposition("attachment; filename*=UTF-8''Soal%20Audio%201.mp3"),
+    'Soal Audio 1.mp3'
+  );
 });

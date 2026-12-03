@@ -34,6 +34,7 @@ import { PERMISSIONS } from '@/lib/auth/rbac';
 import { RichTextEditor } from '@/components/cms/rich-text-editor';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { validateMediaUrlLive } from '@/lib/cbt/media-url';
+import { DriveUrlStatusBadge } from '@/components/shared/drive-url-status-badge';
 import {
   prepareRichTextHtmlForRender,
   stripHtmlToPlainText,
@@ -251,7 +252,7 @@ export default function CmsBeritaPage() {
       return;
     }
     if (trimmedCover) {
-      const check = await validateMediaUrlLive(trimmedCover, 'IMAGE');
+      const check = await validateMediaUrlLive(trimmedCover, 'CMS_IMAGE');
       if (!check.valid) {
         showToast('error', `Gambar Sampul: ${check.message}`);
         return;
@@ -691,9 +692,10 @@ export default function CmsBeritaPage() {
                 onChange={(e) =>
                   setNewPost((prev) => ({ ...prev, cover_image_url: e.target.value }))
                 }
-                placeholder="https://... atau /api/public/media?..."
+                placeholder="https://drive.google.com/file/d/... atau /api/public/media?..."
                 className={INPUT_CLASS}
               />
+              <DriveUrlStatusBadge url={newPost.cover_image_url} profile="CMS_IMAGE" />
               {showFormCoverPreview && formCoverPreviewUrl && (
                 <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 aspect-[16/7]">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
