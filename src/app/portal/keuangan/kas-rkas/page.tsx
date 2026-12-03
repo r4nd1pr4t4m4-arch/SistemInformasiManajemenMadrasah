@@ -610,7 +610,7 @@ export default function KasRkasPage() {
         doc.setFontSize(7.5);
         doc.setTextColor(100, 116, 139);
         doc.text(
-          `SIMMS — Buku Kas Umum & RKAS (${activePeriodLabel})`,
+          `SiM-M — Buku Kas Umum & RKAS (${activePeriodLabel})`,
           14,
           doc.internal.pageSize.getHeight() - 7
         );

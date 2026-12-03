@@ -313,7 +313,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     (targetPath: string): boolean => {
       if (!authLoaded || userRoles.length === 0) return false;
       const ta = user?.teacherAssignments;
-      const taughtSubjectIds = (ta?.taughtSubjects || []).map((s) => s.subjectId);
+      const taughtSubjectIds = Array.from(
+        new Set([
+          ...(ta?.taughtSubjectIds || []),
+          ...(ta?.taughtSubjects || []).map((s) => s.subjectId),
+        ])
+      );
       if (
         !canAccessPortalPath(targetPath, userRoles, {
           isPicketTeacher: Boolean(ta?.isPicketTeacher),

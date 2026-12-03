@@ -7,6 +7,7 @@ import {
   signRoleCacheCookie,
   verifyRoleCacheCookie,
 } from '@/lib/auth/role-cache';
+import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import type { AppRole } from '@/types/database';
 
 export async function proxy(request: NextRequest) {
@@ -40,8 +41,12 @@ export async function proxy(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
+  // Gunakan admin/service_role client untuk query metadata otorisasi (teachers_staff, schedules, dll.)
+  // agar tidak terblokir RLS seperti halnya di src/lib/auth/session.ts.
+  const db = isSupabaseAdminConfigured() ? createSupabaseAdminClient() : supabase;
+
   if (request.nextUrl.pathname === '/login' && user) {
-    const { data: profile, error: profileError } = await supabase
+    const { data: profile, error: profileError } = await db
       .from('profiles')
       .select('is_active, account_status')
       .eq('id', user.id)
@@ -49,7 +54,7 @@ export async function proxy(request: NextRequest) {
 
     const fallbackProfile = profileError
       ? (
-          await supabase
+          await db
             .from('profiles')
             .select('is_active')
             .eq('id', user.id)
@@ -81,30 +86,27 @@ export async function proxy(request: NextRequest) {
       return redirectRes;
     }
 
-    // Cek signed role-cache cookie (TTL 2 menit) untuk menghindari 8-11 query DB pada setiap klik menu
+    // Cek signed role-cache cookie (TTL 2 menit) untuk menghindari query DB berulang pada setiap klik menu.
+    // Fast-path hanya dipakai jika cache MENGIZINKAN akses; jika ditolak, selalu verifikasi ulang ke DB
+    // agar penugasan mapel/tugas baru tidak pernah tertahan cache lama.
     const cached = await verifyRoleCacheCookie(
       request.cookies.get(ROLE_CACHE_COOKIE)?.value,
       user.id
     );
 
-    if (cached) {
-      if (
-        !canAccessPortalPath(request.nextUrl.pathname, cached.roles, {
-          isPicketTeacher: cached.isPicketTeacher,
-          isExamSupervisor: cached.isExamSupervisor,
-          isExamCommittee: cached.isExamCommittee,
-          taughtSubjectIds: cached.taughtSubjectIds,
-        })
-      ) {
-        const portalUrl = request.nextUrl.clone();
-        portalUrl.pathname = '/portal';
-        portalUrl.search = '';
-        return NextResponse.redirect(portalUrl);
-      }
+    if (
+      cached &&
+      canAccessPortalPath(request.nextUrl.pathname, cached.roles, {
+        isPicketTeacher: cached.isPicketTeacher,
+        isExamSupervisor: cached.isExamSupervisor,
+        isExamCommittee: cached.isExamCommittee,
+        taughtSubjectIds: cached.taughtSubjectIds,
+      })
+    ) {
       return response;
     }
 
-    const { data: profile, error: profileError } = await supabase
+    const { data: profile, error: profileError } = await db
       .from('profiles')
       .select('is_active, account_status, primary_role')
       .eq('id', user.id)
@@ -112,7 +114,7 @@ export async function proxy(request: NextRequest) {
 
     const fallbackProfile = profileError
       ? (
-          await supabase
+          await db
             .from('profiles')
             .select('is_active, primary_role')
             .eq('id', user.id)
@@ -135,9 +137,9 @@ export async function proxy(request: NextRequest) {
     }
 
     const [{ data: extraRoles }, { data: teacherRow }, { data: guardianRows }] = await Promise.all([
-      supabase.from('user_roles').select('role').eq('user_id', user.id),
-      supabase.from('teachers_staff').select('id').eq('profile_id', user.id).maybeSingle(),
-      supabase.from('student_guardians').select('id').eq('profile_id', user.id).limit(1),
+      db.from('user_roles').select('role').eq('user_id', user.id),
+      db.from('teachers_staff').select('id').eq('profile_id', user.id).maybeSingle(),
+      db.from('student_guardians').select('id').eq('profile_id', user.id).limit(1),
     ]);
 
     const primaryRole =
@@ -156,6 +158,23 @@ export async function proxy(request: NextRequest) {
     let taughtSubjectIds: string[] = [];
 
     if (teacherRow?.id) {
+      const { data: activeYearRow } = await db
+        .from('academic_years')
+        .select('id')
+        .eq('is_active', true)
+        .limit(1)
+        .maybeSingle();
+
+      const activeYearId = (activeYearRow?.id as string | undefined) ?? null;
+
+      let schedulesQuery = db
+        .from('schedules')
+        .select('subject_id')
+        .eq('teacher_id', teacherRow.id);
+      if (activeYearId) {
+        schedulesQuery = schedulesQuery.eq('academic_year_id', activeYearId);
+      }
+
       const [
         { data: dutyRows },
         { data: homeroomRows },
@@ -166,27 +185,27 @@ export async function proxy(request: NextRequest) {
         { data: examComRows },
         { data: scheduleRows },
       ] = await Promise.all([
-        supabase
+        db
           .from('teacher_additional_duties')
           .select('duty_type:additional_duty_types(code, name)')
           .eq('teacher_id', teacherRow.id)
           .eq('is_active', true),
-        supabase.from('classrooms').select('id').eq('homeroom_teacher_id', teacherRow.id).limit(1),
-        supabase
+        db.from('classrooms').select('id').eq('homeroom_teacher_id', teacherRow.id).limit(1),
+        db
           .from('guru_wali_assignments')
           .select('id')
           .eq('teacher_id', teacherRow.id)
           .limit(1),
-        supabase.from('picket_schedules').select('id').eq('teacher_id', teacherRow.id).limit(1),
-        supabase
+        db.from('picket_schedules').select('id').eq('teacher_id', teacherRow.id).limit(1),
+        db
           .from('teacher_delegations')
           .select('id')
           .eq('substitute_teacher_id', teacherRow.id)
           .eq('delegation_type', 'PIKET')
           .limit(1),
-        supabase.from('exam_supervisors').select('id').eq('teacher_id', teacherRow.id).limit(1),
-        supabase.from('exam_committees').select('id').eq('teacher_id', teacherRow.id).limit(1),
-        supabase.from('schedules').select('subject_id').eq('teacher_id', teacherRow.id),
+        db.from('exam_supervisors').select('id').eq('teacher_id', teacherRow.id).limit(1),
+        db.from('exam_committees').select('id').eq('teacher_id', teacherRow.id).limit(1),
+        schedulesQuery,
       ]);
 
       for (const d of dutyRows || []) {

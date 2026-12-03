@@ -76,7 +76,7 @@ function drawRoundedRect(
 
 async function renderHonorariumSlipCanvas(
   data: HonorariumSlipData,
-  institutionName = 'SIMMS — Administrasi Keuangan'
+  institutionName = 'SiM-M — Administrasi Keuangan'
 ): Promise<HTMLCanvasElement> {
   const dutyCount = Math.min(data.dutyItems?.length ?? 0, 5);
   const extraDutyHeight = dutyCount > 0 ? dutyCount * 28 + 16 : 0;

@@ -117,7 +117,7 @@ export async function POST(request: Request) {
         }),
         sendWhatsAppMessage({
           phone: student.guardian_phone,
-          message: `[SIMMS] ${notifBody}`,
+          message: `[SiM-M] ${notifBody}`,
           eventType: 'QR_ARRIVAL',
         }),
       ]);

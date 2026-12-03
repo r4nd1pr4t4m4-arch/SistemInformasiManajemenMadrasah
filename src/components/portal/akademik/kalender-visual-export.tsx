@@ -11,11 +11,11 @@ export interface VisualCalendarEvent {
   description?: string | null;
 }
 
-export function exportCalendarToIcs(events: VisualCalendarEvent[], calendarName = 'Kalender Pendidikan SIMMS') {
+export function exportCalendarToIcs(events: VisualCalendarEvent[], calendarName = 'Kalender Pendidikan SiM-M') {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//SIMMS//Kalender Pendidikan//ID',
+    'PRODID:-//SiM-M//Kalender Pendidikan//ID',
     `X-WR-CALNAME:${calendarName}`,
   ];
   for (const ev of events) {

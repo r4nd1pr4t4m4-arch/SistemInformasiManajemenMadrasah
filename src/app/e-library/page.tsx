@@ -3,7 +3,7 @@ import { PublicShell } from '@/components/layout/public-shell';
 import { ELibraryClient } from '@/components/elibrary/elibrary-client';
 
 export const metadata: Metadata = {
-  title: 'E-Library & Koleksi Buku Digital — SIMMS',
+  title: 'E-Library & Koleksi Buku Digital — SiM-M',
   description:
     'Perpustakaan digital resmi lembaga: baca koleksi buku elektronik pembelajaran, referensi akademik, dan literasi secara interaktif.',
 };

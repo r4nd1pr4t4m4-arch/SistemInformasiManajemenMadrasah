@@ -208,7 +208,7 @@ export async function processPaidHolidayJtm(
     if (smtpReady && info?.email) {
       try {
         const tpl = buildPaidHolidayJtmEmail({
-          institutionName: inst?.name || 'Portal SIMMS',
+          institutionName: inst?.name || 'Portal SiM-M',
           institutionAddress: inst?.address,
           institutionEmail: inst?.email,
           recipientName: info.full_name,
@@ -221,7 +221,7 @@ export async function processPaidHolidayJtm(
           processedAtWib,
         });
         await sendInstitutionalEmail({
-          senderLabel: inst?.name || 'Admin SIMMS',
+          senderLabel: inst?.name || 'Admin SiM-M',
           to: info.email,
           ...tpl,
         });

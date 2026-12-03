@@ -178,7 +178,7 @@ export async function GET(request: NextRequest) {
 
             try {
               await sendInstitutionalEmail({
-                senderLabel: 'SIMMS CBT — Pengingat Soal',
+                senderLabel: 'SiM-M CBT — Pengingat Soal',
                 to: email,
                 subject: `[Pengingat CBT] ${teacherExams.length} Jadwal Ujian Belum Memiliki Butir Soal`,
                 html: `<p>Assalamu'alaikum ${escapeHtml(teacherName)},</p><p>Jadwal ujian CBT berikut akan dimulai dalam kurang dari 72 jam namun saat ini belum memiliki butir soal:</p><ul>${listHtml}</ul><p>Silakan lengkapi butir soal melalui menu <strong>Portal → CBT → Bank Soal</strong> sebelum jadwal ujian dimulai.</p>`,

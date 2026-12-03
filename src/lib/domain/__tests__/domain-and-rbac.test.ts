@@ -247,19 +247,23 @@ describe('Auth & RBAC: Role Mapping & Portal Path Guard (rbac.ts)', () => {
       true
     );
 
-    // Guru hanya bisa mengakses penilaian mata pelajaran yang diampunya
-    assert.equal(
-      canAccessPortalPath('/portal/penilaian/sub-matematika/formatif', ['GURU'], {
-        taughtSubjectIds: ['sub-matematika'],
-      }),
-      true
-    );
-    assert.equal(
-      canAccessPortalPath('/portal/penilaian/sub-fisika/formatif', ['GURU'], {
-        taughtSubjectIds: ['sub-matematika'],
-      }),
-      false
-    );
+    // Guru bisa mengakses seluruh 6 halaman penilaian untuk mata pelajaran yang diampunya
+    for (const assessmentType of ['formatif', 'sumatif', 'sts', 'sas', 'praktik', 'raport']) {
+      assert.equal(
+        canAccessPortalPath(`/portal/penilaian/sub-matematika/${assessmentType}`, ['GURU'], {
+          taughtSubjectIds: ['sub-matematika'],
+        }),
+        true
+      );
+      assert.equal(
+        canAccessPortalPath(`/portal/penilaian/sub-fisika/${assessmentType}`, ['GURU'], {
+          taughtSubjectIds: ['sub-matematika'],
+        }),
+        false
+      );
+    }
+    assert.equal(canAccessPortalPath('/portal/penilaian/leger', ['GURU', 'WALI_KELAS']), true);
+    assert.equal(canAccessPortalPath('/portal/penilaian/leger', ['GURU']), false);
 
     // /portal/tabungan-saya hanya untuk UMUM / ALUMNI yang belum punya menu Tabungan Digital lain
     assert.equal(canAccessPortalPath('/portal/tabungan-saya', ['UMUM']), true);

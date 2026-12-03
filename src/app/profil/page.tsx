@@ -20,7 +20,7 @@ import {
 } from '@/lib/data/public-queries';
 
 export const metadata: Metadata = {
-  title: 'Profil Lembaga — SIMMS',
+  title: 'Profil Lembaga — SiM-M',
   description:
     'Profil lengkap, sejarah, visi dan misi, sambutan pimpinan, struktur organisasi, peta lokasi, serta sarana dan prasarana lembaga.',
 };

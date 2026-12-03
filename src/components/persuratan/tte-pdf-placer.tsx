@@ -918,7 +918,7 @@ export function TtePdfPlacer({
           {/* Preview catatan kaki di bawah halaman */}
           {shouldShowFooterOnViewPage && (
             <div className="absolute left-2 right-2 bottom-1 border-t border-slate-300 pt-0.5 text-[7px] sm:text-[8px] text-slate-600 leading-tight pointer-events-none bg-white/90 px-1">
-              Dokumen ini ditandatangani secara elektronik ({institutionName || 'SIMMS'}).
+              Dokumen ini ditandatangani secara elektronik ({institutionName || 'SiM-M'}).
               Verifikasi keaslian di{' '}
               <span className="font-semibold text-emerald-700">
                 {previewVerificationDisplayUrl}

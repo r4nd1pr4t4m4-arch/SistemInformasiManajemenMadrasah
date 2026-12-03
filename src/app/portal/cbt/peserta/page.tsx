@@ -187,7 +187,7 @@ export default function CbtParticipantsPage() {
     const selectedPeriod = examPeriods.find((p) => p.id === examPeriodId);
     const roomCount = generateCbtRoomAttendancePdf(participants, {
       mode: 'SIGNATURE_FORM',
-      institutionName: institution?.name || 'SIMMS Madrasah / Sekolah',
+      institutionName: institution?.name || 'SiM-M Madrasah / Sekolah',
       institutionAddress: institution?.address,
       headTitleLabel: institution?.head_title_label,
       headmasterName: institution?.headmaster_name,
@@ -321,7 +321,7 @@ export default function CbtParticipantsPage() {
       const selectedCls = classrooms.find((c) => c.id === classroomId);
 
       await generateCbtExamCardsPdf(printable, {
-        institutionName: institution?.name || 'SIMMS Madrasah',
+        institutionName: institution?.name || 'SiM-M Madrasah',
         institutionAddress: institution?.address,
         examTitle: selectedPeriod?.name || 'UJIAN BERBASIS KOMPUTER (CBT)',
         academicYear: activeYearName,

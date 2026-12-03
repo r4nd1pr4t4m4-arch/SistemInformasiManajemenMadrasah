@@ -353,7 +353,7 @@ export function PublicFooter() {
               }
             />
             <p className="font-bold text-slate-900 text-sm leading-tight">
-              {school.name || school.short_name || 'SIMMS'}
+              {school.name || school.short_name || 'SiM-M'}
             </p>
           </div>
           {school.vision && <p className="leading-relaxed text-slate-600">{school.vision}</p>}
@@ -541,7 +541,7 @@ export function PublicFooter() {
       </div>
 
       <div className="border-t border-slate-200/70 py-4 px-4 text-center text-[11px] text-slate-500">
-        © {currentYear} {school.name || 'SIMMS'}. SIMMS — Sistem Informasi Manajemen Madrasah &amp;
+        © {currentYear} {school.name || 'SiM-M'}. SiM-M — Sistem Informasi Manajemen Madrasah &amp;
         Sekolah.
       </div>
     </footer>

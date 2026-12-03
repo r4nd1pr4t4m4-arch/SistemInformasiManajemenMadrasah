@@ -606,7 +606,7 @@ export async function generateCbtExamPaperPdf(
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Naskah Soal CBT — ${meta.institution?.name || 'SIMMS'}`,
+      `Naskah Soal CBT — ${meta.institution?.name || 'SiM-M'}`,
       marginX,
       pageH - 8
     );

@@ -136,7 +136,7 @@ export function PushOptInBanner({
             <p className="text-xs sm:text-sm font-bold text-slate-900">
               {audienceType === 'PUBLIC'
                 ? 'Aktifkan Notifikasi Berita & Pengumuman Resmi'
-                : 'Aktifkan Notifikasi Instan SIMMS di Perangkat Ini'}
+                : 'Aktifkan Notifikasi Instan SiM-M di Perangkat Ini'}
             </p>
             {isIosNonStandalone ? (
               <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">

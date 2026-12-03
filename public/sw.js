@@ -1,4 +1,4 @@
-/* SIMMS Native Service Worker — Offline-First, Background Sync & Web Push */
+/* SiM-M Native Service Worker — Offline-First, Background Sync & Web Push */
 const SW_VERSION = 'simms-pwa-v6';
 const STATIC_CACHE = `simms-static-${SW_VERSION}`;
 const PAGES_CACHE = `simms-pages-${SW_VERSION}`;
@@ -702,7 +702,7 @@ async function sendPushTrackingBeacon(deliveryId, token, eventType) {
 
 self.addEventListener('push', (event) => {
   let data = {
-    title: 'SIMMS',
+    title: 'SiM-M',
     body: 'Ada pemberitahuan baru untuk Anda.',
     url: '/portal',
     icon: '/icons/icon-192x192.png',
@@ -743,13 +743,13 @@ self.addEventListener('push', (event) => {
 
   event.waitUntil(
     (async () => {
-      await self.registration.showNotification(data.title || 'SIMMS', options);
+      await self.registration.showNotification(data.title || 'SiM-M', options);
       await Promise.allSettled([
         sendPushTrackingBeacon(data.deliveryId, data.token, 'delivered'),
         notifyAllClients({
           type: 'PUSH_RECEIVED',
           categoryKey: data.categoryKey || '',
-          title: data.title || 'SIMMS',
+          title: data.title || 'SiM-M',
           body: data.body || '',
           url: data.url || '/portal',
           inAppNotificationId: data.inAppNotificationId || null,

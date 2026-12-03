@@ -21,7 +21,7 @@ export async function POST() {
 
   const result = await dispatchNotification({
     categoryKey: 'PENGUMUMAN_BROADCAST',
-    title: 'Uji Coba Notifikasi SIMMS',
+    title: 'Uji Coba Notifikasi SiM-M',
     body: `Halo ${session.fullName}, notifikasi Web Push pada perangkat Anda telah aktif dan berfungsi dengan baik.`,
     url: '/portal/akun/notifikasi',
     sourceType: 'TEST',

@@ -1951,7 +1951,7 @@ export function TteManagementClient() {
               signatoryName={primaryOfficial?.name || ''}
               signatoryTitle={primaryOfficial?.title || ''}
               signers={selectedOfficials.map((o) => ({ name: o.name, title: o.title }))}
-              institutionName={institution?.name || institution?.short_name || 'SIMMS'}
+              institutionName={institution?.name || institution?.short_name || 'SiM-M'}
               institutionLogoUrl={institution?.logo_url || null}
             />
           </div>

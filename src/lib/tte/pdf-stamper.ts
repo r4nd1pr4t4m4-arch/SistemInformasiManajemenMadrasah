@@ -528,7 +528,7 @@ export async function stampPdfWithTte(input: StampPdfWithTteInput): Promise<{
 
   // Set metadata PDF
   pdfDoc.setSubject(`TTE Resmi ${input.referenceCode} - ${sanitizePdfWinAnsiText(input.signatoryName)}`);
-  pdfDoc.setKeywords([input.referenceCode, 'TTE', 'SIMMS']);
+  pdfDoc.setKeywords([input.referenceCode, 'TTE', 'SiM-M']);
 
   const signedPdfBytes = await pdfDoc.save();
   const signedPdfSha256 = computeBufferSha256(signedPdfBytes);

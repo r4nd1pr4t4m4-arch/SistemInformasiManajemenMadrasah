@@ -4,7 +4,7 @@ import { PublicShell } from '@/components/layout/public-shell';
 import { PersuratanPublikClient } from '@/components/persuratan/persuratan-publik-client';
 
 export const metadata: Metadata = {
-  title: 'Drop-Box Surat Masuk & Papan Edaran — SIMMS',
+  title: 'Drop-Box Surat Masuk & Papan Edaran — SiM-M',
   description:
     'Layanan pengiriman surat masuk eksternal daring, pelacakan resi & disposisi real-time, serta papan unduhan Surat Edaran resmi lembaga.',
 };

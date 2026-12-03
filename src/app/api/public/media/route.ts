@@ -104,7 +104,7 @@ export async function GET(request: NextRequest) {
       buffer,
       detectedMime: inferredMime,
       fileName,
-      fallbackBase: 'Media_SIMMS',
+      fallbackBase: 'Media_SiM-M',
       cacheControl: 'public, max-age=3600, stale-while-revalidate=86400',
     });
   } catch {

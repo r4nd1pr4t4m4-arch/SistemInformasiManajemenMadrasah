@@ -762,7 +762,7 @@ export default function UserNotificationsPage() {
 
             <p className="text-xs text-slate-600 leading-relaxed">
               Perangkat <strong>{confirmDeactivateDevice.device_label}</strong> tidak akan menerima
-              Web Push Notification sampai Anda membuka dan masuk kembali ke akun SIMMS pada
+              Web Push Notification sampai Anda membuka dan masuk kembali ke akun SiM-M pada
               perangkat tersebut.
             </p>
 

@@ -1,4 +1,4 @@
-# Arsitektur Sistem SIMMS (Sistem Informasi Manajemen Madrasah / Sekolah)
+# Arsitektur Sistem SiM-M (Sistem Informasi Manajemen Madrasah / Sekolah)
 
 ## 1. Ringkasan Stack Teknologi
 - **Frontend & Backend (Fullstack)**: Next.js (App Router, TypeScript, Tailwind CSS)

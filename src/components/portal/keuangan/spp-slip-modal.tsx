@@ -34,7 +34,7 @@ export function SppSlipModal({
     setDownloading(true);
     setDownloadError(null);
     try {
-      await downloadSppSlipPng(slip, school.name || 'SIMMS — Keuangan Madrasah');
+      await downloadSppSlipPng(slip, school.name || 'SiM-M — Keuangan Madrasah');
     } catch {
       setDownloadError('Gagal membuat file PNG slip. Silakan coba lagi.');
     } finally {

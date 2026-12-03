@@ -35,7 +35,7 @@ export default function ManajemenMfaPage() {
     qrCode: string;
     secret: string;
   } | null>(null);
-  const [friendlyName, setFriendlyName] = useState('SIMMS Authenticator');
+  const [friendlyName, setFriendlyName] = useState('SiM-M Authenticator');
   const [verifyCode, setVerifyCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
@@ -180,7 +180,7 @@ export default function ManajemenMfaPage() {
       const supabase = createSupabaseBrowserClient();
       const { data, error } = await supabase.auth.mfa.enroll({
         factorType: 'totp',
-        friendlyName: friendlyName.trim() || 'SIMMS Authenticator',
+        friendlyName: friendlyName.trim() || 'SiM-M Authenticator',
       });
       if (error || !data) {
         setFeedback({ type: 'error', text: error?.message || 'Gagal memulai aktivasi MFA.' });

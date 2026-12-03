@@ -70,7 +70,7 @@ export async function generateCbtExamCardsPdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.text(
-      (meta.institutionName || 'SIMMS').slice(0, 44),
+      (meta.institutionName || 'SiM-M').slice(0, 44),
       x + cardW / 2,
       y + 10,
       { align: 'center' }

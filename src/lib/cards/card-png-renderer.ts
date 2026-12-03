@@ -557,7 +557,7 @@ export async function renderStudentCardBackCanvas(
   ctx.textBaseline = 'middle';
   ctx.fillText(`NIS/NISN: ${student.nis || '-'} / ${student.nisn || '-'}`, 44, CARD_HEIGHT - 22);
   ctx.textAlign = 'right';
-  ctx.fillText(institution.website_url || institution.email || 'SIMMS Digital ID', CARD_WIDTH - 44, CARD_HEIGHT - 22);
+  ctx.fillText(institution.website_url || institution.email || 'SiM-M Digital ID', CARD_WIDTH - 44, CARD_HEIGHT - 22);
 
   drawCardBorder(ctx, CARD_WIDTH, CARD_HEIGHT, '#cbd5e1');
   return canvas;

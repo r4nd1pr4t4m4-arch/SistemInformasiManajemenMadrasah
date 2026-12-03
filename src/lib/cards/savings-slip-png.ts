@@ -41,7 +41,7 @@ function drawRoundedRect(
 
 async function renderSavingsSlipCanvas(
   data: SavingsSlipData,
-  institutionName = 'SIMMS — Tabungan Digital'
+  institutionName = 'SiM-M — Tabungan Digital'
 ): Promise<HTMLCanvasElement> {
   const width = 880;
   const height = 1080;

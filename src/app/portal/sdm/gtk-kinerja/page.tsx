@@ -658,7 +658,7 @@ export default function SdmGtkModernPage() {
                     <p className="text-[10px] uppercase tracking-widest text-emerald-200 font-bold">
                       Kartu Identitas Digital GTK
                     </p>
-                    <p className="text-sm font-extrabold">SIMMS — Resmi Lembaga</p>
+                    <p className="text-sm font-extrabold">SiM-M — Resmi Lembaga</p>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-bold shrink-0">
                     {activeCardTeacher.staff_type}

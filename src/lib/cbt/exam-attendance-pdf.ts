@@ -108,7 +108,7 @@ export function generateCbtRoomAttendancePdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(15, 23, 42);
-    doc.text((meta.institutionName || 'SIMMS MADRASAH / SEKOLAH').toUpperCase(), pageW / 2, 14, {
+    doc.text(meta.institutionName ? meta.institutionName.toUpperCase() : 'SiM-M MADRASAH / SEKOLAH', pageW / 2, 14, {
       align: 'center',
     });
 

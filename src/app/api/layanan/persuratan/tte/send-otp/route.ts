@@ -31,7 +31,7 @@ export async function POST() {
     );
   }
 
-  let institutionName = 'SIMMS';
+  let institutionName = 'SiM-M';
   if (isSupabaseAdminConfigured()) {
     const supabase = createSupabaseAdminClient();
     const { data: inst } = await supabase

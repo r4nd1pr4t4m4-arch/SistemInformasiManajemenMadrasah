@@ -76,7 +76,7 @@ export function HonorariumSlipModal({
     setDownloading(fmt);
     setDownloadError(null);
     try {
-      const name = school.name || 'SIMMS — Administrasi Keuangan';
+      const name = school.name || 'SiM-M — Administrasi Keuangan';
       if (fmt === 'png') {
         await downloadHonorariumSlipPng(slip, name);
       } else {

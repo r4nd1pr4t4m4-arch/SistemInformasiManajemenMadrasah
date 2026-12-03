@@ -1,6 +1,6 @@
 # Panduan Konfigurasi Cloudflare R2 (Storage)
 
-SIMMS menggunakan **Cloudflare R2** (S3-compatible) untuk menyimpan:
+SiM-M menggunakan **Cloudflare R2** (S3-compatible) untuk menyimpan:
 - Berkas pendaftaran PPDB Online (`ppdb/`) — KK, Akta Kelahiran, Ijazah/SKL
 - Gambar artikel/berita CMS (`cms-posts/`)
 - Foto galeri kegiatan (`gallery/`)

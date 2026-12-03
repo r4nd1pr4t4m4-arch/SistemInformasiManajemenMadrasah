@@ -163,14 +163,14 @@ export async function exportPwaMonitoringToXlsx(params: {
       Nilai: filteredNotInstalled,
     },
     { Bagian: 'Hasil Filter', Keterangan: 'Aktif ≤14 Hari (Hasil Filter)', Nilai: filteredActive },
-    { Bagian: 'Global SIMMS', Keterangan: 'Total Akun Terdaftar', Nilai: summary.totalUsers },
-    { Bagian: 'Global SIMMS', Keterangan: 'Total Sudah Install', Nilai: summary.installedUsers },
+    { Bagian: 'Global SiM-M', Keterangan: 'Total Akun Terdaftar', Nilai: summary.totalUsers },
+    { Bagian: 'Global SiM-M', Keterangan: 'Total Sudah Install', Nilai: summary.installedUsers },
     {
-      Bagian: 'Global SIMMS',
+      Bagian: 'Global SiM-M',
       Keterangan: 'Tingkat Adopsi Global',
       Nilai: `${summary.adoptionRatePercent}%`,
     },
-    { Bagian: 'Global SIMMS', Keterangan: 'Total Perangkat Terpasang', Nilai: summary.totalDevices },
+    { Bagian: 'Global SiM-M', Keterangan: 'Total Perangkat Terpasang', Nilai: summary.totalDevices },
   ];
 
   const wsSummary = XLSX.utils.json_to_sheet(metaRows);
@@ -458,7 +458,7 @@ export async function exportPwaMonitoringToPng(params: {
   ctx.fillStyle = '#94a3b8';
   ctx.font = '500 11px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
   ctx.fillText(
-    'SIMMS — Sistem Informasi Manajemen Madrasah / Sekolah • Laporan Monitoring Instalasi PWA',
+    'SiM-M — Sistem Informasi Manajemen Madrasah / Sekolah • Laporan Monitoring Instalasi PWA',
     padX,
     hiddenCount > 0 ? footerY + 22 : footerY
   );

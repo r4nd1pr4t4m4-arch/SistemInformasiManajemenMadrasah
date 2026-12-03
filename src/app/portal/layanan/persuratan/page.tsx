@@ -2355,7 +2355,7 @@ export default function PersuratanPage() {
                     required
                     minLength={2}
                     disabled={submitting}
-                    placeholder="cth: B-012/MA-SIMMS/PP.00.6/XI/2026"
+                    placeholder="cth: B-012/MA-SiM-M/PP.00.6/XI/2026"
                     value={letterForm.letter_number}
                     onChange={(e) =>
                       setLetterForm({ ...letterForm, letter_number: e.target.value })

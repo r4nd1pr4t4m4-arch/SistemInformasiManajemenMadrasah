@@ -548,7 +548,7 @@ export async function PATCH(request: Request) {
               : 'NONAKTIF';
 
           const tpl = buildAccountStatusEmail({
-            institutionName: inst?.name || 'Portal SIMMS',
+            institutionName: inst?.name || 'Portal SiM-M',
             institutionAddress: inst?.address,
             institutionEmail: inst?.email,
             recipientName: targetUser.full_name,
@@ -563,7 +563,7 @@ export async function PATCH(request: Request) {
           });
 
           await sendInstitutionalEmail({
-            senderLabel: inst?.name || 'Admin SIMMS',
+            senderLabel: inst?.name || 'Admin SiM-M',
             to: targetUser.email,
             subject: tpl.subject,
             html: tpl.html,

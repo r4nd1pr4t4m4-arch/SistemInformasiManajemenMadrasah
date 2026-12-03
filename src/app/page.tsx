@@ -596,7 +596,7 @@ async function FooterContent() {
     <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
       <div className="space-y-1 min-w-0">
         <p className="font-semibold text-slate-700 [overflow-wrap:anywhere]">
-          © {currentYear} {school.name || 'SIMMS'}. Seluruh hak cipta dilindungi.
+          © {currentYear} {school.name || 'SiM-M'}. Seluruh hak cipta dilindungi.
         </p>
         {school.address && (
           <p className="text-slate-500 [overflow-wrap:anywhere]">{school.address}</p>

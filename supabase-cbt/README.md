@@ -1,10 +1,10 @@
 # Supabase CBT (DB-3) — Panduan Setup
 
-Folder ini berisi skema SQL khusus **Database Supabase Ketiga (DB-3)** untuk **Modul Ujian & CBT SIMMS** (terpisah dari DB-1 utama dan DB-2 Survei demi isolasi kuota, performa autosave jawaban, serta keamanan sesi ujian).
+Folder ini berisi skema SQL khusus **Database Supabase Ketiga (DB-3)** untuk **Modul Ujian & CBT SiM-M** (terpisah dari DB-1 utama dan DB-2 Survei demi isolasi kuota, performa autosave jawaban, serta keamanan sesi ujian).
 
 ## Langkah Setup di Supabase Dashboard (Project CBT)
 
-1. Buat project Supabase baru (disarankan pada **region yang sama** dengan DB utama SIMMS, misal `ap-southeast-1` Singapore).
+1. Buat project Supabase baru (disarankan pada **region yang sama** dengan DB utama SiM-M, misal `ap-southeast-1` Singapore).
 2. Buka **SQL Editor** di project Supabase CBT tersebut, lalu jalankan:
    - `migrations/0001_cbt_init.sql` (skema 10 tabel CBT, indeks, trigger `updated_at`, seed konfigurasi default, lockdown RLS tanpa policy publik, serta `GRANT` eksplisit ke `service_role`).
 3. Jalankan generator secret di terminal workspace:

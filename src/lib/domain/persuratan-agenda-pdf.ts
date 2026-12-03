@@ -207,7 +207,7 @@ export function extractLinkedTeacher(letter: LetterRecord): LetterTeacherRef | n
 
 /**
  * Menghasilkan saran nomor surat keluar resmi sesuai tata naskah dinas:
- * Contoh: B-012/MA-SIMMS/PP.00.6/XI/2026
+ * Contoh: B-012/MA-SiM-M/PP.00.6/XI/2026
  */
 export function generateSuggestedLetterNumber(params: {
   category: string;
@@ -228,12 +228,12 @@ export function generateSuggestedLetterNumber(params: {
   );
   const nextSeq = String(outgoingThisYear.length + 1).padStart(3, '0');
 
-  const instCode = (params.institutionShortName || 'MA-SIMMS')
+  const instCode = (params.institutionShortName || 'MA-SIM-M')
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9.-]/g, '-')
     .replace(/-+/g, '-')
-    .slice(0, 14) || 'MA-SIMMS';
+    .slice(0, 14) || 'MA-SIM-M';
 
   const classCode = (
     params.classificationCode?.trim() || getDefaultClassificationCode(params.category)

@@ -6,7 +6,7 @@ import { DirektoriView } from '@/components/direktori/direktori-view';
 import { getPublicDirectoryData } from '@/lib/data/public-queries';
 
 export const metadata: Metadata = {
-  title: 'Direktori GTK & Prestasi — SIMMS',
+  title: 'Direktori GTK & Prestasi — SiM-M',
   description:
     'Direktori resmi Guru & Tenaga Kependidikan (GTK), profil akademik, karya ilmiah, serta daftar prestasi siswa dan lembaga.',
 };

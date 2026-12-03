@@ -51,7 +51,7 @@ export function SavingsSlipModal({
     setDownloading(true);
     setDownloadError(null);
     try {
-      await downloadSavingsSlipPng(slip, school.name || 'SIMMS — Tabungan Digital');
+      await downloadSavingsSlipPng(slip, school.name || 'SiM-M — Tabungan Digital');
     } catch {
       setDownloadError('Gagal membuat file PNG slip. Silakan coba lagi.');
     } finally {

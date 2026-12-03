@@ -40,7 +40,7 @@ export async function sendInstitutionalEmail(params: {
     },
   });
 
-  const safeSenderLabel = params.senderLabel.replace(/[\r\n"]/g, '').trim() || 'SIMMS';
+  const safeSenderLabel = params.senderLabel.replace(/[\r\n"]/g, '').trim() || 'SiM-M';
   await transporter.sendMail({
     from: `"${safeSenderLabel}" <${smtpUser}>`,
     to: params.to,

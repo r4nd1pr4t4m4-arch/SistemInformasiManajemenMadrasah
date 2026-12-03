@@ -15,9 +15,9 @@ function getRoleCacheSecret(): string | null {
     process.env.CAPTCHA_SIGNING_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (secret) return `simms-role-cache-v1:${secret}`;
+  if (secret) return `simms-role-cache-v2:${secret}`;
   if (process.env.NODE_ENV !== 'production') {
-    return 'simms-role-cache-v1:dev-secret';
+    return 'simms-role-cache-v2:dev-secret';
   }
   return null;
 }

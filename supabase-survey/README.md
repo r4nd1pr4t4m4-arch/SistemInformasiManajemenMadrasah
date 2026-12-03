@@ -1,10 +1,10 @@
 # Supabase Survei (DB-2) — Panduan Setup
 
-Folder ini berisi skema SQL khusus **Database Supabase Kedua** untuk Modul Survei Evaluasi Akhir Semester 360° (terpisah dari `supabase/migrations/` milik DB utama SIMMS demi optimasi kuota/storage dan isolasi anonimitas).
+Folder ini berisi skema SQL khusus **Database Supabase Kedua** untuk Modul Survei Evaluasi Akhir Semester 360° (terpisah dari `supabase/migrations/` milik DB utama SiM-M demi optimasi kuota/storage dan isolasi anonimitas).
 
 ## Langkah Setup di Supabase Dashboard (Project Survei)
 
-1. Buat project Supabase baru (disarankan pada **region yang sama** dengan DB utama SIMMS, misal `ap-southeast-1` Singapore).
+1. Buat project Supabase baru (disarankan pada **region yang sama** dengan DB utama SiM-M, misal `ap-southeast-1` Singapore).
 2. Buka **SQL Editor** di project Supabase Survei tersebut, lalu jalankan secara berurutan:
    - `migrations/0001_survey_init.sql` (skema tabel, indeks, trigger, dan lockdown RLS tanpa policy publik)
    - `migrations/0002_seed_question_bank.sql` (seed 99 butir instrumen baku 360°: Siswa 45, GTK 35, Orang Tua 19)

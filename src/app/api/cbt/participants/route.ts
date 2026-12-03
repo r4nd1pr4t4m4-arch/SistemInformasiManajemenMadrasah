@@ -92,7 +92,7 @@ export async function GET(request: NextRequest) {
     });
   }
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Database utama SIMMS belum dikonfigurasi.' }, { status: 503 });
+    return NextResponse.json({ error: 'Database utama SiM-M belum dikonfigurasi.' }, { status: 503 });
   }
 
   try {

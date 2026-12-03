@@ -45,7 +45,7 @@ function drawRoundedRect(
 
 async function renderSppSlipCanvas(
   data: SppSlipData,
-  institutionName = 'SIMMS — Administrasi Keuangan'
+  institutionName = 'SiM-M — Administrasi Keuangan'
 ): Promise<HTMLCanvasElement> {
   const width = 880;
   const height = 1100;

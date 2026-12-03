@@ -27,7 +27,7 @@ import {
 
 const DEFAULT_INSTITUTION: CardInstitutionInfo = {
   name: 'Madrasah / Sekolah Terpadu',
-  short_name: 'SIMMS',
+  short_name: 'SiM-M',
   institution_type: 'MADRASAH',
   address: 'Alamat Lembaga Pendidikan',
   head_title_label: 'Kepala Madrasah / Sekolah',
@@ -368,7 +368,7 @@ export function DigitalStudentCard({
                   KETENTUAN &amp; VALIDASI KARTU PELAJAR
                 </span>
                 <span className="text-[10px] text-emerald-200 font-semibold">
-                  {institution.short_name || 'SIMMS'}
+                  {institution.short_name || 'SiM-M'}
                 </span>
               </div>
 
@@ -408,7 +408,7 @@ export function DigitalStudentCard({
 
               <div className="bg-emerald-950 text-emerald-200 px-4 py-1.5 flex items-center justify-between text-[9px]">
                 <span>NIS/NISN: {student.nis || '-'} / {student.nisn || '-'}</span>
-                <span>{institution.website_url || institution.email || 'SIMMS Digital ID'}</span>
+                <span>{institution.website_url || institution.email || 'SiM-M Digital ID'}</span>
               </div>
             </div>
           </div>

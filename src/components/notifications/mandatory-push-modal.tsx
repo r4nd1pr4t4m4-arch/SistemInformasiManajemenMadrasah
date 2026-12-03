@@ -62,7 +62,7 @@ export function MandatoryPushModal({
   });
   const [unblockTab, setUnblockTab] = useState<UnblockTab>('chrome');
 
-  const appLabel = institutionName?.trim() || 'SIMMS';
+  const appLabel = institutionName?.trim() || 'SiM-M';
   const vapidConfigured = Boolean(getClientVapidPublicKey());
   const isIosNonStandalone = pwa.platform === 'ios-safari' && !pwa.isStandalone;
 

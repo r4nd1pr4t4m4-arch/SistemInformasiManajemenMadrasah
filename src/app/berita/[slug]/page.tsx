@@ -120,7 +120,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   ]);
 
   if (!post) {
-    return { title: 'Artikel Tidak Ditemukan — SIMMS' };
+    return { title: 'Artikel Tidak Ditemukan — SiM-M' };
   }
 
   const plainTitle = stripHtmlToPlainText(post.title) || 'Publikasi Lembaga';

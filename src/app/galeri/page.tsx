@@ -7,7 +7,7 @@ import { GaleriGrid } from '@/components/galeri/galeri-grid';
 import { getInstitutionSettings, getPublicGallery } from '@/lib/data/public-queries';
 
 export const metadata: Metadata = {
-  title: 'Galeri & Multimedia — SIMMS',
+  title: 'Galeri & Multimedia — SiM-M',
   description:
     'Dokumentasi foto kegiatan, video profil lembaga, dan liputan multimedia resmi.',
 };

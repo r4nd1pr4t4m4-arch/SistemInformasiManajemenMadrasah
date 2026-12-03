@@ -300,7 +300,7 @@ export function buildAccountStatusEmail(params: {
           Assalamu'alaikum / Salam sejahtera, <strong>${safeName}</strong>,
         </p>
         <p style="margin:0 0 18px;font-size:14px;line-height:1.7;color:#475569;">
-          Pendaftaran akun Anda pada Portal SIMMS <strong>${escapeHtml(params.institutionName)}</strong> telah <strong>disetujui</strong> oleh Admin. Akun Anda kini berstatus <strong>AKTIF</strong> dan Anda sudah dapat masuk (login) ke portal.
+          Pendaftaran akun Anda pada Portal SiM-M <strong>${escapeHtml(params.institutionName)}</strong> telah <strong>disetujui</strong> oleh Admin. Akun Anda kini berstatus <strong>AKTIF</strong> dan Anda sudah dapat masuk (login) ke portal.
         </p>
 
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;margin-bottom:20px;">
@@ -317,7 +317,7 @@ export function buildAccountStatusEmail(params: {
           safeLoginUrl
             ? `<div style="margin:20px 0;text-align:center;">
                 <a href="${safeLoginUrl}" style="display:inline-block;background-color:#047857;color:#ffffff;text-decoration:none;font-size:13px;font-weight:700;padding:12px 24px;border-radius:12px;">
-                  Masuk ke Portal SIMMS
+                  Masuk ke Portal SiM-M
                 </a>
               </div>`
             : ''
@@ -328,7 +328,7 @@ export function buildAccountStatusEmail(params: {
     const text = [
       `Halo ${params.recipientName},`,
       `Pendaftaran akun Anda di ${params.institutionName} (${params.recipientEmail}) telah DISETUJUI dan berstatus AKTIF pada ${params.reviewedAtWib}.`,
-      'Anda sudah dapat masuk (login) ke Portal SIMMS.',
+      'Anda sudah dapat masuk (login) ke Portal SiM-M.',
       params.loginUrl ? `Login di: ${params.loginUrl}` : '',
     ]
       .filter(Boolean)
@@ -357,7 +357,7 @@ export function buildAccountStatusEmail(params: {
           Assalamu'alaikum / Salam sejahtera, <strong>${safeName}</strong>,
         </p>
         <p style="margin:0 0 18px;font-size:14px;line-height:1.7;color:#475569;">
-          Mohon maaf, pendaftaran akun Anda pada Portal SIMMS <strong>${escapeHtml(params.institutionName)}</strong> belum dapat kami setujui (<strong>${isPermanent ? 'DITOLAK PERMANEN' : 'DITOLAK'}</strong>).
+          Mohon maaf, pendaftaran akun Anda pada Portal SiM-M <strong>${escapeHtml(params.institutionName)}</strong> belum dapat kami setujui (<strong>${isPermanent ? 'DITOLAK PERMANEN' : 'DITOLAK'}</strong>).
         </p>
 
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#fff1f2;border:1px solid #fecdd3;border-radius:12px;margin-bottom:20px;">
@@ -416,7 +416,7 @@ export function buildAccountStatusEmail(params: {
         Assalamu'alaikum / Salam sejahtera, <strong>${safeName}</strong>,
       </p>
       <p style="margin:0 0 18px;font-size:14px;line-height:1.7;color:#475569;">
-        Akun Anda pada Portal SIMMS <strong>${escapeHtml(params.institutionName)}</strong> saat ini telah <strong>dinonaktifkan</strong> oleh Admin sehingga sementara tidak dapat digunakan untuk masuk ke portal.
+        Akun Anda pada Portal SiM-M <strong>${escapeHtml(params.institutionName)}</strong> saat ini telah <strong>dinonaktifkan</strong> oleh Admin sehingga sementara tidak dapat digunakan untuk masuk ke portal.
       </p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:20px;">
         <tr>
@@ -463,13 +463,13 @@ export function buildRegistrationOtpEmail(params: {
     institutionEmail: params.institutionEmail,
     preheader: `Kode OTP verifikasi pendaftaran akun Anda adalah ${params.otpCode} (berlaku 10 menit).`,
     badgeText: 'Verifikasi Email Pendaftaran',
-    title: 'Kode OTP Pendaftaran Akun SIMMS',
+    title: 'Kode OTP Pendaftaran Akun SiM-M',
     bodyHtml: `
       <p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#334155;">
         Assalamu'alaikum / Salam sejahtera, <strong>${safeName}</strong>,
       </p>
       <p style="margin:0 0 18px;font-size:14px;line-height:1.7;color:#475569;">
-        Anda sedang melakukan pendaftaran akun baru di Portal SIMMS <strong>${escapeHtml(params.institutionName)}</strong> menggunakan alamat email <strong>${safeEmail}</strong>. Masukkan kode OTP 6 digit berikut untuk memverifikasi alamat email Anda:
+        Anda sedang melakukan pendaftaran akun baru di Portal SiM-M <strong>${escapeHtml(params.institutionName)}</strong> menggunakan alamat email <strong>${safeEmail}</strong>. Masukkan kode OTP 6 digit berikut untuk memverifikasi alamat email Anda:
       </p>
 
       <div style="margin:20px 0;padding:20px;border-radius:16px;background:linear-gradient(135deg,#ecfdf5 0%,#f0fdfa 100%);border:1.5px dashed #10b981;text-align:center;">

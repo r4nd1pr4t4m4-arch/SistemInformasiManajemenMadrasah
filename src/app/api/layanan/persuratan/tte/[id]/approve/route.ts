@@ -340,7 +340,7 @@ export async function POST(
       sourcePdfBytes,
       referenceCode: doc.reference_code,
       verificationUrl,
-      institutionName: inst?.name || inst?.short_name || 'SIMMS',
+      institutionName: inst?.name || inst?.short_name || 'SiM-M',
       institutionLogoUrl: inst?.logo_url || null,
       signatoryName: doc.signatory_name,
       signatoryTitle: doc.signatory_title,

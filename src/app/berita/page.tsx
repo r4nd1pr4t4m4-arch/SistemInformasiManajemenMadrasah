@@ -6,7 +6,7 @@ import { BeritaFeed } from '@/components/berita/berita-feed';
 import { getPublishedPosts } from '@/lib/data/public-queries';
 
 export const metadata: Metadata = {
-  title: 'Berita, Artikel & Pengumuman — SIMMS',
+  title: 'Berita, Artikel & Pengumuman — SiM-M',
   description:
     'Publikasi resmi lembaga: liputan kegiatan, pengumuman akademik, artikel pendidikan, serta karya tulis guru dan siswa.',
 };
