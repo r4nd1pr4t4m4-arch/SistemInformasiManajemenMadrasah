@@ -1,8 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { InstitutionLogo } from '@/components/ui/institution-logo';
 import { LoadingState, PermissionDeniedState } from '@/components/ui/state-views';
 import {
@@ -52,6 +52,22 @@ import {
   type NavItem,
 } from '@/config/portal-navigation';
 
+function PortalSearchParamsSync({
+  onSync,
+}: {
+  onSync: (chapterId: string | null, classroomId: string | null) => void;
+}) {
+  const searchParams = useSearchParams();
+  const chapterId = searchParams.get('chapterId');
+  const classroomId = searchParams.get('classroomId');
+
+  useEffect(() => {
+    onSync(chapterId, classroomId);
+  }, [chapterId, classroomId, onSync]);
+
+  return null;
+}
+
 export function PortalShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -60,23 +76,16 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     classroomId: string | null;
   }>({ chapterId: null, classroomId: null });
 
-  // Sinkronkan query chapterId & classroomId di klien tanpa useSearchParams/Suspense SSR bailout
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const syncParams = () => {
-      const sp = new URLSearchParams(window.location.search);
-      const nextChapterId = sp.get('chapterId');
-      const nextClassroomId = sp.get('classroomId');
+  const handleSyncQueryParams = useCallback(
+    (nextChapterId: string | null, nextClassroomId: string | null) => {
       setQueryParams((prev) =>
         prev.chapterId === nextChapterId && prev.classroomId === nextClassroomId
           ? prev
           : { chapterId: nextChapterId, classroomId: nextClassroomId }
       );
-    };
-    syncParams();
-    window.addEventListener('popstate', syncParams);
-    return () => window.removeEventListener('popstate', syncParams);
-  }, [pathname]);
+    },
+    []
+  );
   const school = useInstitutionSettings();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState(false);
@@ -235,7 +244,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       }
     }, 90);
     return () => window.clearTimeout(timer);
-  }, [sidebarOpen, desktopSidebarHidden, pathname, queryParams.chapterId, authLoaded]);
+  }, [sidebarOpen, desktopSidebarHidden, pathname, queryParams.chapterId, queryParams.classroomId, authLoaded]);
 
   // Interceptor tombol Back Android pada mode PWA Standalone: tampilkan modal konfirmasi sebelum menutup aplikasi
   useEffect(() => {
@@ -739,6 +748,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen simms-ambient flex">
+      <Suspense fallback={null}>
+        <PortalSearchParamsSync onSync={handleSyncQueryParams} />
+      </Suspense>
       {/* Desktop Sticky Sidebar */}
       <aside
         ref={desktopSidebarRef}

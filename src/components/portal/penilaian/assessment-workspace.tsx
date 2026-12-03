@@ -165,7 +165,24 @@ export function AssessmentWorkspace({
     } else {
       setChapters((data.chapters as ChapterRow[]) || []);
       const resolvedChapterId = (data.activeChapterId as string | null) ?? null;
+      const resolvedClassroomId = (data.classroom as ClassroomInfo | null)?.id || effectiveClassroomId;
       setSelectedChapterId((prev) => (prev === resolvedChapterId ? prev : resolvedChapterId));
+      if (
+        type === 'FORMATIF' &&
+        typeof window !== 'undefined' &&
+        resolvedClassroomId &&
+        resolvedChapterId
+      ) {
+        const currentUrl = new URL(window.location.href);
+        if (
+          currentUrl.searchParams.get('chapterId') !== resolvedChapterId ||
+          currentUrl.searchParams.get('classroomId') !== resolvedClassroomId
+        ) {
+          currentUrl.searchParams.set('chapterId', resolvedChapterId);
+          currentUrl.searchParams.set('classroomId', resolvedClassroomId);
+          window.history.replaceState(null, '', `${currentUrl.pathname}${currentUrl.search}`);
+        }
+      }
       setColumns((data.columns as ColumnRow[]) || []);
       const map: Record<string, string> = {};
       for (const sc of (data.columnScores as Array<{
@@ -179,7 +196,7 @@ export function AssessmentWorkspace({
       setColumnScoresMap(map);
       setInitialColumnScoresMap(map);
     }
-  }, []);
+  }, [type, effectiveClassroomId]);
 
   const loadWorkspace = useCallback(async () => {
     if (!effectiveClassroomId) {
