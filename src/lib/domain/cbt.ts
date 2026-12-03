@@ -163,6 +163,10 @@ export function validateQuestionAgainstQuotas(params: {
   const rule = quotas[params.questionType];
   const label = CBT_QUESTION_TYPE_LABELS[params.questionType];
 
+  if (!rule.enabled) {
+    return `Tipe soal ${label} tidak diaktifkan pada jadwal ujian ini oleh Admin.`;
+  }
+
   const adding = params.addingCount ?? 0;
   if (adding > 0 && rule.max > 0) {
     const existing = params.existingCountForType ?? 0;
@@ -842,15 +846,50 @@ export function buildAttemptSnapshot(
   const questionOrder = ordered.map((q) => q.id);
   const optionOrders: Record<string, string[]> = {};
 
-  if (shuffleConfig?.shuffleOptions) {
-    for (const q of ordered) {
-      if ((q.question_type === 'PG' || q.question_type === 'PG_KOMPLEKS') && Array.isArray(q.options_json)) {
-        const ids = (q.options_json as Array<{ id?: string }>)
-          .map((o) => String(o?.id || ''))
-          .filter(Boolean);
-        if (ids.length > 1) {
-          optionOrders[q.id] = fisherYates(ids);
-        }
+  for (const q of ordered) {
+    if (!Array.isArray(q.options_json)) continue;
+
+    // 1. Acak opsi PG & PG Kompleks
+    if (
+      shuffleConfig?.shuffleOptions &&
+      (q.question_type === 'PG' || q.question_type === 'PG_KOMPLEKS')
+    ) {
+      const ids = (q.options_json as Array<{ id?: string }>)
+        .map((o) => String(o?.id || ''))
+        .filter(Boolean);
+      if (ids.length > 1) {
+        optionOrders[q.id] = fisherYates(ids);
+      }
+    }
+
+    // 2. Acak urutan pernyataan Benar/Salah (persisten per attempt siswa)
+    if (shuffleConfig?.shuffleTrueFalseStatements && q.question_type === 'BENAR_SALAH') {
+      const ids = (q.options_json as Array<{ id?: string }>)
+        .map((o) => String(o?.id || ''))
+        .filter(Boolean);
+      if (ids.length > 1) {
+        optionOrders[q.id] = fisherYates(ids);
+      }
+    }
+
+    // 3. Acak urutan pasangan kiri & pilihan kanan Menjodohkan (persisten per attempt siswa)
+    if (shuffleConfig?.shuffleMatchingPairs && q.question_type === 'MENJODOHKAN') {
+      const rawItems = q.options_json as Array<{ id?: string; isDistractor?: boolean }>;
+      const leftIds = rawItems
+        .filter((o) => !o?.isDistractor)
+        .map((o) => String(o?.id || ''))
+        .filter(Boolean);
+      const distractorIds = rawItems
+        .filter((o) => Boolean(o?.isDistractor))
+        .map((o) => String(o?.id || ''))
+        .filter(Boolean);
+      const allIds = rawItems.map((o) => String(o?.id || '')).filter(Boolean);
+
+      if (leftIds.length > 1) {
+        optionOrders[q.id] = [...fisherYates(leftIds), ...distractorIds];
+      }
+      if (allIds.length > 1) {
+        optionOrders[`${q.id}__right`] = fisherYates(allIds);
       }
     }
   }

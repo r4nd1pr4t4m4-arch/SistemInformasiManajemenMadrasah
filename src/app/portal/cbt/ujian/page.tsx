@@ -51,7 +51,12 @@ interface ExamRow {
   passing_grade: number;
   require_pin: boolean;
   exam_pin: string | null;
-  shuffle_config: { shuffleQuestions?: boolean; shuffleOptions?: boolean };
+  shuffle_config: {
+    shuffleQuestions?: boolean;
+    shuffleOptions?: boolean;
+    shuffleTrueFalseStatements?: boolean;
+    shuffleMatchingPairs?: boolean;
+  };
   type_quotas?: CbtTypeQuotas;
   anti_cheat_config: {
     detectTabSwitch?: boolean;
@@ -118,6 +123,8 @@ export default function CbtExamsPage() {
   const [examPin, setExamPin] = useState('');
   const [shuffleQuestions, setShuffleQuestions] = useState(true);
   const [shuffleOptions, setShuffleOptions] = useState(true);
+  const [shuffleTrueFalseStatements, setShuffleTrueFalseStatements] = useState(false);
+  const [shuffleMatchingPairs, setShuffleMatchingPairs] = useState(false);
   const [detectTabSwitch, setDetectTabSwitch] = useState(true);
   const [maxViolations, setMaxViolations] = useState(3);
   const [requireFullscreen, setRequireFullscreen] = useState(false);
@@ -203,6 +210,8 @@ export default function CbtExamsPage() {
     setExamPin('');
     setShuffleQuestions(true);
     setShuffleOptions(true);
+    setShuffleTrueFalseStatements(false);
+    setShuffleMatchingPairs(false);
     setDetectTabSwitch(true);
     setMaxViolations(3);
     setRequireFullscreen(false);
@@ -229,6 +238,8 @@ export default function CbtExamsPage() {
     setExamPin(exam.exam_pin || '');
     setShuffleQuestions(Boolean(exam.shuffle_config?.shuffleQuestions ?? true));
     setShuffleOptions(Boolean(exam.shuffle_config?.shuffleOptions ?? true));
+    setShuffleTrueFalseStatements(Boolean(exam.shuffle_config?.shuffleTrueFalseStatements ?? false));
+    setShuffleMatchingPairs(Boolean(exam.shuffle_config?.shuffleMatchingPairs ?? false));
     setDetectTabSwitch(Boolean(exam.anti_cheat_config?.detectTabSwitch ?? true));
     setMaxViolations(Number(exam.anti_cheat_config?.maxViolations ?? 3));
     setRequireFullscreen(Boolean(exam.anti_cheat_config?.requireFullscreen ?? false));
@@ -284,7 +295,12 @@ export default function CbtExamsPage() {
           duration_minutes: Number(durationMinutes),
           require_pin: requirePin,
           exam_pin: examPin.trim() || null,
-          shuffle_config: { shuffleQuestions, shuffleOptions },
+          shuffle_config: {
+            shuffleQuestions,
+            shuffleOptions,
+            shuffleTrueFalseStatements,
+            shuffleMatchingPairs,
+          },
           type_quotas: normalizeCbtTypeQuotas(typeQuotas),
           anti_cheat_config: {
             detectTabSwitch,
@@ -897,6 +913,34 @@ export default function CbtExamsPage() {
                   <input type="checkbox" checked={shuffleOptions} onChange={(e) => setShuffleOptions(e.target.checked)} />
                   <span>Acak Opsi PG</span>
                 </label>
+                <label className="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={shuffleTrueFalseStatements}
+                    onChange={(e) => setShuffleTrueFalseStatements(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium">Acak Pernyataan Benar/Salah</span>
+                    <span className="block text-[10px] text-slate-400">
+                      Unik tiap siswa &amp; tetap konsisten saat reload
+                    </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={shuffleMatchingPairs}
+                    onChange={(e) => setShuffleMatchingPairs(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <span className="font-medium">Acak Pasangan Menjodohkan</span>
+                    <span className="block text-[10px] text-slate-400">
+                      Acak kiri &amp; kanan tiap siswa, tetap saat reload
+                    </span>
+                  </span>
+                </label>
                 <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
                   <input type="checkbox" checked={detectTabSwitch} onChange={(e) => setDetectTabSwitch(e.target.checked)} />
                   <span>Deteksi Pindah Tab &amp; Fokus</span>
@@ -939,10 +983,10 @@ export default function CbtExamsPage() {
               <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3">
                 <div>
                   <h4 className="text-xs font-extrabold text-slate-900">
-                    Aturan Kuota &amp; Batas Soal per Tipe (Validasi Ketat)
+                    Aturan Tipe Soal, Bobot Poin Default &amp; Kuota Ketat
                   </h4>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    Atur maksimal jumlah soal per tipe (isi 0 jika tidak dibatasi), maks opsi PG/PGK, min/maks pernyataan Benar/Salah, serta min/maks pasangan &amp; pengecoh Menjodohkan.
+                    Centang tipe soal yang diizinkan untuk diinput/diimpor guru, atur bobot poin default per tipe, serta batas kuota soal/opsi/pernyataan/pasangan (isi 0 jika kuota tidak dibatasi).
                   </p>
                 </div>
                 <div className="space-y-2">
@@ -951,19 +995,54 @@ export default function CbtExamsPage() {
                     return (
                       <div
                         key={qt}
-                        className="rounded-xl border border-slate-200 bg-white p-2.5 flex flex-col gap-2"
+                        className={`rounded-xl border p-2.5 flex flex-col gap-2 transition ${
+                          rule.enabled
+                            ? 'border-slate-200 bg-white'
+                            : 'border-slate-200/70 bg-slate-100/70 opacity-65'
+                        }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-slate-800">
-                            {CBT_QUESTION_TYPE_LABELS[qt]}
-                          </span>
-                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={rule.enabled}
+                              onChange={(e) => updateQuotaRule(qt, { enabled: e.target.checked })}
+                              className="rounded text-emerald-600"
+                            />
+                            <span className="text-xs font-bold text-slate-800">
+                              {CBT_QUESTION_TYPE_LABELS[qt]}
+                            </span>
+                            {!rule.enabled && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
+                                Dinonaktifkan
+                              </span>
+                            )}
+                          </label>
+                          <div className={`flex flex-wrap items-center gap-2 text-[11px] ${!rule.enabled ? 'pointer-events-none' : ''}`}>
+                            <label className="inline-flex items-center gap-1 text-slate-600">
+                              <span>Bobot Default:</span>
+                              <input
+                                type="number"
+                                min={0.5}
+                                max={100}
+                                step={0.5}
+                                disabled={!rule.enabled}
+                                value={rule.defaultWeight}
+                                onChange={(e) =>
+                                  updateQuotaRule(qt, {
+                                    defaultWeight: Math.max(0.5, Number(e.target.value) || 1),
+                                  })
+                                }
+                                className="w-16 rounded-lg border border-emerald-300 bg-emerald-50/40 px-2 py-1 text-xs text-center font-bold text-emerald-900"
+                              />
+                            </label>
                             <label className="inline-flex items-center gap-1 text-slate-600">
                               <span>Maks. Soal:</span>
                               <input
                                 type="number"
                                 min={0}
                                 max={200}
+                                disabled={!rule.enabled}
                                 value={rule.max}
                                 onChange={(e) =>
                                   updateQuotaRule(qt, { max: Math.max(0, Number(e.target.value) || 0) })

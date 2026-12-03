@@ -110,8 +110,15 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const [menuSearch, setMenuSearch] = useState('');
   const [commandOpen, setCommandOpen] = useState(false);
   const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
+  const [pwaExitModalOpen, setPwaExitModalOpen] = useState(false);
+  const desktopSidebarRef = useRef<HTMLElement>(null);
+  const mobileSidebarRef = useRef<HTMLElement>(null);
   const logoutDialogRef = useRef<HTMLDivElement>(null);
+  const pwaExitDialogRef = useRef<HTMLDivElement>(null);
+  const pwaExitGuardArmedRef = useRef(false);
+  const exitingPwaRef = useRef(false);
   useFocusTrap(logoutDialogRef, logoutModalOpen);
+  useFocusTrap(pwaExitDialogRef, pwaExitModalOpen);
 
   // Pintasan keyboard global Ctrl+K / Cmd+K untuk Command Palette
   useEffect(() => {
@@ -151,13 +158,18 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Close mobile drawer / logout modal on Escape (scroll lock is managed globally via CSS :has)
+  // Close mobile drawer / logout modal / PWA exit modal on Escape
   useEffect(() => {
-    if (!sidebarOpen && !logoutModalOpen) return;
+    if (!sidebarOpen && !logoutModalOpen && !pwaExitModalOpen) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (logoutModalOpen && !loggingOut) {
+        if (pwaExitModalOpen) {
+          setPwaExitModalOpen(false);
+          if (typeof window !== 'undefined') {
+            window.history.pushState({ __simmsPwaExitGuard: true }, '', window.location.href);
+          }
+        } else if (logoutModalOpen && !loggingOut) {
           setLogoutModalOpen(false);
         } else if (sidebarOpen) {
           setSidebarOpen(false);
@@ -168,7 +180,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [sidebarOpen, logoutModalOpen, loggingOut]);
+  }, [sidebarOpen, logoutModalOpen, loggingOut, pwaExitModalOpen]);
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -205,6 +217,81 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   const pwa = usePwa();
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
+
+  // Auto-scroll viewport sidebar ke menu aktif saat sidebar dibuka (mobile & desktop) atau saat berpindah halaman
+  useEffect(() => {
+    if (!authLoaded) return;
+    const targetContainer = sidebarOpen
+      ? mobileSidebarRef.current
+      : !desktopSidebarHidden
+      ? desktopSidebarRef.current
+      : null;
+    if (!targetContainer) return;
+
+    const timer = window.setTimeout(() => {
+      const activeEl = targetContainer.querySelector<HTMLElement>('[data-sidebar-active="true"]');
+      if (activeEl) {
+        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      }
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [sidebarOpen, desktopSidebarHidden, pathname, queryParams.chapterId, authLoaded]);
+
+  // Interceptor tombol Back Android pada mode PWA Standalone: tampilkan modal konfirmasi sebelum menutup aplikasi
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!pwa.ready || !pwa.isStandalone || !pwa.isMobileDevice) return;
+
+    if (!pwaExitGuardArmedRef.current) {
+      window.history.pushState({ __simmsPwaExitGuard: true }, '', window.location.href);
+      pwaExitGuardArmedRef.current = true;
+    }
+
+    const onPopState = () => {
+      if (exitingPwaRef.current) return;
+      if (sidebarOpen) {
+        setSidebarOpen(false);
+        window.history.pushState({ __simmsPwaExitGuard: true }, '', window.location.href);
+        return;
+      }
+      if (commandOpen) {
+        setCommandOpen(false);
+        window.history.pushState({ __simmsPwaExitGuard: true }, '', window.location.href);
+        return;
+      }
+      if (logoutModalOpen) {
+        setLogoutModalOpen(false);
+        window.history.pushState({ __simmsPwaExitGuard: true }, '', window.location.href);
+        return;
+      }
+      // Hanya tampilkan modal konfirmasi keluar saat di halaman utama /portal atau batas tumpukan guard
+      if (window.location.pathname.replace(/\/$/, '') === '/portal' || window.history.length <= 2) {
+        setPwaExitModalOpen(true);
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [pwa.ready, pwa.isStandalone, pwa.isMobileDevice, sidebarOpen, commandOpen, logoutModalOpen]);
+
+  function handleCancelPwaExit() {
+    setPwaExitModalOpen(false);
+    if (typeof window !== 'undefined' && pwa.isStandalone) {
+      window.history.pushState({ __simmsPwaExitGuard: true }, '', window.location.href);
+    }
+  }
+
+  function handleConfirmPwaExit() {
+    exitingPwaRef.current = true;
+    setPwaExitModalOpen(false);
+    if (typeof window !== 'undefined') {
+      window.close();
+      // Fallback Android Chrome PWA standalone: mundur melewati guard stack agar aplikasi tertutup bersih
+      window.setTimeout(() => {
+        window.history.back();
+      }, 60);
+    }
+  }
 
   const needsMandatoryMobilePwa =
     authLoaded &&
@@ -424,14 +511,15 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         {(!normalizedSearch || 'dashboard'.includes(normalizedSearch)) && (
           <Link
             href="/portal"
+            data-sidebar-active={pathname === '/portal' ? 'true' : undefined}
             onClick={() => setSidebarOpen(false)}
-            className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition ${pathname === '/portal'
+            className={`flex items-start gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition ${pathname === '/portal'
               ? 'bg-emerald-600 text-white shadow-sm'
               : 'text-slate-700 hover:bg-white/80 hover:text-emerald-700'
               }`}
           >
-            <LayoutDashboard className="w-4 h-4 shrink-0" />
-            <span>Dashboard</span>
+            <LayoutDashboard className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="min-w-0 text-left leading-snug whitespace-normal break-words">Dashboard</span>
           </Link>
         )}
 
@@ -447,7 +535,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 key={section.id}
                 className={sectionIndex > 0 ? 'pt-2 border-t border-slate-200/70 space-y-1.5' : 'space-y-1.5'}
               >
-                <p className="px-3 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                <p className="px-3 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 text-left whitespace-normal break-words leading-snug">
                   {section.label}
                 </p>
                 {section.groups.map((group) => {
@@ -462,16 +550,18 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                         type="button"
                         onClick={() => toggleGroup(group.id)}
                         aria-expanded={isOpen}
-                        className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition ${hasActiveChild
+                        className={`w-full flex items-start justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition ${hasActiveChild
                           ? 'bg-emerald-50/90 text-emerald-800'
                           : 'text-slate-700 hover:bg-white/80 hover:text-emerald-700'
                           }`}
                       >
-                        <span className="flex items-center gap-2.5 min-w-0 text-left">
-                          <span className="shrink-0">{group.icon}</span>
-                          <span className="text-left leading-snug truncate">{group.label}</span>
+                        <span className="flex items-start gap-2.5 min-w-0 text-left">
+                          <span className="shrink-0 mt-0.5">{group.icon}</span>
+                          <span className="min-w-0 text-left leading-snug whitespace-normal break-words">
+                            {group.label}
+                          </span>
                         </span>
-                        <span className="flex items-center gap-1.5 shrink-0">
+                        <span className="flex items-center gap-1.5 shrink-0 mt-0.5">
                           {group.badge && (
                             <span
                               className={`px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wide ${
@@ -506,19 +596,21 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                                   <button
                                     type="button"
                                     onClick={() => toggleGroup(subId)}
-                                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition ${hasActiveSubChild
+                                    className={`w-full flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-left transition ${hasActiveSubChild
                                       ? 'bg-emerald-50 text-emerald-800 font-semibold'
                                       : 'text-slate-600 hover:bg-white/80 hover:text-emerald-700'
                                       }`}
                                   >
-                                    <span className="flex items-center gap-2 truncate">
-                                      {item.icon}
-                                      <span className="truncate">{item.label}</span>
+                                    <span className="flex items-start gap-2 min-w-0 text-left">
+                                      <span className="shrink-0 mt-0.5">{item.icon}</span>
+                                      <span className="min-w-0 text-left leading-snug whitespace-normal break-words">
+                                        {item.label}
+                                      </span>
                                     </span>
                                     {isSubOpen ? (
-                                      <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+                                      <ChevronDown className="w-3 h-3 text-slate-400 shrink-0 mt-1" />
                                     ) : (
-                                      <ChevronRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                      <ChevronRight className="w-3 h-3 text-slate-400 shrink-0 mt-1" />
                                     )}
                                   </button>
 
@@ -541,14 +633,17 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                                           <Link
                                             key={subItem.href}
                                             href={subItem.href || '#'}
+                                            data-sidebar-active={isSubActive ? 'true' : undefined}
                                             onClick={() => setSidebarOpen(false)}
-                                            className={`flex items-center gap-2 px-2 py-1.5 rounded-lg text-[11px] font-medium transition ${isSubActive
+                                            className={`flex items-start gap-2 px-2 py-1.5 rounded-lg text-[11px] font-medium text-left transition ${isSubActive
                                               ? 'bg-emerald-600 text-white shadow-xs font-semibold'
                                               : 'text-slate-600 hover:bg-white/80 hover:text-emerald-700'
                                               }`}
                                           >
-                                            {subItem.icon}
-                                            <span className="truncate">{subItem.label}</span>
+                                            <span className="shrink-0 mt-0.5">{subItem.icon}</span>
+                                            <span className="min-w-0 text-left leading-snug whitespace-normal break-words">
+                                              {subItem.label}
+                                            </span>
                                           </Link>
                                         );
                                       })}
@@ -563,14 +658,17 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                               <Link
                                 key={item.href}
                                 href={item.href || '#'}
+                                data-sidebar-active={isActive ? 'true' : undefined}
                                 onClick={() => setSidebarOpen(false)}
-                                className={`flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition ${isActive
+                                className={`flex items-start gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-left transition ${isActive
                                   ? 'bg-emerald-600 text-white shadow-xs font-semibold'
                                   : 'text-slate-600 hover:bg-white/80 hover:text-emerald-700'
                                   }`}
                               >
-                                {item.icon}
-                                <span>{item.label}</span>
+                                <span className="shrink-0 mt-0.5">{item.icon}</span>
+                                <span className="min-w-0 text-left leading-snug whitespace-normal break-words">
+                                  {item.label}
+                                </span>
                               </Link>
                             );
                           })}
@@ -638,6 +736,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen simms-ambient flex">
       {/* Desktop Sticky Sidebar */}
       <aside
+        ref={desktopSidebarRef}
         className={`hidden ${
           desktopSidebarHidden ? 'lg:hidden' : 'lg:block'
         } w-64 shrink-0 border-r border-slate-200/80 bg-white/75 backdrop-blur-xl sticky top-0 h-screen`}
@@ -652,7 +751,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs"
             onClick={() => setSidebarOpen(false)}
           />
-          <aside className="relative w-72 max-w-[85vw] bg-white/95 backdrop-blur-xl h-full shadow-xl z-10">
+          <aside
+            ref={mobileSidebarRef}
+            className="relative w-72 max-w-[85vw] bg-white/95 backdrop-blur-xl h-full shadow-xl z-10"
+          >
             {SidebarContent}
           </aside>
         </div>
@@ -847,6 +949,56 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         onTriggerInstall={pwa.triggerInstallPrompt}
         onClose={() => setInstallGuideOpen(false)}
       />
+
+      {/* Modal Konfirmasi Tutup Aplikasi PWA (Android Standalone Back Guard) */}
+      {pwaExitModalOpen && (
+        <div
+          className="fixed inset-0 z-60 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pwa-exit-modal-title"
+          onClick={handleCancelPwaExit}
+        >
+          <div
+            ref={pwaExitDialogRef}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="h-1.5 w-full bg-emerald-600" />
+            <div className="p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 ring-4 ring-emerald-50/70 text-emerald-700 flex items-center justify-center shrink-0">
+                  <LogOut className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <h3 id="pwa-exit-modal-title" className="text-sm font-extrabold text-slate-900">
+                    Tutup Aplikasi {school.short_name || 'SiM-M'}?
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Anda menekan tombol kembali pada layar utama. Sesi login Anda tetap aman dan Anda dapat membuka aplikasi kembali kapan saja.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleCancelPwaExit}
+                  className="min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition"
+                >
+                  Tetap di Aplikasi
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmPwaExit}
+                  className="min-h-[38px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition shadow-xs"
+                >
+                  Ya, Tutup Aplikasi
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Konfirmasi Logout */}
       {logoutModalOpen && (

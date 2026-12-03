@@ -1,5 +1,5 @@
 /* SIMMS Native Service Worker — Offline-First, Background Sync & Web Push */
-const SW_VERSION = 'simms-pwa-v5';
+const SW_VERSION = 'simms-pwa-v6';
 const STATIC_CACHE = `simms-static-${SW_VERSION}`;
 const PAGES_CACHE = `simms-pages-${SW_VERSION}`;
 const PUBLIC_API_CACHE = `simms-public-api-${SW_VERSION}`;

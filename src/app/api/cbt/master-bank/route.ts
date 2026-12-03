@@ -91,9 +91,8 @@ export async function GET(request: NextRequest) {
       ]);
 
       if (examRow) {
-        if (!targetSubjectId && examRow.subject_id) {
-          targetSubjectId = examRow.subject_id as string;
-        }
+        // Kunci ketat mata pelajaran mengikuti jadwal ujian tujuan (anti lintas mapel)
+        targetSubjectId = examRow.subject_id ? String(examRow.subject_id) : '';
         const clsIds = Array.isArray(examRow.classroom_ids) ? (examRow.classroom_ids as string[]) : [];
         if (mainDb && clsIds.length > 0) {
           const { data: clsRows } = await mainDb
@@ -122,6 +121,18 @@ export async function GET(request: NextRequest) {
           };
         }
         quotaSummary = summaryObj;
+
+        // Jika jadwal ujian tujuan belum memiliki mata pelajaran atau tingkat kelas, jangan tampilkan soal lintas mapel/kelas
+        if (!targetSubjectId || targetGradeLevels.length === 0) {
+          return NextResponse.json({
+            ok: true,
+            items: [],
+            targetGradeLevels,
+            quotaSummary,
+            message:
+              'Jadwal ujian ini belum memiliki mata pelajaran atau rombel/tingkat kelas yang valid untuk mencocokkan Bank Soal Induk.',
+          });
+        }
       }
     }
 
@@ -158,7 +169,10 @@ export async function GET(request: NextRequest) {
     if (filterType && CBT_QUESTION_TYPE_ORDER.includes(filterType as CbtQuestionType)) {
       query = query.eq('question_type', filterType);
     }
-    if (filterGrade) {
+    if (examId) {
+      // Ketika dibuka untuk jadwal ujian tertentu, WAJIB hanya tingkat kelas yang sama
+      query = query.in('grade_level', targetGradeLevels);
+    } else if (filterGrade) {
       query = query.eq('grade_level', filterGrade);
     } else if (targetGradeLevels.length > 0) {
       query = query.in('grade_level', targetGradeLevels);
@@ -311,7 +325,7 @@ export async function POST(request: NextRequest) {
       await Promise.all([
         cbtDb
           .from('cbt_exams')
-          .select('subject_id, type_quotas')
+          .select('subject_id, classroom_ids, type_quotas')
           .eq('id', v.target_exam_id)
           .maybeSingle(),
         cbtDb
@@ -336,6 +350,58 @@ export async function POST(request: NextRequest) {
     }
     if (!targetExam || !masterRows || masterRows.length === 0) {
       return NextResponse.json({ error: 'Butir Bank Soal Induk tidak ditemukan.' }, { status: 404 });
+    }
+
+    // Validasi KETAT: hanya boleh impor dari mata pelajaran dan tingkat kelas yang SAMA
+    const targetSubjectId = targetExam.subject_id ? String(targetExam.subject_id) : '';
+    const targetClsIds = Array.isArray(targetExam.classroom_ids)
+      ? (targetExam.classroom_ids as string[])
+      : [];
+    let targetGradeLevels: string[] = [];
+    if (mainDb && targetClsIds.length > 0) {
+      const { data: clsRows } = await mainDb
+        .from('classrooms')
+        .select('grade_level')
+        .in('id', targetClsIds);
+      targetGradeLevels = Array.from(
+        new Set(
+          (clsRows || [])
+            .map((c) => String(c.grade_level || '').trim())
+            .filter(Boolean)
+        )
+      );
+    }
+
+    if (!targetSubjectId || targetGradeLevels.length === 0) {
+      return NextResponse.json(
+        {
+          error:
+            'Jadwal ujian tujuan harus memiliki mata pelajaran dan rombel/tingkat kelas yang valid sebelum mengimpor dari Bank Soal Induk.',
+        },
+        { status: 400 }
+      );
+    }
+
+    for (const m of masterRows) {
+      const masterSubjectId = m.subject_id ? String(m.subject_id) : '';
+      const masterGradeLevel = String(m.grade_level || '').trim();
+      if (masterSubjectId !== targetSubjectId) {
+        return NextResponse.json(
+          {
+            error:
+              'Impor ditolak: hanya soal dari Bank Soal Induk dengan mata pelajaran yang sama yang diperbolehkan.',
+          },
+          { status: 400 }
+        );
+      }
+      if (!masterGradeLevel || !targetGradeLevels.includes(masterGradeLevel)) {
+        return NextResponse.json(
+          {
+            error: `Impor ditolak: hanya soal dari Bank Soal Induk dengan tingkat kelas yang sama (${targetGradeLevels.join(', ')}) yang diperbolehkan.`,
+          },
+          { status: 400 }
+        );
+      }
     }
 
     const totalCountByType: Record<string, number> = {};

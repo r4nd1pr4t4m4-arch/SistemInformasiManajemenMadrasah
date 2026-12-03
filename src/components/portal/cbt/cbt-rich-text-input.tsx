@@ -38,6 +38,7 @@ interface CbtRichTextInputProps {
   mode?: 'full' | 'compact';
   minHeightClass?: string;
   ariaLabel?: string;
+  stickyToolbar?: boolean;
 }
 
 export function CbtRichTextInput({
@@ -47,6 +48,7 @@ export function CbtRichTextInput({
   mode = 'compact',
   minHeightClass,
   ariaLabel,
+  stickyToolbar = false,
 }: CbtRichTextInputProps) {
   const [showSymbols, setShowSymbols] = useState(false);
 
@@ -111,9 +113,24 @@ export function CbtRichTextInput({
     }`;
 
   return (
-    <div className="w-full min-w-0 rounded-xl border border-slate-300 bg-white focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-500/20 overflow-hidden transition">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-0.5 px-2 py-1 bg-slate-50 border-b border-slate-200/80">
+    <div
+      className={`w-full min-w-0 rounded-xl border border-slate-300 bg-white focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-500/20 transition ${
+        stickyToolbar ? 'overflow-visible' : 'overflow-hidden'
+      }`}
+    >
+      {/* Toolbar (sticky saat layar discroll ke bawah jika stickyToolbar aktif) */}
+      <div
+        className={
+          stickyToolbar
+            ? 'sticky top-16 z-20 rounded-t-xl shadow-2xs bg-slate-50/95 backdrop-blur-xs'
+            : ''
+        }
+      >
+        <div
+          className={`flex flex-wrap items-center gap-0.5 px-2 py-1 bg-slate-50 border-b border-slate-200/80 ${
+            stickyToolbar ? 'rounded-t-xl' : ''
+          }`}
+        >
         <button
           type="button"
           onClick={() => editor.chain().focus().toggleBold().run()}
@@ -246,7 +263,7 @@ export function CbtRichTextInput({
       </div>
 
       {showSymbols && (
-        <div className="flex flex-wrap gap-1 px-2 py-1.5 bg-emerald-50/60 border-b border-emerald-100">
+        <div className="flex flex-wrap gap-1 px-2 py-1.5 bg-emerald-50/95 border-b border-emerald-100">
           {MATH_SYMBOLS.map((sym) => (
             <button
               key={sym}
@@ -259,8 +276,11 @@ export function CbtRichTextInput({
           ))}
         </div>
       )}
+      </div>
 
-      <EditorContent editor={editor} />
+      <div className={stickyToolbar ? 'rounded-b-xl overflow-hidden' : ''}>
+        <EditorContent editor={editor} />
+      </div>
     </div>
   );
 }

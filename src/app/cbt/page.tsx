@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { CBT_EXAM_CATEGORY_LABELS, type CbtExamCategory } from '@/lib/cbt/types';
+import { CbtDialogModal } from '@/components/cbt/cbt-dialog-modal';
 
 interface StudentProfile {
   fullName: string;
@@ -109,10 +110,22 @@ export default function CbtStudentDashboardPage() {
     return exams.filter((e) => e.student_status === filterStatus);
   }, [exams, filterStatus]);
 
-  async function handleLogout() {
-    if (!window.confirm('Keluar dari sesi CBT Siswa?')) return;
-    await fetch('/api/cbt/student/auth', { method: 'DELETE' });
-    router.replace('/cbt/login');
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  function handleLogout() {
+    setLogoutModalOpen(true);
+  }
+
+  async function confirmLogout() {
+    setLoggingOut(true);
+    try {
+      await fetch('/api/cbt/student/auth', { method: 'DELETE' });
+      router.replace('/cbt/login');
+    } finally {
+      setLoggingOut(false);
+      setLogoutModalOpen(false);
+    }
   }
 
   const startExam = useCallback(
@@ -466,6 +479,17 @@ export default function CbtStudentDashboardPage() {
           </div>
         </div>
       )}
+      <CbtDialogModal
+        open={logoutModalOpen}
+        variant="logout"
+        title="Keluar dari Sesi CBT?"
+        description="Anda akan keluar dari akun peserta CBT pada perangkat ini. Anda perlu login kembali menggunakan Kartu Peserta untuk mengikuti ujian berikutnya."
+        cancelLabel="Batal"
+        confirmLabel="Ya, Keluar"
+        loading={loggingOut}
+        onConfirm={() => void confirmLogout()}
+        onClose={() => setLogoutModalOpen(false)}
+      />
     </div>
   );
 }

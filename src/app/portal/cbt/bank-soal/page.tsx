@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import Link from 'next/link';
 import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
@@ -12,6 +12,7 @@ import {
   Database,
   Download,
   Eye,
+  EyeOff,
   FileCheck2,
   FileSpreadsheet,
   FileText,
@@ -60,6 +61,9 @@ interface ExamOption {
   question_count?: number;
   question_counts_by_type?: Record<string, number>;
   type_quotas?: CbtTypeQuotas;
+  duration_minutes?: number;
+  semester?: string | null;
+  academic_year_name?: string | null;
   status?: string;
 }
 
@@ -337,6 +341,9 @@ export default function CbtBankSoalPage() {
 
   // Preview & Media Picker Modals
   const [previewQuestion, setPreviewQuestion] = useState<QuestionRow | null>(null);
+  const [previewAllOpen, setPreviewAllOpen] = useState(false);
+  const [previewAllShowKeys, setPreviewAllShowKeys] = useState(true);
+  const questionStemRef = useRef<HTMLDivElement | null>(null);
   const [mediaPicker, setMediaPicker] = useState<{
     kind: 'IMAGE' | 'AUDIO';
     onSelect: (url: string) => void;
@@ -426,12 +433,33 @@ export default function CbtBankSoalPage() {
     [selectedExam]
   );
 
+  // Sinkronkan tipe soal aktif & bobot default saat berpindah jadwal ujian (hanya untuk soal baru)
+  useEffect(() => {
+    if (editingQId) return;
+    const id = window.setTimeout(() => {
+      if (activeQuotas[qType]?.enabled === false) {
+        const firstEnabled = CBT_QUESTION_TYPE_ORDER.find(
+          (t) => activeQuotas[t]?.enabled !== false
+        );
+        if (firstEnabled) {
+          setQType(firstEnabled);
+          setWeight(activeQuotas[firstEnabled]?.defaultWeight ?? 2);
+          return;
+        }
+      }
+      if (activeQuotas[qType]?.defaultWeight) {
+        setWeight(activeQuotas[qType].defaultWeight);
+      }
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [selectedExamId, activeQuotas, qType, editingQId]);
+
   function resetManualForm() {
     setEditingQId(null);
     setContentText('');
     setMediaUrl('');
     setAudioUrl('');
-    setWeight(qType === 'ESAI' ? 5 : 2);
+    setWeight(activeQuotas[qType]?.defaultWeight ?? (qType === 'ESAI' ? 5 : 2));
     const maxPgOpts = activeQuotas[qType === 'PG_KOMPLEKS' ? 'PG_KOMPLEKS' : 'PG'].optionCount ?? 4;
     const defaultOptCount = Math.min(4, maxPgOpts);
     setPgOptions(
@@ -580,6 +608,11 @@ export default function CbtBankSoalPage() {
         setIsianBlanks([{ id: 'B1', label: 'Isian 1', keys: richKey || acc }]);
       }
     }
+
+    // Arahkan viewport langsung ke field "Teks Pertanyaan"
+    window.setTimeout(() => {
+      questionStemRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
   }
 
   async function handleSaveManual(e: FormEvent) {
@@ -1136,14 +1169,191 @@ export default function CbtBankSoalPage() {
     }
   }
 
-  function handleDownloadBlueprintPdf() {
+  async function handleDownloadBlueprintPdf() {
     const exam = exams.find((e) => e.id === selectedExamId);
     if (!exam || questions.length === 0) return;
+
+    type SchoolMeta = {
+      name?: string | null;
+      npsn?: string | null;
+      address?: string | null;
+      head_title_label?: string | null;
+      headmaster_name?: string | null;
+      headmaster_nip?: string | null;
+    };
+    let instMeta: SchoolMeta | null = null;
+    try {
+      const res = await fetch('/api/public/school');
+      if (res.ok) {
+        const json = (await res.json()) as { school?: SchoolMeta | null };
+        instMeta = json.school ?? null;
+      }
+    } catch {
+      // gunakan fallback default jika gagal memuat profil lembaga
+    }
+
     generateCbtBlueprintPdf(questions, {
       examTitle: exam.title,
       subjectName: exam.subject_name || null,
       classroomsLabel: (exam.classroom_names || []).join(', ') || null,
+      academicYear: exam.academic_year_name || null,
+      semester: exam.semester || null,
+      durationMinutes: exam.duration_minutes ?? null,
+      institutionName: instMeta?.name || null,
+      institutionNpsn: instMeta?.npsn || null,
+      institutionAddress: instMeta?.address || null,
+      headTitleLabel: instMeta?.head_title_label || null,
+      headmasterName: instMeta?.headmaster_name || null,
+      headmasterNip: instMeta?.headmaster_nip || null,
     });
+  }
+
+  const allFilteredSelected =
+    filteredQuestions.length > 0 && filteredQuestions.every((q) => selectedQIds.has(q.id));
+
+  function toggleSelectAllFiltered() {
+    setSelectedQIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const q of filteredQuestions) next.delete(q.id);
+      } else {
+        for (const q of filteredQuestions) next.add(q.id);
+      }
+      return next;
+    });
+  }
+
+  function renderCleanAnswerKey(q: QuestionRow) {
+    const key = q.answer_key_json || {};
+
+    if (q.question_type === 'PG') {
+      const correctId = String(key.correctOptionId || '').trim().toUpperCase();
+      const opts = Array.isArray(q.options_json) ? (q.options_json as PgOptionDraft[]) : [];
+      const matched = opts.find((o) => o.id.toUpperCase() === correctId);
+      const optText = matched ? stripHtml(matched.text || '') : '';
+      return (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="px-2 py-0.5 rounded-md bg-emerald-700 text-white font-extrabold text-[11px]">
+            Opsi {correctId || '—'}
+          </span>
+          {optText && <span className="text-emerald-950 font-medium">{optText}</span>}
+        </div>
+      );
+    }
+
+    if (q.question_type === 'PG_KOMPLEKS') {
+      const ids = Array.isArray(key.correctOptionIds)
+        ? (key.correctOptionIds as string[]).map((s) => String(s).toUpperCase())
+        : [];
+      const opts = Array.isArray(q.options_json) ? (q.options_json as PgOptionDraft[]) : [];
+      if (ids.length === 0) return <span className="text-slate-500 italic">Belum ada kunci jawaban</span>;
+      return (
+        <ul className="space-y-1 mt-1">
+          {ids.map((id) => {
+            const matched = opts.find((o) => o.id.toUpperCase() === id);
+            const optText = matched ? stripHtml(matched.text || '') : '';
+            return (
+              <li key={id} className="flex items-start gap-1.5">
+                <span className="px-1.5 py-0.5 rounded bg-emerald-700 text-white font-extrabold text-[10px] shrink-0">
+                  {id}
+                </span>
+                <span className="text-emerald-950 font-medium">{optText || `Opsi ${id}`}</span>
+              </li>
+            );
+          })}
+        </ul>
+      );
+    }
+
+    if (q.question_type === 'BENAR_SALAH') {
+      const stMap = (key.statements || {}) as Record<string, boolean>;
+      const statements = Array.isArray(q.options_json) ? (q.options_json as BsStatementDraft[]) : [];
+      if (statements.length === 0) return <span className="text-slate-500 italic">Belum ada pernyataan</span>;
+      return (
+        <div className="flex flex-wrap gap-1.5 mt-1">
+          {statements.map((st, idx) => {
+            const val = stMap[st.id];
+            return (
+              <span
+                key={st.id}
+                className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                  val === true
+                    ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                    : val === false
+                    ? 'bg-rose-100 border-rose-300 text-rose-900'
+                    : 'bg-white border-slate-200 text-slate-600'
+                }`}
+              >
+                #{idx + 1}: {typeof val === 'boolean' ? (val ? 'Benar' : 'Salah') : '—'}
+              </span>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (q.question_type === 'MENJODOHKAN') {
+      const pairsMap = (key.pairs || {}) as Record<string, string>;
+      const items = Array.isArray(q.options_json)
+        ? (q.options_json as JodohPairDraft[]).filter((p) => !p.isDistractor)
+        : [];
+      if (items.length === 0) return <span className="text-slate-500 italic">Belum ada pasangan</span>;
+      return (
+        <ul className="space-y-1 mt-1">
+          {items.map((p, idx) => {
+            const leftClean = stripHtml(p.left || '') || `Item ${idx + 1}`;
+            const rightRaw = pairsMap[p.id] || p.right || '';
+            const rightClean = stripHtml(rightRaw) || '—';
+            return (
+              <li key={p.id} className="text-emerald-950">
+                <span className="font-bold">{idx + 1}.</span> {leftClean}{' '}
+                <span className="font-extrabold text-emerald-700">→</span>{' '}
+                <span className="font-semibold">{rightClean}</span>
+              </li>
+            );
+          })}
+        </ul>
+      );
+    }
+
+    if (q.question_type === 'ISIAN_SINGKAT') {
+      const blanksKey = Array.isArray(key.blanks)
+        ? (key.blanks as Array<{ id?: string; label?: string; acceptedAnswers?: string[] }>)
+        : [];
+      if (blanksKey.length > 0) {
+        return (
+          <ul className="space-y-1 mt-1">
+            {blanksKey.map((b, idx) => {
+              const accepted = Array.isArray(b.acceptedAnswers)
+                ? b.acceptedAnswers.map((a) => stripHtml(String(a))).filter(Boolean)
+                : [];
+              return (
+                <li key={b.id || idx} className="text-emerald-950">
+                  <span className="font-bold">{b.label || `Isian ${idx + 1}`}:</span>{' '}
+                  <span className="font-semibold">{accepted.join(' / ') || '—'}</span>
+                </li>
+              );
+            })}
+          </ul>
+        );
+      }
+      const accepted = Array.isArray(key.acceptedAnswers)
+        ? (key.acceptedAnswers as string[]).map((a) => stripHtml(String(a))).filter(Boolean)
+        : [];
+      return (
+        <span className="font-semibold text-emerald-950">
+          {accepted.join(' / ') || 'Belum ada kunci jawaban'}
+        </span>
+      );
+    }
+
+    // ESAI
+    const rubricPlain = q.essay_rubric ? stripHtml(q.essay_rubric) : '';
+    return (
+      <span className="text-emerald-950">
+        {rubricPlain || 'Dikoreksi manual oleh guru berdasarkan rubrik penilaian.'}
+      </span>
+    );
   }
 
   function handleDownloadExamPaperPdf() {
@@ -1481,19 +1691,34 @@ export default function CbtBankSoalPage() {
                       </label>
                       <select
                         value={qType}
-                        onChange={(e) => setQType(e.target.value as CbtQuestionType)}
+                        onChange={(e) => {
+                          const nextType = e.target.value as CbtQuestionType;
+                          setQType(nextType);
+                          if (!editingQId && activeQuotas[nextType]?.defaultWeight) {
+                            setWeight(activeQuotas[nextType].defaultWeight);
+                          }
+                        }}
                         className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
                       >
-                        {(Object.keys(CBT_QUESTION_TYPE_LABELS) as CbtQuestionType[]).map((t) => (
-                          <option key={t} value={t}>
-                            {CBT_QUESTION_TYPE_LABELS[t]}
-                          </option>
-                        ))}
+                        {CBT_QUESTION_TYPE_ORDER.map((t) => {
+                          const enabled = activeQuotas[t]?.enabled !== false;
+                          return (
+                            <option key={t} value={t} disabled={!enabled}>
+                              {CBT_QUESTION_TYPE_LABELS[t]}
+                              {!enabled
+                                ? ' (Dinonaktifkan Admin)'
+                                : ` · Default ${activeQuotas[t]?.defaultWeight ?? 2} poin`}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Bobot Poin
+                        Bobot Poin{' '}
+                        <span className="text-[10px] font-normal text-emerald-700">
+                          (Default: {activeQuotas[qType]?.defaultWeight ?? 2})
+                        </span>
                       </label>
                       <input
                         type="number"
@@ -1565,7 +1790,7 @@ export default function CbtBankSoalPage() {
                     />
                   </div>
 
-                  <div>
+                  <div ref={questionStemRef} className="scroll-mt-24">
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                       Teks Pertanyaan <span className="text-rose-600">*</span> (Rich Text Editor + Simbol Matematika)
                     </label>
@@ -1573,6 +1798,7 @@ export default function CbtBankSoalPage() {
                       value={contentText}
                       onChange={setContentText}
                       mode="full"
+                      stickyToolbar
                       placeholder="Tulis pertanyaan di sini..."
                       ariaLabel="Teks Pertanyaan"
                     />
@@ -2527,6 +2753,16 @@ export default function CbtBankSoalPage() {
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  disabled={filteredQuestions.length === 0}
+                  onClick={() => setPreviewAllOpen(true)}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40"
+                  title="Pratinjau semua soal sesuai jadwal ujian dan filter tipe soal yang aktif"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  Pratinjau Semua ({filteredQuestions.length})
+                </button>
               </div>
               {selectedQIds.size > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2549,6 +2785,32 @@ export default function CbtBankSoalPage() {
                 </div>
               )}
             </div>
+
+            {!qLoading && filteredQuestions.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700 select-none">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    className="rounded text-emerald-600"
+                  />
+                  <span>
+                    Pilih Semua ({filteredQuestions.length} soal
+                    {filterType !== 'ALL' ? ` — ${CBT_QUESTION_TYPE_LABELS[filterType]}` : ''})
+                  </span>
+                </label>
+                {selectedQIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedQIds(new Set())}
+                    className="text-[11px] font-bold text-slate-500 hover:text-slate-800"
+                  >
+                    Batalkan Pilihan ({selectedQIds.size})
+                  </button>
+                )}
+              </div>
+            )}
 
             {qLoading ? (
               <div className="py-12 flex justify-center">
@@ -2753,14 +3015,14 @@ export default function CbtBankSoalPage() {
                 </div>
               )}
 
-            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1.5">
               <div>
-                <strong>Kunci Jawaban:</strong>{' '}
-                <code className="font-mono break-all">{JSON.stringify(previewQuestion.answer_key_json)}</code>
+                <strong className="block mb-1">Kunci Jawaban:</strong>
+                {renderCleanAnswerKey(previewQuestion)}
               </div>
-              {previewQuestion.essay_rubric && (
-                <div>
-                  <strong>Rubrik:</strong>
+              {previewQuestion.question_type !== 'ESAI' && previewQuestion.essay_rubric && (
+                <div className="pt-1 border-t border-emerald-200/70">
+                  <strong>Catatan / Pembahasan:</strong>
                   <div
                     className="prose prose-xs max-w-none mt-1"
                     dangerouslySetInnerHTML={{
@@ -2769,6 +3031,193 @@ export default function CbtBankSoalPage() {
                   />
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Pratinjau Semua Soal (sesuai Jadwal Ujian & Filter Tipe Soal aktif) */}
+      {previewAllOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setPreviewAllOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
+          >
+            {/* Header Sticky Modal */}
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                  Pratinjau Semua Soal — {selectedExam?.title || 'Ujian CBT'}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Menampilkan <strong>{filteredQuestions.length}</strong> soal
+                  {filterType !== 'ALL'
+                    ? ` · Filter Tipe: ${CBT_QUESTION_TYPE_LABELS[filterType]}`
+                    : ' · Semua Tipe Soal'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPreviewAllShowKeys((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 border transition ${
+                    previewAllShowKeys
+                      ? 'bg-emerald-700 border-emerald-700 text-white'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {previewAllShowKeys ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {previewAllShowKeys ? 'Sembunyikan Kunci' : 'Tampilkan Kunci'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewAllOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70"
+                  aria-label="Tutup pratinjau"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Body Scrollable */}
+            <div className="p-5 overflow-y-auto space-y-4">
+              {filteredQuestions.map((q, qIdx) => (
+                <div
+                  key={q.id}
+                  className="rounded-xl border border-slate-200 p-4 space-y-3 bg-white shadow-2xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-extrabold">
+                        Soal #{qIdx + 1}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-bold">
+                        {CBT_QUESTION_TYPE_LABELS[q.question_type]}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                        Bobot {q.weight}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewAllOpen(false);
+                        startEditQuestion(q);
+                      }}
+                      className="text-[11px] font-bold text-emerald-700 hover:underline inline-flex items-center gap-1"
+                    >
+                      <Pencil className="w-3 h-3" /> Edit
+                    </button>
+                  </div>
+
+                  <div
+                    className="prose prose-sm max-w-none text-slate-900 leading-relaxed"
+                    dangerouslySetInnerHTML={{
+                      __html: prepareRichTextHtmlForRender(q.content_html, 'block'),
+                    }}
+                  />
+
+                  {q.media_url && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={q.media_url}
+                      alt={`Ilustrasi soal ${qIdx + 1}`}
+                      className="max-h-56 rounded-xl border border-slate-200 object-contain"
+                    />
+                  )}
+                  {q.audio_url && <audio controls src={q.audio_url} className="w-full" />}
+
+                  {(q.question_type === 'PG' || q.question_type === 'PG_KOMPLEKS') &&
+                    Array.isArray(q.options_json) && (
+                      <div className="space-y-1.5">
+                        {(q.options_json as PgOptionDraft[]).map((opt) => (
+                          <div
+                            key={opt.id}
+                            className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1"
+                          >
+                            <div className="flex items-start gap-2 text-xs">
+                              <span className="font-bold text-slate-800">{opt.id}.</span>
+                              <div
+                                className="prose prose-xs max-w-none"
+                                dangerouslySetInnerHTML={{
+                                  __html: prepareRichTextHtmlForRender(opt.text, 'inline'),
+                                }}
+                              />
+                            </div>
+                            {opt.imageUrl && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={opt.imageUrl}
+                                alt={`Opsi ${opt.id}`}
+                                className="max-h-28 rounded border border-slate-200 object-contain"
+                              />
+                            )}
+                            {opt.audioUrl && <audio controls src={opt.audioUrl} className="w-full h-8" />}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                  {q.question_type === 'BENAR_SALAH' && Array.isArray(q.options_json) && (
+                    <div className="space-y-1.5">
+                      {(q.options_json as BsStatementDraft[]).map((st, sIdx) => (
+                        <div
+                          key={st.id}
+                          className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 flex items-start gap-2 text-xs"
+                        >
+                          <span className="font-bold text-slate-600">{sIdx + 1}.</span>
+                          <div
+                            className="prose prose-xs max-w-none flex-1"
+                            dangerouslySetInnerHTML={{
+                              __html: prepareRichTextHtmlForRender(st.text, 'inline'),
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {q.question_type === 'MENJODOHKAN' && Array.isArray(q.options_json) && (
+                    <div className="space-y-1.5">
+                      {(q.options_json as JodohPairDraft[]).map((p, pIdx) => (
+                        <div
+                          key={p.id}
+                          className="p-2 rounded-lg border border-slate-200 bg-slate-50/70 grid grid-cols-2 gap-2 text-xs"
+                        >
+                          <div className="prose prose-xs max-w-none">
+                            {p.isDistractor ? (
+                              <span className="italic text-slate-400">(Pengecoh kanan)</span>
+                            ) : (
+                              <div
+                                dangerouslySetInnerHTML={{
+                                  __html: prepareRichTextHtmlForRender(p.left, 'inline'),
+                                }}
+                              />
+                            )}
+                          </div>
+                          <div
+                            className="prose prose-xs max-w-none border-l border-slate-200 pl-2"
+                            dangerouslySetInnerHTML={{
+                              __html: prepareRichTextHtmlForRender(p.right || `Pilihan ${pIdx + 1}`, 'inline'),
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {previewAllShowKeys && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                      <strong className="block mb-1">Kunci Jawaban:</strong>
+                      {renderCleanAnswerKey(q)}
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           </div>
         </div>

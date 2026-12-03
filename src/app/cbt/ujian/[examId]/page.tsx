@@ -35,6 +35,7 @@ import {
 import { CbtClozeRenderer } from '@/components/cbt/cbt-cloze-renderer';
 import { CbtTrueFalseTable } from '@/components/cbt/cbt-true-false-table';
 import { CbtMatchingBoard } from '@/components/cbt/cbt-matching-board';
+import { CbtDialogModal } from '@/components/cbt/cbt-dialog-modal';
 import { extractClozeBlanksFromOptions } from '@/lib/domain/cbt';
 import { getStudentExamTheme } from '@/lib/cbt/exam-theme';
 import {
@@ -50,6 +51,7 @@ interface ExamQuestion {
   media_url: string | null;
   audio_url: string | null;
   options_json: unknown;
+  right_order?: string[] | null;
   essay_min_chars: number;
   weight: number;
   max_audio_plays?: number;
@@ -163,6 +165,17 @@ export default function CbtExamRunnerPage() {
   const [activeMobileBlank, setActiveMobileBlank] = useState<{ id: string; label: string } | null>(
     null
   );
+  const [examDialog, setExamDialog] = useState<
+    | null
+    | { kind: 'SUBMIT_TOO_EARLY' }
+    | { kind: 'PGK_INVALID'; items: Array<{ idx: number; no: number; reason: string }> }
+    | { kind: 'TEXT_INVALID'; items: Array<{ idx: number; no: number; reason: string }> }
+    | { kind: 'SHORT_ESSAY_CONFIRM'; items: Array<{ idx: number; no: number }> }
+    | { kind: 'SUBMIT_CONFIRM' }
+  >(null);
+  const [studentWatermark, setStudentWatermark] = useState<string>('');
+  const [screenProtected, setScreenProtected] = useState<boolean>(false);
+  const shieldTimerRef = useRef<number | null>(null);
 
   // Fase A1–A3: Offline Queue, Font Size, Mode Sepia, & Peringatan 5/1 Menit
   const [isOnline, setIsOnline] = useState(true);
@@ -257,6 +270,11 @@ export default function CbtExamRunnerPage() {
           locked?: boolean;
           submitted?: boolean;
           attemptId?: string;
+          student?: {
+            full_name?: string | null;
+            username?: string | null;
+            participant_number?: string | null;
+          };
           attempt?: { id: string; remaining_seconds: number; violation_count: number };
           exam?: {
             title: string;
@@ -298,6 +316,13 @@ export default function CbtExamRunnerPage() {
         setAttemptId(json.attempt.id);
         setExamTitle(json.exam?.title || 'Ujian CBT');
         setExamSubjectName(json.exam?.subject_name ?? null);
+        if (json.student) {
+          const wmParts = [
+            json.student.full_name?.trim(),
+            json.student.participant_number?.trim() || json.student.username?.trim(),
+          ].filter(Boolean);
+          setStudentWatermark(wmParts.join(' · '));
+        }
         setQuestions(json.questions || []);
         setRemainingSec(json.attempt.remaining_seconds);
         setViolationCount(json.attempt.violation_count || 0);
@@ -622,6 +647,90 @@ export default function CbtExamRunnerPage() {
     };
   }, [attemptId, blockCopyPaste, lockedOut, showAntiCheatNotice]);
 
+  // Anti-Screenshot Berlapis (Desktop & Mobile):
+  // - Blokir PrintScreen, Cmd/Ctrl+Shift+3/4/5/S (macOS/Snipping Tool), & Ctrl/Cmd+P
+  // - Tirai privasi blackout otomatis saat kehilangan fokus / tab hidden / beforeprint
+  useEffect(() => {
+    if (!attemptId || lockedOut) return;
+
+    const triggerTemporaryShield = (detail: string) => {
+      setScreenProtected(true);
+      showAntiCheatNotice('Tangkapan layar dan pencetakan dilarang selama ujian berlangsung.');
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        void navigator.clipboard.writeText('').catch(() => undefined);
+      }
+      if (detectTabSwitch) {
+        void reportViolation(
+          'TAB_SWITCH',
+          detail,
+          'Dilarang mengambil tangkapan layar (screenshot) selama ujian!'
+        );
+      }
+      if (shieldTimerRef.current) window.clearTimeout(shieldTimerRef.current);
+      shieldTimerRef.current = window.setTimeout(() => {
+        shieldTimerRef.current = null;
+        if (document.visibilityState === 'visible' && document.hasFocus()) {
+          setScreenProtected(false);
+        }
+      }, 2200);
+    };
+
+    const onKeyCapture = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      const ctrlOrMeta = e.ctrlKey || e.metaKey;
+      if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
+        e.preventDefault();
+        triggerTemporaryShield('Percobaan tangkap layar (PrintScreen) terdeteksi');
+        return;
+      }
+      if (ctrlOrMeta && e.shiftKey && ['3', '4', '5', 's'].includes(key)) {
+        e.preventDefault();
+        triggerTemporaryShield('Percobaan tangkap layar (Shortcut Screenshot/Snipping) terdeteksi');
+        return;
+      }
+      if (ctrlOrMeta && key === 'p') {
+        e.preventDefault();
+        triggerTemporaryShield('Percobaan cetak/simpan PDF halaman ujian (Ctrl+P) terdeteksi');
+      }
+    };
+
+    const onHideScreen = () => setScreenProtected(true);
+    const onShowScreen = () => {
+      if (shieldTimerRef.current) return;
+      if (document.visibilityState === 'visible') {
+        setScreenProtected(false);
+      }
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') {
+        setScreenProtected(true);
+      } else if (!shieldTimerRef.current) {
+        setScreenProtected(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyCapture, true);
+    window.addEventListener('keyup', onKeyCapture, true);
+    window.addEventListener('blur', onHideScreen);
+    window.addEventListener('focus', onShowScreen);
+    window.addEventListener('beforeprint', onHideScreen);
+    window.addEventListener('afterprint', onShowScreen);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      if (shieldTimerRef.current) {
+        window.clearTimeout(shieldTimerRef.current);
+        shieldTimerRef.current = null;
+      }
+      window.removeEventListener('keydown', onKeyCapture, true);
+      window.removeEventListener('keyup', onKeyCapture, true);
+      window.removeEventListener('blur', onHideScreen);
+      window.removeEventListener('focus', onShowScreen);
+      window.removeEventListener('beforeprint', onHideScreen);
+      window.removeEventListener('afterprint', onShowScreen);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [attemptId, detectTabSwitch, lockedOut, reportViolation, showAntiCheatNotice]);
+
   // Portrait Lock Check (Mobile)
   useEffect(() => {
     if (!enablePortraitLock) return;
@@ -911,6 +1020,12 @@ export default function CbtExamRunnerPage() {
   }
 
   async function handleFinishClick() {
+    // 0. Hanya izinkan pengumpulan ketika sisa waktu <= 5 menit (300 detik)
+    if (remainingSec > 300) {
+      setExamDialog({ kind: 'SUBMIT_TOO_EARLY' });
+      return;
+    }
+
     // 1. Blokir pengumpulan jika ada soal PGK dengan hanya 1 opsi atau semua opsi dipilih
     const invalidPgkAnswers = questions
       .map((q, idx) => ({ idx, no: idx + 1, reason: getQuestionPgkIssue(q) }))
@@ -922,9 +1037,7 @@ export default function CbtExamRunnerPage() {
       showAntiCheatNotice(
         `Perbaiki pilihan Pilihan Ganda Kompleks pada soal ${nums} sebelum mengumpulkan ujian.`
       );
-      window.alert(
-        `Tidak dapat mengumpulkan ujian karena pilihan Pilihan Ganda Kompleks belum memenuhi aturan pada soal nomor ${nums}.\n\nSoal #${invalidPgkAnswers[0].no}: ${invalidPgkAnswers[0].reason}\n\nSilakan perbaiki terlebih dahulu.`
-      );
+      setExamDialog({ kind: 'PGK_INVALID', items: invalidPgkAnswers });
       return;
     }
 
@@ -939,39 +1052,26 @@ export default function CbtExamRunnerPage() {
       showAntiCheatNotice(
         `Perbaiki jawaban asal-asalan pada soal ${nums} sebelum mengumpulkan ujian.`
       );
-      window.alert(
-        `Tidak dapat mengumpulkan ujian karena ditemukan jawaban yang terdeteksi asal-asalan / tanpa makna pada soal nomor ${nums}.\n\nSoal #${invalidAnswers[0].no}: ${invalidAnswers[0].reason}\n\nSilakan perbaiki terlebih dahulu.`
-      );
+      setExamDialog({ kind: 'TEXT_INVALID', items: invalidAnswers });
       return;
     }
 
     const shortEssays = questions
-      .map((q, idx) => ({ q, no: idx + 1 }))
+      .map((q, idx) => ({ q, idx, no: idx + 1 }))
       .filter(({ q }) => {
         if (q.question_type !== 'ESAI' || q.essay_min_chars <= 0) return false;
         if (canvasDataUrls[q.id]) return false;
         const len = String(answers[q.id]?.text || '').trim().length;
         return len < q.essay_min_chars;
-      });
+      })
+      .map(({ idx, no }) => ({ idx, no }));
 
     if (shortEssays.length > 0) {
-      const nums = shortEssays.map((s) => `#${s.no}`).join(', ');
-      if (
-        !window.confirm(
-          `Soal esai nomor ${nums} belum memenuhi batas minimal karakter. Tetap kumpulkan ujian sekarang?`
-        )
-      ) {
-        return;
-      }
+      setExamDialog({ kind: 'SHORT_ESSAY_CONFIRM', items: shortEssays });
+      return;
     }
 
-    const unanswered = questions.length - answeredCount;
-    const msg =
-      unanswered > 0
-        ? `Masih ada ${unanswered} soal belum dijawab. Yakin ingin mengumpulkan ujian sekarang?`
-        : 'Seluruh soal sudah dijawab. Kumpulkan ujian sekarang?';
-    if (!window.confirm(msg)) return;
-    await handleAutoSubmit();
+    setExamDialog({ kind: 'SUBMIT_CONFIRM' });
   }
 
   // Essay Canvas drawing handlers
@@ -1057,11 +1157,56 @@ export default function CbtExamRunnerPage() {
   const currentPgkIssue = currentQ ? getQuestionPgkIssue(currentQ) : null;
 
   return (
-    <div
-      className={`min-h-screen ${
-        sepiaMode ? 'bg-[#f4ebd4]' : examTheme.pageBg
-      } flex flex-col select-none transition-colors`}
-    >
+    <>
+      {/* Blokir total tampilan soal saat Ctrl+P / Print-to-PDF */}
+      <div className="hidden print:flex min-h-screen items-center justify-center p-10 text-center bg-white text-slate-900">
+        <div className="max-w-md space-y-2 border border-slate-300 rounded-2xl p-6">
+          <p className="text-base font-extrabold">Pencetakan Halaman Ujian Diblokir</p>
+          <p className="text-xs text-slate-600">
+            Halaman soal CBT dilindungi oleh sistem anti-tangkap layar dan tidak dapat dicetak atau disimpan sebagai PDF.
+          </p>
+        </div>
+      </div>
+
+      <div
+        className={`min-h-screen print:hidden ${
+          sepiaMode ? 'bg-[#f4ebd4]' : examTheme.pageBg
+        } flex flex-col select-none transition-colors relative`}
+      >
+        {/* Watermark Identitas Peserta Tipis (Anti-Kebocoran Foto/Screenshot) */}
+        {studentWatermark && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none select-none fixed inset-0 z-25 overflow-hidden opacity-[0.055]"
+          >
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-10 gap-y-16 -rotate-24 scale-125 py-10 px-6">
+              {Array.from({ length: 18 }).map((_, wi) => (
+                <span
+                  key={wi}
+                  className="text-[11px] sm:text-xs font-extrabold tracking-wider text-slate-900 uppercase whitespace-nowrap text-center"
+                >
+                  {studentWatermark}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Tirai Privasi Blackout Otomatis (Anti-Screenshot / Snipping Tool / Split-Screen) */}
+        {screenProtected && (
+          <div
+            role="alert"
+            className="fixed inset-0 z-80 bg-slate-950 text-white flex items-center justify-center p-6 text-center select-none"
+          >
+            <div className="max-w-sm space-y-3">
+              <ShieldAlert className="w-12 h-12 text-amber-400 mx-auto" />
+              <h2 className="text-base font-extrabold">Layar Ujian Disembunyikan</h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Perlindungan anti-tangkap layar aktif. Kembali fokus ke layar ujian untuk melanjutkan pengerjaan soal.
+              </p>
+            </div>
+          </div>
+        )}
       {/* Sticky Exam Header */}
       <header className={`sticky top-0 z-30 ${examTheme.headerBg} text-white px-3 sm:px-4 py-2.5 sm:py-3 shadow-sm`}>
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
@@ -1545,6 +1690,7 @@ export default function CbtExamRunnerPage() {
                     }}
                     fontClass={FONT_SIZE_CLASSES[fontLevel]}
                     sepiaMode={sepiaMode}
+                    rightOrder={currentQ.right_order ?? null}
                   />
                 </div>
               )}
@@ -2013,6 +2159,130 @@ export default function CbtExamRunnerPage() {
             onClose={() => setMobileKbdOpen(false)}
           />
         )}
-    </div>
+
+      {/* Modal Modern Pengganti Native Alert/Confirm */}
+      {examDialog?.kind === 'SUBMIT_TOO_EARLY' && (
+        <CbtDialogModal
+          open
+          variant="info"
+          title="Belum Dapat Mengumpulkan Ujian"
+          description="Sesuai ketentuan ujian, pengumpulan jawaban hanya dapat dilakukan ketika sisa waktu pengerjaan 5 menit terakhir atau kurang. Manfaatkan waktu yang tersedia untuk memeriksa kembali seluruh jawaban Anda."
+          stats={[
+            {
+              label: 'Sisa Waktu Ujian',
+              value: formatTimer(remainingSec),
+              tone: 'slate',
+            },
+            {
+              label: 'Dapat Kumpulkan Dalam',
+              value: formatTimer(Math.max(0, remainingSec - 300)),
+              tone: 'amber',
+            },
+          ]}
+          detailText={
+            remainingSec <= 300
+              ? 'Sisa waktu sudah memasuki 5 menit terakhir. Anda kini sudah dapat mengumpulkan ujian.'
+              : 'Tombol kumpulkan akan otomatis terbuka begitu sisa waktu mencapai 05:00.'
+          }
+          confirmLabel={
+            remainingSec <= 300 ? 'Lanjut Kumpulkan Ujian' : 'Mengerti, Lanjutkan Ujian'
+          }
+          onConfirm={() => {
+            setExamDialog(null);
+            if (remainingSec <= 300) {
+              void handleFinishClick();
+            }
+          }}
+          onClose={() => setExamDialog(null)}
+        />
+      )}
+
+      {examDialog?.kind === 'PGK_INVALID' && (
+        <CbtDialogModal
+          open
+          variant="danger"
+          title="Pilihan Ganda Kompleks Belum Valid"
+          description="Beberapa soal Pilihan Ganda Kompleks hanya memilih 1 opsi atau memilih semua opsi. Pilih minimal 2 opsi dan tidak boleh semua opsi sebelum mengumpulkan ujian."
+          detailText={`Soal #${examDialog.items[0].no}: ${examDialog.items[0].reason}`}
+          issueItems={examDialog.items}
+          onSelectIssue={(idx) => setCurrentIdx(idx)}
+          confirmLabel={`Perbaiki Soal #${examDialog.items[0].no}`}
+          onConfirm={() => {
+            setCurrentIdx(examDialog.items[0].idx);
+            setExamDialog(null);
+          }}
+          onClose={() => setExamDialog(null)}
+        />
+      )}
+
+      {examDialog?.kind === 'TEXT_INVALID' && (
+        <CbtDialogModal
+          open
+          variant="danger"
+          title="Jawaban Teks Perlu Diperbaiki"
+          description="Sistem mendeteksi jawaban Isian Singkat atau Esai yang terlihat asal-asalan atau tanpa makna. Mohon perbaiki terlebih dahulu sebelum mengumpulkan ujian."
+          detailText={`Soal #${examDialog.items[0].no}: ${examDialog.items[0].reason}`}
+          issueItems={examDialog.items}
+          onSelectIssue={(idx) => setCurrentIdx(idx)}
+          confirmLabel={`Perbaiki Soal #${examDialog.items[0].no}`}
+          onConfirm={() => {
+            setCurrentIdx(examDialog.items[0].idx);
+            setExamDialog(null);
+          }}
+          onClose={() => setExamDialog(null)}
+        />
+      )}
+
+      {examDialog?.kind === 'SHORT_ESSAY_CONFIRM' && (
+        <CbtDialogModal
+          open
+          variant="warning"
+          title="Jawaban Esai Masih Terlalu Singkat"
+          description="Beberapa soal esai belum memenuhi batas minimal karakter yang disarankan. Anda dapat melengkapi jawaban terlebih dahulu atau tetap melanjutkan ke konfirmasi pengumpulan."
+          issueItems={examDialog.items}
+          onSelectIssue={(idx) => setCurrentIdx(idx)}
+          cancelLabel="Periksa Kembali"
+          confirmLabel="Lanjut ke Konfirmasi"
+          onConfirm={() => setExamDialog({ kind: 'SUBMIT_CONFIRM' })}
+          onClose={() => setExamDialog(null)}
+        />
+      )}
+
+      {examDialog?.kind === 'SUBMIT_CONFIRM' && (
+        <CbtDialogModal
+          open
+          variant={questions.length - answeredCount > 0 ? 'warning' : 'confirm'}
+          title="Konfirmasi Pengumpulan Ujian"
+          description={
+            questions.length - answeredCount > 0
+              ? `Masih ada ${questions.length - answeredCount} soal yang belum dijawab. Setelah dikumpulkan, jawaban tidak dapat diubah lagi.`
+              : 'Seluruh soal sudah dijawab. Pastikan Anda sudah yakin sebelum mengumpulkan ujian.'
+          }
+          stats={[
+            { label: 'Total Soal', value: questions.length, tone: 'slate' },
+            { label: 'Dijawab', value: answeredCount, tone: 'emerald' },
+            {
+              label: 'Belum Dijawab',
+              value: Math.max(0, questions.length - answeredCount),
+              tone: questions.length - answeredCount > 0 ? 'rose' : 'slate',
+            },
+            {
+              label: 'Ragu-ragu',
+              value: Object.values(flags).filter(Boolean).length,
+              tone: Object.values(flags).some(Boolean) ? 'amber' : 'slate',
+            },
+          ]}
+          cancelLabel="Periksa Kembali"
+          confirmLabel="Ya, Kumpulkan Sekarang"
+          loading={submitting}
+          onConfirm={() => {
+            setExamDialog(null);
+            void handleAutoSubmit();
+          }}
+          onClose={() => setExamDialog(null)}
+        />
+      )}
+      </div>
+    </>
   );
 }

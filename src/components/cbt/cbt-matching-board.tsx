@@ -30,6 +30,8 @@ interface CbtMatchingBoardProps {
   onZoomImage?: (url: string) => void;
   fontClass?: string;
   sepiaMode?: boolean;
+  /** Urutan ID pilihan kanan yang dibekukan dari server per attempt (saat acak pasangan aktif). */
+  rightOrder?: string[] | null;
 }
 
 interface LineCoords {
@@ -85,6 +87,7 @@ export function CbtMatchingBoard({
   onZoomImage,
   fontClass = 'text-sm',
   sepiaMode = false,
+  rightOrder = null,
 }: CbtMatchingBoardProps) {
   const markerId = useId().replace(/:/g, '');
   const boardRef = useRef<HTMLDivElement | null>(null);
@@ -107,20 +110,28 @@ export function CbtMatchingBoard({
 
   const leftItems = useMemo(() => items.filter((p) => !p.isDistractor), [items]);
 
-  const rightChoices = useMemo(
-    () =>
-      items
-        .map((p, idx) => ({
-          id: p.id,
-          key: stripHtmlToPlainText(p.right) || p.id,
-          label: stripHtmlToPlainText(p.right) || `Pilihan ${idx + 1}`,
-          html: p.right,
-          imageUrl: p.rightImageUrl,
-          audioUrl: p.rightAudioUrl,
-        }))
-        .sort((a, b) => a.label.localeCompare(b.label, 'id')),
-    [items]
-  );
+  const rightChoices = useMemo(() => {
+    const mapped = items.map((p, idx) => ({
+      id: p.id,
+      key: stripHtmlToPlainText(p.right) || p.id,
+      label: stripHtmlToPlainText(p.right) || `Pilihan ${idx + 1}`,
+      html: p.right,
+      imageUrl: p.rightImageUrl,
+      audioUrl: p.rightAudioUrl,
+    }));
+
+    if (Array.isArray(rightOrder) && rightOrder.length > 0) {
+      const rankMap = new Map(rightOrder.map((id, i) => [id, i]));
+      return [...mapped].sort((a, b) => {
+        const ra = rankMap.has(a.id) ? (rankMap.get(a.id) as number) : Number.MAX_SAFE_INTEGER;
+        const rb = rankMap.has(b.id) ? (rankMap.get(b.id) as number) : Number.MAX_SAFE_INTEGER;
+        if (ra !== rb) return ra - rb;
+        return a.label.localeCompare(b.label, 'id');
+      });
+    }
+
+    return mapped.sort((a, b) => a.label.localeCompare(b.label, 'id'));
+  }, [items, rightOrder]);
 
   // Peta warna deterministik per item kiri
   const leftColorMap = useMemo(() => {

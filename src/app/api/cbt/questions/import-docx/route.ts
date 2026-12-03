@@ -9,6 +9,7 @@ import {
 import { assertCanAccessCbtExam } from '@/lib/cbt/access';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
 import {
+  normalizeCbtTypeQuotas,
   parseBatchQuestionsText,
   validateQuestionAgainstQuotas,
 } from '@/lib/domain/cbt';
@@ -103,6 +104,7 @@ export async function POST(request: NextRequest) {
       existingCountByType[qt] = (existingCountByType[qt] || 0) + 1;
     }
 
+    const normalizedQuotas = normalizeCbtTypeQuotas(examRow?.type_quotas);
     const baseOrder = existingRows?.length ?? 0;
     const rows = parsed.valid.map((q, idx) => ({
       exam_id: examId,
@@ -116,7 +118,7 @@ export async function POST(request: NextRequest) {
       answer_key_json: q.answer_key_json ?? {},
       essay_rubric: q.essay_rubric || null,
       essay_min_chars: q.essay_min_chars ?? 0,
-      weight: q.weight ?? 2,
+      weight: q.weight ?? normalizedQuotas[q.question_type as CbtQuestionType]?.defaultWeight ?? 2,
       is_required: q.is_required ?? true,
       created_by: session.userId,
     }));

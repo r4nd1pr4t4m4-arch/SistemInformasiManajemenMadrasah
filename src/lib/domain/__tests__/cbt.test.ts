@@ -531,3 +531,66 @@ test('validatePgkSelection rejects single-option or all-options selections while
   assert.equal(validatePgkSelection(['A', 'B', 'C'], 4).valid, true);
   assert.equal(validatePgkSelection(['A', 'B', 'C', 'D'], 4).valid, false);
 });
+
+test('buildAttemptSnapshot shuffles BENAR_SALAH statements and MENJODOHKAN left & right orders when enabled', () => {
+  const sampleQs = [
+    {
+      id: 'q-bs',
+      question_type: 'BENAR_SALAH' as const,
+      options_json: [
+        { id: 'S1', text: 'P1' },
+        { id: 'S2', text: 'P2' },
+        { id: 'S3', text: 'P3' },
+        { id: 'S4', text: 'P4' },
+      ],
+    },
+    {
+      id: 'q-jodoh',
+      question_type: 'MENJODOHKAN' as const,
+      options_json: [
+        { id: 'P1', left: 'L1', right: 'R1' },
+        { id: 'P2', left: 'L2', right: 'R2' },
+        { id: 'P3', left: 'L3', right: 'R3' },
+        { id: 'D1', left: '', right: 'R4', isDistractor: true },
+      ],
+    },
+  ];
+
+  // Disabled -> optionOrders kosong untuk BS & Menjodohkan
+  const noShuffle = buildAttemptSnapshot(sampleQs, {
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    shuffleTrueFalseStatements: false,
+    shuffleMatchingPairs: false,
+  });
+  assert.equal(noShuffle.optionOrders['q-bs'], undefined);
+  assert.equal(noShuffle.optionOrders['q-jodoh'], undefined);
+  assert.equal(noShuffle.optionOrders['q-jodoh__right'], undefined);
+
+  // Enabled -> optionOrders terisi lengkap dengan seluruh ID & distractor tetap terpisah di akhir kiri
+  const withShuffle = buildAttemptSnapshot(sampleQs, {
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    shuffleTrueFalseStatements: true,
+    shuffleMatchingPairs: true,
+  });
+  assert.equal(withShuffle.optionOrders['q-bs']?.length, 4);
+  assert.deepEqual([...(withShuffle.optionOrders['q-bs'] || [])].sort(), ['S1', 'S2', 'S3', 'S4']);
+  assert.equal(withShuffle.optionOrders['q-jodoh']?.length, 4);
+  assert.equal(withShuffle.optionOrders['q-jodoh']?.[3], 'D1');
+  assert.equal(withShuffle.optionOrders['q-jodoh__right']?.length, 4);
+  assert.deepEqual(
+    [...(withShuffle.optionOrders['q-jodoh__right'] || [])].sort(),
+    ['D1', 'P1', 'P2', 'P3']
+  );
+
+  // Validasi tipe soal yang dinonaktifkan oleh Admin
+  const disabledErr = validateQuestionAgainstQuotas({
+    questionType: 'ESAI',
+    optionsJson: [],
+    typeQuotas: { ESAI: { enabled: false, max: 0, defaultWeight: 5 } },
+    existingCountForType: 0,
+    addingCount: 1,
+  });
+  assert.ok(disabledErr && disabledErr.includes('tidak diaktifkan'));
+});

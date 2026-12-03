@@ -90,6 +90,8 @@ export const CBT_QUESTION_TYPE_ORDER: readonly CbtQuestionType[] = [
 export interface CbtShuffleConfig {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
+  shuffleTrueFalseStatements?: boolean;
+  shuffleMatchingPairs?: boolean;
   byType?: Partial<Record<CbtQuestionType, boolean>>;
 }
 

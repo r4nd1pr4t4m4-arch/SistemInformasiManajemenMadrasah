@@ -46,7 +46,38 @@ const ARAB_ROWS = [
 ];
 
 /**
- * Hook ringan untuk mendeteksi tampilan mobile (< 768px) secara reaktif.
+ * Deteksi perangkat mobile/sentuh secara akurat baik pada orientasi portrait
+ * maupun landscape (misal 844×390, 915×412, 932×430) serta tablet sentuh.
+ * Laptop/PC desktop non-sentuh tetap mengembalikan false agar memakai keyboard fisik.
+ */
+export function detectMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarsePointer =
+    typeof window.matchMedia === 'function' &&
+    (window.matchMedia('(pointer: coarse)').matches ||
+      window.matchMedia('(any-pointer: coarse)').matches);
+  const noHover =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(hover: none)').matches;
+  const shortSide = Math.min(window.innerWidth, window.innerHeight);
+  const mobileUa =
+    typeof navigator !== 'undefined' &&
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+      navigator.userAgent || ''
+    );
+  const touchPoints =
+    typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 0;
+
+  if (mobileUa) return true;
+  if ((coarsePointer || noHover) && touchPoints) return true;
+  if (shortSide < 768 && (coarsePointer || touchPoints || window.innerWidth < 768)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Hook reaktif untuk mendeteksi perangkat mobile/sentuh (portrait maupun landscape).
  * Digunakan untuk menonaktifkan keyboard native OS pada soal Isian Singkat & Esai
  * dan mengarahkan input sepenuhnya melalui keyboard custom.
  */
@@ -54,11 +85,21 @@ export function useIsMobileViewport(): boolean {
   const [isMobile, setIsMobile] = useState(false);
 
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)');
-    const sync = () => setIsMobile(mq.matches);
+    const sync = () => setIsMobile(detectMobileDevice());
     sync();
-    mq.addEventListener('change', sync);
-    return () => mq.removeEventListener('change', sync);
+
+    const mqWidth = window.matchMedia('(max-width: 767px)');
+    const mqCoarse = window.matchMedia('(pointer: coarse)');
+    mqWidth.addEventListener('change', sync);
+    mqCoarse.addEventListener('change', sync);
+    window.addEventListener('resize', sync);
+    window.addEventListener('orientationchange', sync);
+    return () => {
+      mqWidth.removeEventListener('change', sync);
+      mqCoarse.removeEventListener('change', sync);
+      window.removeEventListener('resize', sync);
+      window.removeEventListener('orientationchange', sync);
+    };
   }, []);
 
   return isMobile;
@@ -150,7 +191,7 @@ export function CbtMobileKeyboardDrawer({
           transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
           opacity: opacityPct / 100,
         }}
-        className="pointer-events-auto w-full max-w-[430px] rounded-2xl border border-slate-300 bg-slate-100 shadow-2xl overflow-hidden select-none touch-manipulation"
+        className="pointer-events-auto w-full max-w-[520px] max-h-[82dvh] overflow-y-auto rounded-2xl border border-slate-300 bg-slate-100 shadow-2xl select-none touch-manipulation"
       >
         {/* Draggable Header Bar */}
         <div
@@ -340,11 +381,14 @@ export function CbtMobileKeyboardButton(props: {
   onClick: () => void;
   active?: boolean;
 }) {
+  const isMobile = useIsMobileViewport();
+  if (!isMobile) return null;
+
   return (
     <button
       type="button"
       onClick={props.onClick}
-      className={`md:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition ${
+      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition ${
         props.active
           ? 'border-emerald-700 bg-emerald-700 text-white'
           : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'

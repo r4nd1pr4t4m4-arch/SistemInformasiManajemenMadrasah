@@ -235,6 +235,7 @@ export async function POST(request: NextRequest) {
           media_url: q.media_url,
           audio_url: q.audio_url,
           options_json: opts,
+          right_order: optionOrders[`${q.id as string}__right`] || null,
           essay_min_chars: q.essay_min_chars,
           weight: q.weight,
           is_required: q.is_required,
@@ -258,6 +259,11 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       ok: true,
+      student: {
+        full_name: student.fullName,
+        username: student.username,
+        participant_number: student.participantNumber,
+      },
       attempt: {
         id: attempt.id,
         exam_id: attempt.exam_id,
@@ -474,13 +480,31 @@ export async function PUT(request: NextRequest) {
     const cbtDb = createCbtSupabaseAdminClient();
     const { data: attempt } = await cbtDb
       .from('cbt_attempts')
-      .select('id, student_id')
+      .select('id, student_id, status, ends_at')
       .eq('id', parsed.data.attempt_id)
       .eq('student_id', student.studentId)
       .maybeSingle();
 
     if (!attempt) {
       return NextResponse.json({ error: 'Sesi ujian tidak ditemukan.' }, { status: 404 });
+    }
+
+    // Validasi ketat server: pengumpulan manual hanya diizinkan saat sisa waktu <= 5 menit (300 detik)
+    if (attempt.status === 'IN_PROGRESS' && attempt.ends_at) {
+      const remainingSeconds = Math.floor(
+        (new Date(attempt.ends_at as string).getTime() - Date.now()) / 1000
+      );
+      if (remainingSeconds > 300) {
+        return NextResponse.json(
+          {
+            error:
+              'Pengumpulan ujian baru dapat dilakukan ketika sisa waktu pengerjaan 5 menit terakhir atau kurang.',
+            code: 'SUBMIT_TOO_EARLY',
+            remainingSeconds,
+          },
+          { status: 400 }
+        );
+      }
     }
 
     const result = await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
