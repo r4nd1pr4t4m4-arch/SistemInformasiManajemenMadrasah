@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { TeacherProfileModal } from './teacher-profile-modal';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 export interface PublicEmploymentHistoryItem {
   id: string;
@@ -72,6 +73,17 @@ function getSafeImageUrl(url: string | null | undefined): string | null {
   return normalizeSafeImageUrl(url, 1200);
 }
 
+function getSafeExternalHttpUrl(url: string | null | undefined): string | null {
+  const trimmed = url?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function copyTextSafely(text: string): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -87,10 +99,12 @@ async function copyTextSafely(text: string): Promise<boolean> {
     textarea.value = text;
     textarea.setAttribute('readonly', '');
     textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
     textarea.style.opacity = '0';
     textarea.style.pointerEvents = 'none';
     document.body.appendChild(textarea);
-    textarea.focus();
+    textarea.focus({ preventScroll: true });
     textarea.select();
     const ok = document.execCommand('copy');
     document.body.removeChild(textarea);
@@ -123,6 +137,7 @@ function formatAchievementDate(dateStr: string | null | undefined): string {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Asia/Jakarta',
   });
 }
 
@@ -174,8 +189,12 @@ export function DirektoriView({
   const [copiedAbstract, setCopiedAbstract] = useState(false);
 
   const modalTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const abstractCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const abstractModalRef = useRef<HTMLDivElement | null>(null);
+  const abstractBackdropPointerDownRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isAnyModalOpen = Boolean(profileTeacher || selectedTeacher);
+  useFocusTrap(abstractModalRef, Boolean(selectedTeacher));
 
   function closeAbstractModal() {
     setSelectedTeacher(null);
@@ -197,11 +216,23 @@ export function DirektoriView({
     };
   }, []);
 
+  // Scroll lock terpusat untuk kedua modal agar transisi Profil -> Abstrak tidak melepas/menyangkutkan lock
+  useEffect(() => {
+    if (!isAnyModalOpen) return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    return () => {
+      html.style.overflow = prevHtmlOverflow === 'hidden' ? '' : prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow === 'hidden' ? '' : prevBodyOverflow;
+    };
+  }, [isAnyModalOpen]);
+
   useEffect(() => {
     if (!selectedTeacher) return;
-    requestAnimationFrame(() => {
-      abstractCloseBtnRef.current?.focus();
-    });
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setSelectedTeacher(null);
@@ -310,6 +341,14 @@ export function DirektoriView({
   }
 
   const selectedPhotoUrl = selectedTeacher ? getSafeImageUrl(selectedTeacher.photo_url) : null;
+  const selectedPhotoKey =
+    selectedTeacher && selectedPhotoUrl ? `${selectedTeacher.id}::${selectedPhotoUrl}` : '';
+  const selectedArticleUrl = selectedTeacher
+    ? getSafeExternalHttpUrl(selectedTeacher.thesis_article_url)
+    : null;
+  const profilePhotoUrl = profileTeacher ? getSafeImageUrl(profileTeacher.photo_url) : null;
+  const profilePhotoKey =
+    profileTeacher && profilePhotoUrl ? `${profileTeacher.id}::${profilePhotoUrl}` : '';
 
   return (
     <div className="space-y-8">
@@ -339,7 +378,7 @@ export function DirektoriView({
                   setVisibleAchCount(ACHIEVEMENT_PAGE_SIZE);
                 }}
                 aria-label="Hapus kata kunci"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -401,7 +440,7 @@ export function DirektoriView({
             <button
               type="button"
               onClick={resetAllFilters}
-              className="min-h-[34px] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 font-semibold text-emerald-700 hover:bg-emerald-50 transition"
+              className="min-h-[38px] px-3 py-1.5 rounded-lg inline-flex items-center gap-1 font-semibold text-emerald-700 hover:bg-emerald-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
             </button>
@@ -434,7 +473,7 @@ export function DirektoriView({
                   setSelectedRumpun('ALL');
                   setVisibleGtkCount(GTK_PAGE_SIZE);
                 }}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   effectiveRumpun === 'ALL'
                     ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
@@ -452,7 +491,7 @@ export function DirektoriView({
                     setSelectedRumpun(cat);
                     setVisibleGtkCount(GTK_PAGE_SIZE);
                   }}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                  className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                     effectiveRumpun === cat
                       ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
                       : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
@@ -500,7 +539,8 @@ export function DirektoriView({
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                 {displayedTeachers.map((t) => {
                   const safePhotoUrl = getSafeImageUrl(t.photo_url);
-                  const showPhoto = Boolean(safePhotoUrl) && !brokenPhotos[t.id];
+                  const photoKey = safePhotoUrl ? `${t.id}::${safePhotoUrl}` : '';
+                  const showPhoto = Boolean(safePhotoUrl) && !brokenPhotos[photoKey];
                   const hasAbstract = Boolean(
                     (t.thesis_title || '').trim() || (t.thesis_abstract || '').trim()
                   );
@@ -526,7 +566,7 @@ export function DirektoriView({
                                 loading="lazy"
                                 decoding="async"
                                 onError={() =>
-                                  setBrokenPhotos((prev) => ({ ...prev, [t.id]: true }))
+                                  setBrokenPhotos((prev) => ({ ...prev, [photoKey]: true }))
                                 }
                                 className="w-14 h-14 rounded-2xl object-cover border border-emerald-200"
                               />
@@ -559,8 +599,8 @@ export function DirektoriView({
                         {/* Informasi Akademik & Tugas */}
                         <div className="space-y-3.5">
                           <div className="space-y-1">
-                            <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-slate-400 uppercase">
-                              <Briefcase className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                              <Briefcase className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                               <span>Tugas Tambahan</span>
                             </p>
                             <p className="text-xs sm:text-[13px] font-medium text-slate-700 leading-relaxed [overflow-wrap:anywhere]">
@@ -569,8 +609,8 @@ export function DirektoriView({
                           </div>
 
                           <div className="space-y-1">
-                            <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-slate-400 uppercase">
-                              <GraduationCap className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                              <GraduationCap className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                               <span>Pendidikan Terakhir</span>
                             </p>
                             <p className="text-xs sm:text-[13px] font-medium text-slate-700 leading-relaxed [overflow-wrap:anywhere]">
@@ -586,7 +626,7 @@ export function DirektoriView({
                                 <span>Karya Ilmiah / Skripsi</span>
                               </p>
                               {t.graduation_year && (
-                                <span className="text-xs font-semibold text-slate-400 tabular-nums shrink-0">
+                                <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
                                   {t.graduation_year}
                                 </span>
                               )}
@@ -596,7 +636,7 @@ export function DirektoriView({
                                 &ldquo;{t.thesis_title}&rdquo;
                               </p>
                             ) : (
-                              <p className="text-xs text-slate-400 leading-relaxed">
+                              <p className="text-xs text-slate-500 leading-relaxed">
                                 Belum ada data karya ilmiah / skripsi.
                               </p>
                             )}
@@ -612,7 +652,7 @@ export function DirektoriView({
                             modalTriggerRef.current = e.currentTarget;
                             setProfileTeacher(t);
                           }}
-                          className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs sm:text-[13px] font-semibold hover:bg-emerald-800 shadow-2xs transition"
+                          className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs sm:text-[13px] font-semibold hover:bg-emerald-800 shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
                         >
                           <UserRound className="w-4 h-4 shrink-0" />
                           <span>Profil Singkat</span>
@@ -625,7 +665,7 @@ export function DirektoriView({
                             setCopiedAbstract(false);
                             setSelectedTeacher(t);
                           }}
-                          className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-[13px] font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50/50 disabled:opacity-45 disabled:cursor-not-allowed transition"
+                          className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-[13px] font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50/50 disabled:opacity-45 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                         >
                           <FileText className="w-4 h-4 shrink-0" />
                           <span>Abstrak Skripsi</span>
@@ -679,7 +719,7 @@ export function DirektoriView({
                     setSelectedLevel('ALL');
                     setVisibleAchCount(ACHIEVEMENT_PAGE_SIZE);
                   }}
-                  className={`min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                  className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                     effectiveLevel === 'ALL'
                       ? 'bg-amber-100 text-amber-900 border-amber-300'
                       : 'bg-white text-slate-600 border-slate-200 hover:border-amber-300'
@@ -697,7 +737,7 @@ export function DirektoriView({
                       setSelectedLevel(lvl);
                       setVisibleAchCount(ACHIEVEMENT_PAGE_SIZE);
                     }}
-                    className={`min-h-[36px] px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                       effectiveLevel === lvl
                         ? 'bg-amber-100 text-amber-900 border-amber-300'
                         : 'bg-white text-slate-600 border-slate-200 hover:border-amber-300'
@@ -739,7 +779,8 @@ export function DirektoriView({
                 {displayedAchievements.map((a) => {
                   const dateLabel = formatAchievementDate(a.achieved_at);
                   const safeAchImg = getSafeImageUrl(a.image_url);
-                  const showAchImg = Boolean(safeAchImg) && !brokenPhotos[`ach:${a.id}`];
+                  const achImgKey = safeAchImg ? `ach:${a.id}::${safeAchImg}` : '';
+                  const showAchImg = Boolean(safeAchImg) && !brokenPhotos[achImgKey];
                   return (
                     <article
                       key={a.id}
@@ -756,7 +797,7 @@ export function DirektoriView({
                               decoding="async"
                               referrerPolicy="no-referrer"
                               onError={() =>
-                                setBrokenPhotos((prev) => ({ ...prev, [`ach:${a.id}`]: true }))
+                                setBrokenPhotos((prev) => ({ ...prev, [achImgKey]: true }))
                               }
                               className="w-full h-full object-cover"
                             />
@@ -826,11 +867,14 @@ export function DirektoriView({
       {/* Modal Profil Singkat GTK */}
       {profileTeacher && (
         <TeacherProfileModal
+          key={profileTeacher.id}
           teacher={profileTeacher}
-          photoBroken={Boolean(brokenPhotos[profileTeacher.id])}
-          onPhotoError={() =>
-            setBrokenPhotos((prev) => ({ ...prev, [profileTeacher.id]: true }))
-          }
+          photoBroken={Boolean(profilePhotoKey && brokenPhotos[profilePhotoKey])}
+          onPhotoError={() => {
+            if (profilePhotoKey) {
+              setBrokenPhotos((prev) => ({ ...prev, [profilePhotoKey]: true }));
+            }
+          }}
           onClose={closeProfileModal}
           onOpenAbstract={(teacher) => {
             setProfileTeacher(null);
@@ -843,24 +887,31 @@ export function DirektoriView({
       {/* Modal Abstrak Karya Ilmiah */}
       {selectedTeacher && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5 overflow-y-auto overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby="abstract-modal-title"
-          onClick={closeAbstractModal}
+          onPointerDown={(e) => {
+            abstractBackdropPointerDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && abstractBackdropPointerDownRef.current) {
+              closeAbstractModal();
+            }
+            abstractBackdropPointerDownRef.current = false;
+          }}
         >
           <div
-            className="w-full max-w-2xl rounded-3xl bg-white shadow-2xl overflow-hidden border border-slate-200 flex flex-col max-h-[90dvh]"
-            onClick={(e) => e.stopPropagation()}
+            ref={abstractModalRef}
+            className="w-full max-w-2xl rounded-3xl bg-white shadow-2xl overflow-hidden border border-slate-200 flex flex-col max-h-[90dvh] my-auto"
           >
             {/* Header Modal */}
             <div className="bg-gradient-to-r from-emerald-700 to-emerald-800 text-white px-5 sm:px-6 py-5 relative shrink-0">
               <button
-                ref={abstractCloseBtnRef}
                 type="button"
                 onClick={closeAbstractModal}
                 aria-label="Tutup modal abstrak"
-                className="absolute top-3.5 right-3.5 min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl text-emerald-100 hover:text-white hover:bg-white/15 transition"
+                className="absolute top-3.5 right-3.5 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-emerald-100 hover:text-white hover:bg-white/15 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -881,14 +932,14 @@ export function DirektoriView({
               {/* Kartu Penulis */}
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3.5 min-w-0">
-                  {selectedPhotoUrl && !brokenPhotos[selectedTeacher.id] ? (
+                  {selectedPhotoUrl && !brokenPhotos[selectedPhotoKey] ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
                       src={selectedPhotoUrl}
                       alt={selectedTeacher.full_name || 'Foto Penulis'}
                       decoding="async"
                       onError={() =>
-                        setBrokenPhotos((prev) => ({ ...prev, [selectedTeacher.id]: true }))
+                        setBrokenPhotos((prev) => ({ ...prev, [selectedPhotoKey]: true }))
                       }
                       className="w-11 h-11 rounded-full object-cover border border-emerald-200 shrink-0"
                     />
@@ -916,7 +967,7 @@ export function DirektoriView({
 
               {/* Ringkasan Abstrak */}
               <div className="space-y-2">
-                <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
                   Ringkasan Abstrak
                 </p>
                 <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] text-left sm:text-justify">
@@ -927,7 +978,7 @@ export function DirektoriView({
               {/* Kata Kunci */}
               {selectedTeacher.thesis_keywords && selectedTeacher.thesis_keywords.length > 0 && (
                 <div className="space-y-2">
-                  <p className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                  <p className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
                     Kata Kunci (Keywords)
                   </p>
                   <div className="flex flex-wrap gap-2">
@@ -951,7 +1002,7 @@ export function DirektoriView({
                   type="button"
                   disabled={!selectedTeacher.thesis_abstract}
                   onClick={() => void handleCopyAbstract(selectedTeacher.thesis_abstract || '')}
-                  className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed transition"
+                  className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
                   {copiedAbstract ? (
                     <>
@@ -966,13 +1017,12 @@ export function DirektoriView({
                   )}
                 </button>
 
-                {selectedTeacher.thesis_article_url &&
-                /^https?:\/\//i.test(selectedTeacher.thesis_article_url.trim()) ? (
+                {selectedArticleUrl ? (
                   <a
-                    href={selectedTeacher.thesis_article_url.trim()}
+                    href={selectedArticleUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-xs sm:text-sm font-semibold text-emerald-700 hover:bg-emerald-100 hover:border-emerald-300 transition"
+                    className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-xs sm:text-sm font-semibold text-emerald-700 hover:bg-emerald-100 hover:border-emerald-300 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                   >
                     <ExternalLink className="w-4 h-4 shrink-0" />
                     <span>Buka Artikel</span>
@@ -993,7 +1043,7 @@ export function DirektoriView({
               <button
                 type="button"
                 onClick={closeAbstractModal}
-                className="w-full sm:w-auto min-h-[40px] px-5 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition"
+                className="w-full sm:w-auto min-h-[40px] px-5 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
               >
                 Tutup
               </button>

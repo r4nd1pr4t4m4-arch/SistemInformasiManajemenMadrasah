@@ -17,13 +17,19 @@ import {
   prepareRichTextHtmlForRender,
   stripHtmlToPlainText,
 } from '@/lib/security/rich-text';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 const PAGE_SIZE = 9;
 
 function isSafeImageSrc(rawUrl?: string | null): string | null {
   const trimmed = rawUrl?.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('/') || trimmed.startsWith('data:image/')) {
+  if (
+    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
+    /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+      trimmed
+    )
+  ) {
     return trimmed;
   }
   try {
@@ -64,6 +70,7 @@ function formatPublishedDate(dateStr: string | null | undefined): string {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Asia/Jakarta',
   });
 }
 
@@ -82,48 +89,74 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-  const [activePost, setActivePost] = useState<PostItem | null>(null);
+  const [activePostId, setActivePostId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const backdropPointerDownRef = useRef(false);
 
-  function openPostModal(post: PostItem, buttonEl: HTMLButtonElement | null) {
-    triggerRef.current = buttonEl;
-    setActivePost(post);
+  const activePost = useMemo(
+    () => (activePostId ? posts.find((item) => item.id === activePostId) || null : null),
+    [posts, activePostId]
+  );
+
+  useFocusTrap(modalRef, Boolean(activePost));
+
+  function openPostModal(post: PostItem) {
+    setActivePostId(post.id);
   }
 
   function closePostModal() {
-    setActivePost(null);
-    requestAnimationFrame(() => {
-      triggerRef.current?.focus();
-    });
+    setActivePostId(null);
   }
 
   useEffect(() => {
     if (!activePost) return;
-    requestAnimationFrame(() => {
-      closeButtonRef.current?.focus();
-    });
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setActivePost(null);
-        requestAnimationFrame(() => {
-          triggerRef.current?.focus();
-        });
+        setActivePostId(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      html.style.overflow = prevHtmlOverflow === 'hidden' ? '' : prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow === 'hidden' ? '' : prevBodyOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [activePost]);
+
+  const indexedPosts = useMemo(
+    () =>
+      posts.map((post) => ({
+        post,
+        category: (post.category || '').trim(),
+        plainTitle: stripHtmlToPlainText(post.title),
+        excerptText: buildExcerpt(post),
+        searchBlob: [
+          stripHtmlToPlainText(post.title),
+          stripHtmlToPlainText(post.excerpt),
+          stripHtmlToPlainText(post.content),
+          post.author_display_name || '',
+        ]
+          .join(' ')
+          .toLowerCase(),
+      })),
+    [posts]
+  );
 
   const categoryEntries = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const p of posts) {
-      const cat = (p.category || '').trim();
-      if (cat) counts.set(cat, (counts.get(cat) || 0) + 1);
+    for (const item of indexedPosts) {
+      if (item.category) counts.set(item.category, (counts.get(item.category) || 0) + 1);
     }
     return Array.from(counts.entries()).sort(([a], [b]) => a.localeCompare(b, 'id'));
-  }, [posts]);
+  }, [indexedPosts]);
 
   const effectiveCategory = useMemo(() => {
     if (selectedCategory === 'ALL') return 'ALL';
@@ -132,19 +165,14 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
 
   const filteredPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return posts.filter((post) => {
-      if (effectiveCategory !== 'ALL' && (post.category || '').trim() !== effectiveCategory) {
+    return indexedPosts.filter((item) => {
+      if (effectiveCategory !== 'ALL' && item.category !== effectiveCategory) {
         return false;
       }
       if (!q) return true;
-      return (
-        stripHtmlToPlainText(post.title).toLowerCase().includes(q) ||
-        stripHtmlToPlainText(post.excerpt).toLowerCase().includes(q) ||
-        stripHtmlToPlainText(post.content).toLowerCase().includes(q) ||
-        (post.author_display_name || '').toLowerCase().includes(q)
-      );
+      return item.searchBlob.includes(q);
     });
-  }, [posts, effectiveCategory, searchQuery]);
+  }, [indexedPosts, effectiveCategory, searchQuery]);
 
   const displayedPosts = filteredPosts.slice(0, visibleCount);
   const hasMore = visibleCount < filteredPosts.length;
@@ -161,6 +189,8 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
   }
 
   const activeCoverUrl = activePost ? isSafeImageSrc(activePost.cover_image_url) : null;
+  const activeCoverKey =
+    activePost && activeCoverUrl ? `${activePost.id}::${activeCoverUrl}` : '';
   const activeSlug = activePost?.slug?.trim() || '';
 
   return (
@@ -189,7 +219,7 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
                   setVisibleCount(PAGE_SIZE);
                 }}
                 aria-label="Hapus kata kunci pencarian"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -215,7 +245,7 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
                 setSelectedCategory('ALL');
                 setVisibleCount(PAGE_SIZE);
               }}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+              className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                 effectiveCategory === 'ALL'
                   ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
                   : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
@@ -233,7 +263,7 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
                   setSelectedCategory(cat);
                   setVisibleCount(PAGE_SIZE);
                 }}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-semibold border uppercase tracking-wide transition ${
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-semibold border uppercase tracking-wide transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   effectiveCategory === cat
                     ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
@@ -266,9 +296,10 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
       ) : (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
-            {displayedPosts.map((post) => {
+            {displayedPosts.map(({ post, plainTitle, excerptText }) => {
               const safeCoverUrl = isSafeImageSrc(post.cover_image_url);
-              const showCover = Boolean(safeCoverUrl) && !brokenImages[post.id];
+              const coverKey = safeCoverUrl ? `${post.id}::${safeCoverUrl}` : '';
+              const showCover = Boolean(safeCoverUrl) && !brokenImages[coverKey];
               const dateLabel = formatPublishedDate(post.published_at);
 
               return (
@@ -282,11 +313,11 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={safeCoverUrl}
-                          alt={stripHtmlToPlainText(post.title) || 'Sampul Publikasi'}
+                          alt={plainTitle || 'Sampul Publikasi'}
                           loading="lazy"
                           decoding="async"
                           onError={() =>
-                            setBrokenImages((prev) => ({ ...prev, [post.id]: true }))
+                            setBrokenImages((prev) => ({ ...prev, [coverKey]: true }))
                           }
                           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                         />
@@ -308,7 +339,7 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
                         }}
                       />
                       <p className="text-sm text-slate-600 leading-relaxed [overflow-wrap:anywhere] line-clamp-3">
-                        {buildExcerpt(post)}
+                        {excerptText}
                       </p>
                     </div>
                   </div>
@@ -334,8 +365,8 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
 
                     <button
                       type="button"
-                      onClick={(e) => openPostModal(post, e.currentTarget)}
-                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50/85 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/60 text-xs font-semibold px-3 py-2 transition"
+                      onClick={() => openPostModal(post)}
+                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50/85 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/60 text-xs font-semibold px-3 py-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                     >
                       <span>Baca Selengkapnya</span>
                       <ArrowRight className="w-3.5 h-3.5 shrink-0" />
@@ -351,7 +382,7 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
               <button
                 type="button"
                 onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-                className="min-h-[44px] px-6 py-2.5 rounded-2xl bg-white border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-sm font-semibold text-slate-700 hover:text-emerald-800 shadow-xs transition"
+                className="min-h-[44px] px-6 py-2.5 rounded-2xl bg-white border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50 text-sm font-semibold text-slate-700 hover:text-emerald-800 shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 Muat Lebih Banyak ({(filteredPosts.length - displayedPosts.length).toLocaleString('id-ID')}{' '}
                 tersisa)
@@ -367,12 +398,20 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="berita-modal-title"
-          onClick={closePostModal}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5"
+          onPointerDown={(e) => {
+            backdropPointerDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+              closePostModal();
+            }
+            backdropPointerDownRef.current = false;
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5 overflow-y-auto overscroll-contain"
         >
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+            ref={modalRef}
+            className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto"
           >
             {/* Header Modal Sticky */}
             <div className="flex items-center justify-between gap-3 px-5 sm:px-7 py-3.5 border-b border-slate-100 bg-white/95 backdrop-blur shrink-0">
@@ -384,11 +423,10 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
                 {formatCategoryLabel(activePost.category)}
               </span>
               <button
-                ref={closeButtonRef}
                 type="button"
                 onClick={closePostModal}
                 aria-label="Tutup artikel"
-                className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition shrink-0"
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -396,7 +434,7 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
 
             {/* Body Modal Scrollable */}
             <div className="overflow-y-auto overscroll-contain flex-1">
-              {activeCoverUrl && !brokenImages[activePost.id] && (
+              {activeCoverUrl && !brokenImages[activeCoverKey] && (
                 <div className="relative aspect-video w-full bg-slate-100 overflow-hidden border-b border-slate-100">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -404,7 +442,7 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
                     alt={stripHtmlToPlainText(activePost.title) || 'Sampul Publikasi'}
                     decoding="async"
                     onError={() =>
-                      setBrokenImages((prev) => ({ ...prev, [activePost.id]: true }))
+                      setBrokenImages((prev) => ({ ...prev, [activeCoverKey]: true }))
                     }
                     className="w-full h-full object-cover"
                   />
@@ -468,8 +506,8 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
               {activeSlug ? (
                 <Link
                   href={`/berita/${encodeURIComponent(activeSlug)}`}
-                  onClick={() => setActivePost(null)}
-                  className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-800 text-slate-700 text-xs sm:text-sm font-semibold transition"
+                  onClick={closePostModal}
+                  className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-800 text-slate-700 text-xs sm:text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
                   <span>Buka Halaman Penuh</span>
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -480,7 +518,7 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
               <button
                 type="button"
                 onClick={closePostModal}
-                className="w-full sm:w-auto min-h-[42px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition"
+                className="w-full sm:w-auto min-h-[42px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 Tutup Artikel
               </button>

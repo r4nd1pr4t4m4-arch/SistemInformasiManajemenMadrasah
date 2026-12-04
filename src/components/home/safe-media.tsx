@@ -5,7 +5,12 @@ import { useState } from 'react';
 function isSafeImageSrc(rawUrl?: string | null): string | null {
   const trimmed = rawUrl?.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('/') || trimmed.startsWith('data:image/')) {
+  if (
+    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
+    /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+      trimmed
+    )
+  ) {
     return trimmed;
   }
   try {

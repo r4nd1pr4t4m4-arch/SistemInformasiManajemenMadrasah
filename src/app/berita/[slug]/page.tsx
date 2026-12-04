@@ -14,7 +14,7 @@ import {
 import { connection } from 'next/server';
 import { PublicShell } from '@/components/layout/public-shell';
 import { BeritaShareBar } from '@/components/berita/berita-share-bar';
-import { PostCoverImage } from '@/components/home/safe-media';
+import { BeritaCoverViewer } from '@/components/berita/berita-cover-viewer';
 import {
   getInstitutionSettings,
   getPostBySlug,
@@ -43,13 +43,17 @@ function normalizeSlug(raw: string): string {
 function getSafeOpenGraphImage(raw?: string | null): string | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('/')) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : null;
   } catch {
     return null;
   }
+}
+
+function stripAnchorTags(html: string): string {
+  return html.replace(/<\/?a\b[^>]*>/gi, '');
 }
 
 function formatCategoryLabel(category?: string | null): string {
@@ -80,6 +84,7 @@ function formatFullDate(raw?: string | null): string | null {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
+    timeZone: 'Asia/Jakarta',
   });
 }
 
@@ -91,6 +96,7 @@ function formatShortDate(raw?: string | null): string | null {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Asia/Jakarta',
   });
 }
 
@@ -146,6 +152,9 @@ async function BeritaDetailContent({ params }: PageProps) {
   await connection();
   const { slug: rawSlug } = await params;
   const slug = normalizeSlug(rawSlug);
+  if (!slug || slug.length > 200) {
+    notFound();
+  }
 
   const [post, recentPosts] = await Promise.all([
     getCachedPostBySlug(slug),
@@ -170,11 +179,17 @@ async function BeritaDetailContent({ params }: PageProps) {
       {/* Breadcrumb & Tombol Kembali */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0">
-          <Link href="/" className="hover:text-emerald-700 transition shrink-0 py-1">
+          <Link
+            href="/"
+            className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
             Beranda
           </Link>
           <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" aria-hidden="true" />
-          <Link href="/berita" className="hover:text-emerald-700 transition shrink-0 py-1">
+          <Link
+            href="/berita"
+            className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
             Berita
           </Link>
           <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" aria-hidden="true" />
@@ -185,7 +200,7 @@ async function BeritaDetailContent({ params }: PageProps) {
 
         <Link
           href="/berita"
-          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl text-xs font-semibold text-emerald-700 hover:text-emerald-800 bg-white/80 hover:bg-emerald-50/80 border border-slate-200/80 hover:border-emerald-200 transition shrink-0"
+          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl text-xs font-semibold text-emerald-700 hover:text-emerald-800 bg-white/80 hover:bg-emerald-50/80 border border-slate-200/80 hover:border-emerald-200 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
         >
           <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
           <span>Semua Berita</span>
@@ -193,14 +208,12 @@ async function BeritaDetailContent({ params }: PageProps) {
       </div>
 
       {/* Konten Artikel Utama */}
-      <article className="glass-card rounded-3xl overflow-hidden">
+      <article className="glass-card rounded-3xl overflow-hidden min-w-0">
         {post.cover_image_url && (
-          <div className="p-4 sm:p-6 pb-0">
-            <PostCoverImage
-              coverUrl={post.cover_image_url}
-              alt={plainTitle || 'Sampul Publikasi'}
-            />
-          </div>
+          <BeritaCoverViewer
+            coverUrl={post.cover_image_url}
+            alt={plainTitle || 'Sampul Publikasi'}
+          />
         )}
 
         <div className="p-5 sm:p-8 md:p-10 space-y-6">
@@ -254,7 +267,7 @@ async function BeritaDetailContent({ params }: PageProps) {
 
           {hasContent ? (
             <div
-              className="text-sm sm:text-base text-slate-700 leading-[1.8] rich-text-content"
+              className="text-sm sm:text-base text-slate-700 leading-[1.8] rich-text-content min-w-0 overflow-x-clip"
               dangerouslySetInnerHTML={{
                 __html: prepareRichTextHtmlForRender(post.content, 'block'),
               }}
@@ -269,7 +282,10 @@ async function BeritaDetailContent({ params }: PageProps) {
             <span className="text-xs font-semibold text-slate-500">
               Bagikan artikel ini:
             </span>
-            <BeritaShareBar title={plainTitle} />
+            <BeritaShareBar
+              title={plainTitle}
+              url={post.slug?.trim() ? `/berita/${encodeURIComponent(post.slug.trim())}` : undefined}
+            />
           </footer>
         </div>
       </article>
@@ -284,7 +300,7 @@ async function BeritaDetailContent({ params }: PageProps) {
             </h2>
             <Link
               href="/berita"
-              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 py-1 shrink-0"
+              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 min-h-[38px] px-2 rounded-lg shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
               <span>Lihat Semua</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -311,16 +327,18 @@ async function BeritaDetailContent({ params }: PageProps) {
                     <h3
                       className="text-sm font-bold text-slate-900 leading-snug line-clamp-2 [overflow-wrap:anywhere] group-hover:text-emerald-700 transition-colors rich-text-inline"
                       dangerouslySetInnerHTML={{
-                        __html: prepareRichTextHtmlForRender(item.title, 'inline-single'),
+                        __html: stripAnchorTags(
+                          prepareRichTextHtmlForRender(item.title, 'inline-single')
+                        ),
                       }}
                     />
-                    <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed [overflow-wrap:anywhere]">
+                    <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed [overflow-wrap:anywhere]">
                       {cleanPlainSnippet(item.excerpt || item.content, 110) ||
                         'Baca informasi selengkapnya.'}
                     </p>
                   </div>
 
-                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                     <span className="truncate">{shortDate || 'Publikasi'}</span>
                     <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 shrink-0">
                       <span>Baca</span>
@@ -348,23 +366,28 @@ function BeritaDetailSkeleton() {
         <div className="h-10 w-28 rounded-xl bg-slate-200/70" />
       </div>
 
-      <div className="glass-card rounded-3xl p-5 sm:p-8 md:p-10 space-y-6">
-        <div className="space-y-3">
-          <div className="h-6 w-24 rounded-full bg-emerald-100/80" />
-          <div className="h-8 w-5/6 rounded-xl bg-slate-200/80" />
-          <div className="h-8 w-2/3 rounded-xl bg-slate-200/70" />
-          <div className="flex flex-wrap gap-4 pt-1">
-            <div className="h-4 w-28 rounded bg-slate-200/70" />
-            <div className="h-4 w-36 rounded bg-slate-200/70" />
-            <div className="h-4 w-24 rounded bg-slate-200/70" />
-          </div>
+      <div className="glass-card rounded-3xl overflow-hidden">
+        <div className="p-4 sm:p-6 pb-0">
+          <div className="aspect-[16/9] w-full rounded-2xl bg-slate-200/70" />
         </div>
-        <div className="h-20 w-full rounded-r-xl bg-emerald-50/70" />
-        <div className="space-y-2.5">
-          <div className="h-4 w-full rounded bg-slate-200/70" />
-          <div className="h-4 w-full rounded bg-slate-200/70" />
-          <div className="h-4 w-11/12 rounded bg-slate-200/70" />
-          <div className="h-4 w-4/5 rounded bg-slate-200/70" />
+        <div className="p-5 sm:p-8 md:p-10 space-y-6">
+          <div className="space-y-3">
+            <div className="h-6 w-24 rounded-full bg-emerald-100/80" />
+            <div className="h-8 w-5/6 rounded-xl bg-slate-200/80" />
+            <div className="h-8 w-2/3 rounded-xl bg-slate-200/70" />
+            <div className="flex flex-wrap gap-4 pt-1">
+              <div className="h-4 w-28 rounded bg-slate-200/70" />
+              <div className="h-4 w-36 rounded bg-slate-200/70" />
+              <div className="h-4 w-24 rounded bg-slate-200/70" />
+            </div>
+          </div>
+          <div className="h-20 w-full rounded-r-xl bg-emerald-50/70" />
+          <div className="space-y-2.5">
+            <div className="h-4 w-full rounded bg-slate-200/70" />
+            <div className="h-4 w-full rounded bg-slate-200/70" />
+            <div className="h-4 w-11/12 rounded bg-slate-200/70" />
+            <div className="h-4 w-4/5 rounded bg-slate-200/70" />
+          </div>
         </div>
       </div>
     </div>

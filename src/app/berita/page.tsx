@@ -34,13 +34,16 @@ function BeritaSkeleton() {
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
         {[1, 2, 3].map((i) => (
-          <div key={i} className="modular-card rounded-3xl p-6 space-y-4 h-72 flex flex-col justify-between">
-            <div className="space-y-3">
-              <div className="h-5 w-24 rounded-full bg-emerald-100/70" />
-              <div className="h-6 w-4/5 rounded-lg bg-slate-200/80" />
-              <div className="h-16 w-full rounded-xl bg-slate-200/60" />
+          <div key={i} className="modular-card rounded-3xl overflow-hidden flex flex-col justify-between">
+            <div>
+              <div className="aspect-video w-full bg-slate-200/70" />
+              <div className="p-6 space-y-3">
+                <div className="h-5 w-24 rounded-full bg-emerald-100/70" />
+                <div className="h-6 w-4/5 rounded-lg bg-slate-200/80" />
+                <div className="h-14 w-full rounded-xl bg-slate-200/60" />
+              </div>
             </div>
-            <div className="space-y-3 pt-3 border-t border-slate-100">
+            <div className="px-6 pb-5 pt-3 border-t border-slate-100 space-y-3">
               <div className="flex justify-between">
                 <div className="h-3.5 w-24 rounded bg-slate-200/70" />
                 <div className="h-3.5 w-20 rounded bg-slate-200/70" />

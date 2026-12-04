@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import {
   AlertCircle,
@@ -617,6 +617,29 @@ export function SessionExpiredModal({
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(dialogRef, open);
 
+  useEffect(() => {
+    if (!open) return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && onDismiss) {
+        onDismiss();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      html.style.overflow = prevHtmlOverflow === 'hidden' ? '' : prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow === 'hidden' ? '' : prevBodyOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open, onDismiss]);
+
   if (!open) return null;
 
   return (
@@ -625,11 +648,16 @@ export function SessionExpiredModal({
       aria-modal="true"
       aria-labelledby="session-expired-title"
       aria-describedby="session-expired-desc"
-      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && onDismiss) {
+          onDismiss();
+        }
+      }}
+      className="fixed inset-0 z-[65] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
     >
       <div
         ref={dialogRef}
-        className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-slate-200 space-y-5"
+        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-7 shadow-2xl border border-slate-200 space-y-5 my-auto"
       >
         <div className="flex items-start gap-3.5">
           <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0">
@@ -660,14 +688,14 @@ export function SessionExpiredModal({
             <button
               type="button"
               onClick={onDismiss}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+              className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
             >
               Tutup
             </button>
           )}
           <Link
             href={loginHref}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-xs transition"
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-xs transition"
           >
             <KeyRound className="w-4 h-4" />
             <span>Masuk Kembali</span>

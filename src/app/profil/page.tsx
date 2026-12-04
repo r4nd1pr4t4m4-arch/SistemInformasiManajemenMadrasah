@@ -55,15 +55,22 @@ function getValidCoordinates(
   return { lat, lng };
 }
 
-function getSafeExternalUrl(raw?: string | null): string | null {
+function getSafeResourceUrl(raw?: string | null): string | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : null;
   } catch {
     return null;
   }
+}
+
+function clampCoord(value: number, min: number, max: number): string {
+  return Math.min(max, Math.max(min, value)).toFixed(6);
 }
 
 async function ProfilContent() {
@@ -81,10 +88,34 @@ async function ProfilContent() {
   const headName =
     school.headmaster_name?.trim() || school.head_title_label || 'Kepala Lembaga';
   const coords = getValidCoordinates(school.geofence_lat, school.geofence_lng);
-  const orgStructureUrl = getSafeExternalUrl(school.org_structure_url);
+  const orgStructureUrl = getSafeResourceUrl(school.org_structure_url);
+  const sectionLinks = [
+    { href: '#tentang', label: 'Tentang & Visi Misi' },
+    { href: '#sambutan', label: 'Sambutan' },
+    ...(leadership.length > 0 || orgStructureUrl
+      ? [{ href: '#struktur', label: 'Struktur Organisasi' }]
+      : []),
+    ...(coords ? [{ href: '#lokasi', label: 'Peta Lokasi' }] : []),
+    { href: '#sarana', label: 'Sarana & Prasarana' },
+  ];
 
   return (
     <>
+      {/* Quick Jump Section Navigation */}
+      <nav
+        aria-label="Navigasi Bagian Profil"
+        className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1"
+      >
+        {sectionLinks.map((item) => (
+          <a
+            key={item.href}
+            href={item.href}
+            className="inline-flex items-center min-h-[38px] px-3.5 py-1.5 rounded-full bg-white/90 hover:bg-emerald-50 border border-slate-200/90 hover:border-emerald-300 text-xs font-semibold text-slate-700 hover:text-emerald-800 whitespace-nowrap shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
+            {item.label}
+          </a>
+        ))}
+      </nav>
       {/* Identitas, Sejarah, Visi & Misi */}
       <section
         id="tentang"
@@ -136,7 +167,7 @@ async function ProfilContent() {
                 {school.history}
               </p>
             ) : (
-              <p className="text-sm text-slate-400 italic">
+              <p className="text-sm text-slate-500 italic">
                 Sejarah singkat lembaga belum ditambahkan.
               </p>
             )}
@@ -161,7 +192,7 @@ async function ProfilContent() {
                 Misi Lembaga
               </p>
               {missions.length === 0 ? (
-                <p className="text-sm text-slate-400 italic">Misi lembaga belum ditambahkan.</p>
+                <p className="text-sm text-slate-500 italic">Misi lembaga belum ditambahkan.</p>
               ) : (
                 <ul className="space-y-2.5">
                   {missions.map((m, i) => (
@@ -202,7 +233,7 @@ async function ProfilContent() {
             &ldquo;{school.headmaster_greeting}&rdquo;
           </p>
         ) : (
-          <p className="text-sm text-slate-400 italic">
+          <p className="text-sm text-slate-500 italic">
             Sambutan kepala lembaga belum ditambahkan.
           </p>
         )}
@@ -243,7 +274,7 @@ async function ProfilContent() {
                 href={orgStructureUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-xs font-semibold text-slate-700 hover:text-emerald-800 transition shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-xs font-semibold text-slate-700 hover:text-emerald-800 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <span>Lihat Bagan Organisasi</span>
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -302,7 +333,7 @@ async function ProfilContent() {
               )}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition shrink-0 w-full sm:w-auto"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition shrink-0 w-full sm:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
             >
               <span>Buka di Google Maps</span>
               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -314,12 +345,21 @@ async function ProfilContent() {
               width="100%"
               height="100%"
               loading="lazy"
+              sandbox="allow-scripts allow-same-origin"
               referrerPolicy="no-referrer-when-downgrade"
-              src={`https://www.openstreetmap.org/export/embed.html?bbox=${
-                coords.lng - 0.005
-              }%2C${coords.lat - 0.004}%2C${coords.lng + 0.005}%2C${
-                coords.lat + 0.004
-              }&layer=mapnik&marker=${coords.lat}%2C${coords.lng}`}
+              src={`https://www.openstreetmap.org/export/embed.html?bbox=${clampCoord(
+                coords.lng - 0.005,
+                -180,
+                180
+              )}%2C${clampCoord(coords.lat - 0.004, -90, 90)}%2C${clampCoord(
+                coords.lng + 0.005,
+                -180,
+                180
+              )}%2C${clampCoord(
+                coords.lat + 0.004,
+                -90,
+                90
+              )}&layer=mapnik&marker=${coords.lat.toFixed(6)}%2C${coords.lng.toFixed(6)}`}
             />
           </div>
         </section>

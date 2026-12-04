@@ -76,9 +76,12 @@ export function useInstitutionSettings(): InstitutionSettings {
 
   useEffect(() => {
     let mounted = true;
+    let requestSeq = 0;
+
     const load = () => {
+      const currentSeq = ++requestSeq;
       fetchInstitutionSettings().then((data) => {
-        if (!mounted) return;
+        if (!mounted || currentSeq !== requestSeq) return;
         setSchool(data);
       });
     };

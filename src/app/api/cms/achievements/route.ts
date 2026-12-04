@@ -5,6 +5,22 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 
+function isValidAchievementImageUrl(val: string | null | undefined): boolean {
+  if (!val || !val.trim()) return true;
+  const trimmed = val.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return true;
+  if (/^(?:gallery|cms-posts|avatars|ebooks|institution-logos)\//i.test(trimmed) && !trimmed.includes('..')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 const AchievementCreateSchema = z.object({
   title: z.string().trim().min(3, 'Judul prestasi minimal 3 karakter.'),
   level: z.enum(['SEKOLAH', 'KECAMATAN', 'KABUPATEN', 'PROVINSI', 'NASIONAL', 'INTERNASIONAL']),
@@ -12,7 +28,14 @@ const AchievementCreateSchema = z.object({
   participant_name: z.string().trim().min(2, 'Nama peserta / tim wajib diisi.'),
   achieved_at: z.string().trim().min(4, 'Tanggal prestasi wajib diisi.'),
   organizer: z.string().trim().optional().nullable(),
-  image_url: z.string().trim().optional().nullable(),
+  image_url: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .refine((val) => isValidAchievementImageUrl(val), {
+      message: 'URL gambar prestasi tidak valid.',
+    }),
   description: z.string().trim().optional().nullable(),
 });
 
@@ -74,7 +97,14 @@ export async function POST(request: Request) {
       .single();
 
     if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-    return NextResponse.json({ achievement: data });
+    return NextResponse.json({
+      achievement: data
+        ? {
+            ...data,
+            image_url: data.image_url ? toPublicMediaProxyUrl(data.image_url) : null,
+          }
+        : data,
+    });
   } catch {
     return NextResponse.json({ error: 'Gagal menambahkan data prestasi.' }, { status: 500 });
   }
@@ -116,7 +146,14 @@ export async function PATCH(request: Request) {
       .single();
 
     if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-    return NextResponse.json({ achievement: data });
+    return NextResponse.json({
+      achievement: data
+        ? {
+            ...data,
+            image_url: data.image_url ? toPublicMediaProxyUrl(data.image_url) : null,
+          }
+        : data,
+    });
   } catch {
     return NextResponse.json({ error: 'Gagal memperbarui data prestasi.' }, { status: 500 });
   }
@@ -130,8 +167,10 @@ export async function DELETE(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
-  const id = searchParams.get('id');
-  if (!id) return NextResponse.json({ error: 'ID prestasi wajib diisi.' }, { status: 400 });
+  const id = searchParams.get('id')?.trim() || '';
+  if (!z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'ID prestasi tidak valid.' }, { status: 400 });
+  }
 
   const supabase = createSupabaseAdminClient();
   const { error } = await supabase.from('achievements').delete().eq('id', id);

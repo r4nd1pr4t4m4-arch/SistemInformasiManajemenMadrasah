@@ -139,7 +139,7 @@ export function normalizeSafeImageUrl(rawUrl?: string | null, maxWidth = 1200): 
   }
 
   const proxied = toPublicMediaProxyUrl(trimmed);
-  if (proxied.startsWith('/')) return proxied;
+  if (proxied.startsWith('/') && !proxied.startsWith('//')) return proxied;
 
   return null;
 }

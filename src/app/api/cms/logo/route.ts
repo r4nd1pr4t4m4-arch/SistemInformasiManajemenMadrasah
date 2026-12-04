@@ -1,8 +1,9 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getR2ObjectBuffer, isR2Configured, uploadBufferToR2 } from '@/lib/storage/r2';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { enforceProxyRateLimit, isSafeR2Key } from '@/lib/storage/safe-file-proxy';
 
 const MAX_LOGO_BYTES = 2 * 1024 * 1024; // 2 MB
 
@@ -39,13 +40,22 @@ function extractLogoR2Key(rawUrl: string): string | null {
   return null;
 }
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
+  const rateLimitResponse = await enforceProxyRateLimit(request, 'cms-logo', {
+    ttlSeconds: 60,
+    maxRequests: 180,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitResponse) return rateLimitResponse;
+
   try {
-    const url = new URL(request.url);
-    const requestedKey = url.searchParams.get('key')?.trim() || '';
+    const requestedKey = request.nextUrl.searchParams.get('key')?.trim() || '';
 
     let rawLogoUrl = '';
-    if (requestedKey && requestedKey.startsWith('institution-logos/')) {
+    if (requestedKey) {
+      if (!isSafeR2Key(requestedKey, ['institution-logos/'])) {
+        return NextResponse.json({ error: 'Kunci logo tidak valid.' }, { status: 400 });
+      }
       rawLogoUrl = requestedKey;
     } else if (isSupabaseAdminConfigured()) {
       const supabase = createSupabaseAdminClient();
@@ -64,7 +74,10 @@ export async function GET(request: Request) {
     if (rawLogoUrl.startsWith('data:')) {
       const match = /^data:([^;]+);base64,(.+)$/.exec(rawLogoUrl);
       if (!match) return new NextResponse(null, { status: 404 });
-      const mime = match[1];
+      const mime = match[1].toLowerCase().trim();
+      if (!ALLOWED_MIMES.has(mime)) {
+        return new NextResponse(null, { status: 400 });
+      }
       const buf = Buffer.from(match[2], 'base64');
       return new NextResponse(buf, {
         headers: {
@@ -77,7 +90,7 @@ export async function GET(request: Request) {
     }
 
     const r2Key = extractLogoR2Key(rawLogoUrl);
-    if (r2Key && isR2Configured()) {
+    if (r2Key && isSafeR2Key(r2Key, ['institution-logos/']) && isR2Configured()) {
       const bytes = await getR2ObjectBuffer(r2Key);
       return new NextResponse(Buffer.from(bytes), {
         headers: {
@@ -108,10 +121,17 @@ export async function GET(request: Request) {
       if (!upstream.ok) {
         return new NextResponse(null, { status: 404 });
       }
+      const rawContentType = (upstream.headers.get('content-type') || 'image/png')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (!ALLOWED_MIMES.has(rawContentType)) {
+        return new NextResponse(null, { status: 415 });
+      }
       const buf = Buffer.from(await upstream.arrayBuffer());
       return new NextResponse(buf, {
         headers: {
-          'Content-Type': upstream.headers.get('content-type') || 'image/png',
+          'Content-Type': rawContentType,
           'Content-Security-Policy': "sandbox; default-src 'none'",
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, max-age=300, stale-while-revalidate=86400',

@@ -234,6 +234,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
     useState<BeforeInstallPromptEvent | null>(null);
   const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
   const [updatingSw, setUpdatingSw] = useState(false);
+  const updatingSwRef = useRef(false);
   const reloadingRef = useRef(false);
   const userRequestedUpdateRef = useRef(false);
 
@@ -460,8 +461,11 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
   }, [deferredPrompt]);
 
   const applySwUpdate = useCallback(() => {
+    if (updatingSwRef.current || reloadingRef.current) return;
+    updatingSwRef.current = true;
     userRequestedUpdateRef.current = true;
     if (!waitingWorker) {
+      reloadingRef.current = true;
       window.location.reload();
       return;
     }

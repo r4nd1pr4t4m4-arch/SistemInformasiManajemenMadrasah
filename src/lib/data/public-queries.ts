@@ -43,6 +43,9 @@ export async function getInstitutionSettings(): Promise<InstitutionSettings> {
       ...DEFAULT_INSTITUTION_SETTINGS,
       ...data,
       logo_url: normalizeInstitutionLogoUrl(data.logo_url),
+      hero_image_url: normalizeNullableMediaUrl(data.hero_image_url),
+      org_structure_url: normalizeNullableMediaUrl(data.org_structure_url),
+      headmaster_photo_url: normalizeNullableMediaUrl(data.headmaster_photo_url),
       mission: Array.isArray(data.mission) ? data.mission : [],
       social_links: data.social_links || {},
     };
@@ -321,9 +324,10 @@ export async function getPublicGalleryAndFacilities() {
 }
 
 export async function getPostBySlug(slug: string): Promise<PostItem | null> {
-  if (!slug) return null;
+  const cleanSlug = slug?.trim() || '';
+  if (!cleanSlug || cleanSlug.length > 200) return null;
   if (!isSupabaseAdminConfigured()) {
-    return DEFAULT_POSTS.find((p) => p.slug === slug) || null;
+    return DEFAULT_POSTS.find((p) => p.slug === cleanSlug) || null;
   }
 
   try {
@@ -331,7 +335,7 @@ export async function getPostBySlug(slug: string): Promise<PostItem | null> {
     const { data, error } = await supabase
       .from('posts')
       .select('id, title, slug, category, excerpt, content, cover_image_url, author_display_name, status, published_at')
-      .eq('slug', slug)
+      .eq('slug', cleanSlug)
       .eq('status', 'PUBLISHED')
       .maybeSingle();
 
@@ -384,7 +388,9 @@ export async function getPublicLeadershipStructure() {
     const supabase = createSupabaseAdminClient();
     const { data } = await supabase
       .from('teacher_additional_duties')
-      .select('id, teacher:teachers_staff(id, full_name, photo_url), duty_type:additional_duty_types(code, name)')
+      .select(
+        'id, teacher:teachers_staff(id, full_name, photo_url, is_active, show_in_public_directory), duty_type:additional_duty_types(code, name)'
+      )
       .eq('is_active', true);
 
     const leadershipKeywords = ['KEPALA', 'WAKA', 'OPERATOR', 'BENDAHARA', 'PERPUSTAKAAN', 'BK', 'OSIM', 'OSIS'];
@@ -394,7 +400,14 @@ export async function getPublicLeadershipStructure() {
     for (const row of data || []) {
       const teacher = Array.isArray(row.teacher) ? row.teacher[0] : row.teacher;
       const duty = Array.isArray(row.duty_type) ? row.duty_type[0] : row.duty_type;
-      if (!teacher?.full_name || !duty?.name) continue;
+      if (
+        !teacher?.full_name ||
+        teacher.is_active === false ||
+        teacher.show_in_public_directory === false ||
+        !duty?.name
+      ) {
+        continue;
+      }
       const upper = `${duty.code || ''} ${duty.name}`.toUpperCase();
       if (!leadershipKeywords.some((kw) => upper.includes(kw))) continue;
       const key = `${duty.name}::${teacher.id}`;

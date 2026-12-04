@@ -322,8 +322,7 @@ function AppStateMonitorInner() {
   }, []);
 
   const loginHref = `/login?next=${encodeURIComponent(pathname)}`;
-  const showSessionExpired =
-    sessionExpired && !pathname.startsWith('/login') && !pathname.startsWith('/reset-kata-sandi');
+  const showSessionExpired = sessionExpired && pathname.startsWith('/portal');
 
   return (
     <>

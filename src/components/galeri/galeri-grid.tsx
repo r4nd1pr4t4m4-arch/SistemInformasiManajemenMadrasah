@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { EmptyState, NoSearchResultState } from '@/components/ui/state-views';
 import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 export interface PublicGalleryItem {
   id: string;
@@ -33,7 +34,7 @@ function extractGoogleDriveId(url: string | null | undefined): string | null {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    if (!host.includes('drive.google.com') && !host.includes('docs.google.com')) return null;
+    if (host !== 'drive.google.com' && host !== 'docs.google.com') return null;
 
     const fileMatch = /\/file\/d\/([A-Za-z0-9_-]{10,})/.exec(parsed.pathname);
     if (fileMatch?.[1]) return fileMatch[1];
@@ -50,7 +51,12 @@ function getSafeMediaUrl(url: string | null | undefined): string | null {
   const trimmed = url?.trim();
   if (!trimmed) return null;
   const proxied = toPublicMediaProxyUrl(trimmed);
-  if (proxied.startsWith('/') || proxied.startsWith('data:video/')) return proxied;
+  if (
+    (proxied.startsWith('/') && !proxied.startsWith('//')) ||
+    /^data:video\/(?:mp4|webm|ogg|quicktime);base64,/i.test(proxied)
+  ) {
+    return proxied;
+  }
   try {
     const parsed = new URL(proxied);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? proxied : null;
@@ -62,7 +68,13 @@ function getSafeMediaUrl(url: string | null | undefined): string | null {
 function getSafeImageUrl(url: string | null | undefined): string | null {
   const trimmed = url?.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('data:image/')) return trimmed;
+  if (
+    /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
   const driveId = extractGoogleDriveId(trimmed);
   if (driveId) {
     return `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600`;
@@ -80,10 +92,16 @@ function extractYouTubeId(url: string | null | undefined): string | null {
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
     let candidate: string | null = null;
-    if (parsed.hostname.includes('youtu.be')) {
+    if (host === 'youtu.be' || host.endsWith('.youtu.be')) {
       candidate = parsed.pathname.slice(1).split('/')[0] || null;
-    } else if (parsed.hostname.includes('youtube.com')) {
+    } else if (
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host === 'youtube-nocookie.com' ||
+      host.endsWith('.youtube-nocookie.com')
+    ) {
       const v = parsed.searchParams.get('v');
       if (v) {
         candidate = v;
@@ -131,6 +149,7 @@ function formatEventDate(dateStr: string | null | undefined): string {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Asia/Jakarta',
   });
 }
 
@@ -157,8 +176,8 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({});
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const backdropPointerDownRef = useRef(false);
 
   const mediaTypeEntries = useMemo(() => {
     const counts = new Map<string, number>();
@@ -198,32 +217,41 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
   }, [activeId, filteredGallery]);
 
   const activeItem = activeIndex >= 0 ? filteredGallery[activeIndex] : null;
+  const isLightboxOpen = Boolean(activeItem);
   const canNavigatePrev = activeIndex > 0;
   const canNavigateNext = activeIndex >= 0 && activeIndex < filteredGallery.length - 1;
 
-  function openLightbox(item: PublicGalleryItem, buttonEl: HTMLButtonElement | null) {
-    triggerRef.current = buttonEl;
+  useFocusTrap(modalRef, isLightboxOpen);
+
+  function openLightbox(item: PublicGalleryItem) {
     setActiveId(item.id);
   }
 
   function closeLightbox() {
     setActiveId(null);
-    requestAnimationFrame(() => {
-      triggerRef.current?.focus();
-    });
   }
 
+  // Kunci scroll halaman hanya berdasarkan status buka/tutup modal (tidak reset saat navigasi Prev/Next)
   useEffect(() => {
-    if (!activeItem) return;
-    requestAnimationFrame(() => {
-      closeButtonRef.current?.focus();
-    });
+    if (!isLightboxOpen) return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+
+    return () => {
+      html.style.overflow = prevHtmlOverflow === 'hidden' ? '' : prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow === 'hidden' ? '' : prevBodyOverflow;
+    };
+  }, [isLightboxOpen]);
+
+  useEffect(() => {
+    if (!isLightboxOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setActiveId(null);
-        requestAnimationFrame(() => {
-          triggerRef.current?.focus();
-        });
       } else if (e.key === 'ArrowLeft' && activeIndex > 0) {
         setActiveId(filteredGallery[activeIndex - 1].id);
       } else if (e.key === 'ArrowRight' && activeIndex < filteredGallery.length - 1) {
@@ -232,7 +260,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeItem, activeIndex, filteredGallery]);
+  }, [isLightboxOpen, activeIndex, filteredGallery]);
 
   if (gallery.length === 0) {
     return (
@@ -291,7 +319,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                   setVisibleCount(PAGE_SIZE);
                 }}
                 aria-label="Hapus pencarian"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -317,7 +345,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                 setSelectedType('ALL');
                 setVisibleCount(PAGE_SIZE);
               }}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+              className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-semibold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                 effectiveType === 'ALL'
                   ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
                   : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
@@ -335,7 +363,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                   setSelectedType(type);
                   setVisibleCount(PAGE_SIZE);
                 }}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-semibold border uppercase tracking-wide transition ${
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-semibold border uppercase tracking-wide transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   effectiveType === type
                     ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
@@ -371,7 +399,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
             {displayedGallery.map((item) => {
               const previewUrl = resolvePreviewUrl(item);
               const showPreview = Boolean(previewUrl) && !brokenUrls[previewUrl!];
-              const isVideo = item.media_type !== 'FOTO';
+              const isVideo = !isPhotoMediaType(item.media_type);
               const dateLabel = formatEventDate(item.event_date);
               const safeMediaUrl = getSafeMediaUrl(item.media_url);
 
@@ -383,8 +411,8 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                   <div className="flex-1 flex flex-col min-w-0">
                     <button
                       type="button"
-                      onClick={(e) => openLightbox(item, e.currentTarget)}
-                      className="relative aspect-video w-full bg-slate-100 overflow-hidden group text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                      onClick={() => openLightbox(item)}
+                      className="relative aspect-video w-full bg-slate-100 overflow-hidden group text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500"
                       aria-label={`Lihat pratinjau ${item.title}`}
                     >
                       {showPreview && previewUrl ? (
@@ -454,8 +482,8 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                   <div className="px-5 pb-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={(e) => openLightbox(item, e.currentTarget)}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50/80 hover:bg-emerald-100 text-xs font-semibold text-emerald-800 transition"
+                      onClick={() => openLightbox(item)}
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-emerald-50/80 hover:bg-emerald-100 text-xs font-semibold text-emerald-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                     >
                       Lihat Pratinjau
                     </button>
@@ -464,7 +492,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                         href={safeMediaUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[38px] px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-emerald-700 hover:bg-slate-50 transition"
+                        className="min-h-[40px] px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-emerald-700 hover:bg-slate-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                       >
                         <span>Buka Media</span>
                         <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -497,12 +525,20 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="galeri-modal-title"
-          onClick={closeLightbox}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-3 sm:p-5"
+          onPointerDown={(e) => {
+            backdropPointerDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+              closeLightbox();
+            }
+            backdropPointerDownRef.current = false;
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-3 sm:p-5 overflow-y-auto overscroll-contain"
         >
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl max-h-[90dvh] flex flex-col rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+            ref={modalRef}
+            className="w-full max-w-3xl max-h-[90dvh] flex flex-col rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto"
           >
             {/* Header Modal Sticky */}
             <div className="p-4 sm:p-5 border-b border-slate-100 flex items-start justify-between gap-3 bg-white shrink-0">
@@ -510,14 +546,14 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`inline-block text-[11px] font-semibold uppercase px-2.5 py-0.5 rounded-full border ${
-                      activeItem.media_type !== 'FOTO'
+                      !activeIsPhoto
                         ? 'bg-rose-50 text-rose-700 border-rose-200/80'
                         : 'bg-sky-50 text-sky-700 border-sky-200/80'
                     }`}
                   >
                     {formatMediaType(activeItem.media_type)}
                   </span>
-                  <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                  <span className="text-[11px] font-medium text-slate-500 tabular-nums">
                     {activeIndex + 1} / {filteredGallery.length}
                   </span>
                 </div>
@@ -529,11 +565,10 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                 </h3>
               </div>
               <button
-                ref={closeButtonRef}
                 type="button"
                 onClick={closeLightbox}
                 aria-label="Tutup pratinjau media"
-                className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition shrink-0"
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -548,6 +583,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                       key={activeYouTubeId}
                       src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(activeYouTubeId)}`}
                       title={activeItem.title || 'Video YouTube'}
+                      referrerPolicy="strict-origin-when-cross-origin"
                       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                       allowFullScreen
                       className="w-full h-full border-0"
@@ -574,6 +610,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                       key={activeDriveId}
                       src={`https://drive.google.com/file/d/${encodeURIComponent(activeDriveId)}/preview`}
                       title={activeItem.title || 'Video Dokumentasi'}
+                      referrerPolicy="strict-origin-when-cross-origin"
                       allow="autoplay; fullscreen"
                       allowFullScreen
                       className="w-full h-full border-0"
@@ -624,7 +661,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                     if (canNavigatePrev) setActiveId(filteredGallery[activeIndex - 1].id);
                   }}
                   aria-label="Media sebelumnya"
-                  className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition disabled:opacity-40"
+                  className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
                   <ChevronLeft className="w-4 h-4 shrink-0" />
                   <span className="hidden sm:inline">Sebelumnya</span>
@@ -636,7 +673,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                     if (canNavigateNext) setActiveId(filteredGallery[activeIndex + 1].id);
                   }}
                   aria-label="Media berikutnya"
-                  className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition disabled:opacity-40"
+                  className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 transition disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
                   <span className="hidden sm:inline">Berikutnya</span>
                   <ChevronRight className="w-4 h-4 shrink-0" />
@@ -649,7 +686,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                     href={activeSafeMediaUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
                   >
                     <span>Buka Media</span>
                     <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -658,7 +695,7 @@ export function GaleriGrid({ gallery }: { gallery: PublicGalleryItem[] }) {
                 <button
                   type="button"
                   onClick={closeLightbox}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
                   Tutup
                 </button>

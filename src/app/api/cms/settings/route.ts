@@ -5,7 +5,40 @@ import { decimalNumber } from '@/lib/validation/decimal-schema';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getInstitutionSettings } from '@/lib/data/public-queries';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
+import { getCurrentUserWithRoles } from '@/lib/auth/session';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import type { InstitutionSettings } from '@/types/database';
+
+function toPublicInstitutionSettings(settings: InstitutionSettings) {
+  return {
+    id: settings.id,
+    institution_type: settings.institution_type,
+    name: settings.name,
+    short_name: settings.short_name,
+    npsn: settings.npsn,
+    nsm: settings.nsm,
+    accreditation: settings.accreditation,
+    accreditation_year: settings.accreditation_year,
+    student_org_label: settings.student_org_label,
+    head_title_label: settings.head_title_label,
+    logo_url: settings.logo_url,
+    hero_image_url: settings.hero_image_url,
+    history: settings.history,
+    vision: settings.vision,
+    mission: settings.mission,
+    org_structure_url: settings.org_structure_url,
+    headmaster_name: settings.headmaster_name,
+    headmaster_photo_url: settings.headmaster_photo_url,
+    headmaster_greeting: settings.headmaster_greeting,
+    address: settings.address,
+    phone: settings.phone,
+    whatsapp: settings.whatsapp,
+    email: settings.email,
+    website_url: settings.website_url,
+    google_maps_embed_url: settings.google_maps_embed_url,
+    social_links: settings.social_links,
+  };
+}
 
 const SettingsUpdateSchema = z.object({
   institution_type: z.enum(['MADRASAH', 'SEKOLAH']),
@@ -41,8 +74,13 @@ const SettingsUpdateSchema = z.object({
 
 export async function GET() {
   await connection();
-  const settings = await getInstitutionSettings();
-  return NextResponse.json({ settings });
+  const [settings, session] = await Promise.all([
+    getInstitutionSettings(),
+    getCurrentUserWithRoles().catch(() => null),
+  ]);
+  return NextResponse.json({
+    settings: session ? settings : toPublicInstitutionSettings(settings),
+  });
 }
 
 export async function PATCH(request: Request) {

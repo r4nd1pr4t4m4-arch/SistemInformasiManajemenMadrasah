@@ -20,6 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import type { PublicTeacherItem } from './direktori-view';
+import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 interface TeacherProfileModalProps {
   teacher: PublicTeacherItem;
@@ -30,12 +32,15 @@ interface TeacherProfileModalProps {
 }
 
 function getSafeImageUrl(url: string | null | undefined): string | null {
+  return normalizeSafeImageUrl(url, 1200);
+}
+
+function getSafeExternalHttpUrl(url: string | null | undefined): string | null {
   const trimmed = url?.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('/') || trimmed.startsWith('data:image/')) return trimmed;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null;
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
   } catch {
     return null;
   }
@@ -56,10 +61,12 @@ async function copyTextSafely(text: string): Promise<boolean> {
     textarea.value = text;
     textarea.setAttribute('readonly', '');
     textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
     textarea.style.opacity = '0';
     textarea.style.pointerEvents = 'none';
     document.body.appendChild(textarea);
-    textarea.focus();
+    textarea.focus({ preventScroll: true });
     textarea.select();
     const ok = document.execCommand('copy');
     document.body.removeChild(textarea);
@@ -95,8 +102,12 @@ function formatJoinInfo(joinDate: string | null | undefined): {
   const formatted = parsed.toLocaleDateString('id-ID', {
     month: 'short',
     year: 'numeric',
+    timeZone: 'Asia/Jakarta',
   });
   const now = new Date();
+  if (parsed.getTime() > now.getTime()) {
+    return { label: formatted, tenure: null };
+  }
   let years = now.getFullYear() - parsed.getFullYear();
   const monthDiff = now.getMonth() - parsed.getMonth();
   if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < parsed.getDate())) {
@@ -117,7 +128,11 @@ function formatHistoryPeriod(
     if (!val) return '';
     const d = new Date(val);
     if (Number.isNaN(d.getTime())) return val.slice(0, 4);
-    return d.toLocaleDateString('id-ID', { month: 'short', year: 'numeric' });
+    return d.toLocaleDateString('id-ID', {
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'Asia/Jakarta',
+    });
   };
   const start = formatPart(startDate);
   const end = endDate ? formatPart(endDate) : 'Sekarang';
@@ -133,13 +148,13 @@ export function TeacherProfileModal({
   onOpenAbstract,
 }: TeacherProfileModalProps) {
   const [copiedId, setCopiedId] = useState(false);
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const backdropPointerDownRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useFocusTrap(modalRef, true);
+
   useEffect(() => {
-    requestAnimationFrame(() => {
-      closeButtonRef.current?.focus();
-    });
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
     }
@@ -151,6 +166,7 @@ export function TeacherProfileModal({
   }, [onClose]);
 
   const safePhotoUrl = getSafeImageUrl(teacher.photo_url);
+  const safeArticleUrl = getSafeExternalHttpUrl(teacher.thesis_article_url);
   const showPhoto = Boolean(safePhotoUrl) && !photoBroken;
   const hasAbstract = Boolean(
     (teacher.thesis_title || '').trim() || (teacher.thesis_abstract || '').trim()
@@ -185,15 +201,23 @@ export function TeacherProfileModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5 overflow-y-auto overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-labelledby="teacher-profile-modal-title"
-      onClick={onClose}
+      onPointerDown={(e) => {
+        backdropPointerDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+          onClose();
+        }
+        backdropPointerDownRef.current = false;
+      }}
     >
       <div
-        className="w-full max-w-2xl rounded-3xl bg-white shadow-2xl overflow-hidden border border-slate-200/90 flex flex-col max-h-[90dvh]"
-        onClick={(e) => e.stopPropagation()}
+        ref={modalRef}
+        className="w-full max-w-2xl rounded-3xl bg-white shadow-2xl overflow-hidden border border-slate-200/90 flex flex-col max-h-[90dvh] my-auto"
       >
         {/* Header Hero */}
         <div className="relative bg-gradient-to-br from-emerald-800 via-emerald-700 to-teal-700 text-white px-5 sm:px-7 pt-6 pb-6 shrink-0 overflow-hidden">
@@ -207,11 +231,10 @@ export function TeacherProfileModal({
           />
 
           <button
-            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             aria-label="Tutup modal profil singkat"
-            className="absolute top-3.5 right-3.5 z-10 min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl text-emerald-100 hover:text-white hover:bg-white/15 transition"
+            className="absolute top-3.5 right-3.5 z-10 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-emerald-100 hover:text-white hover:bg-white/15 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             <X className="w-5 h-5" />
           </button>
@@ -281,7 +304,7 @@ export function TeacherProfileModal({
             {/* Identitas NIP / NUPTK */}
             <div className="rounded-2xl bg-white border border-slate-200/80 p-3.5 shadow-2xs space-y-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <IdCard className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   <span>{primaryIdentifier ? primaryIdentifier.label : 'Identitas'}</span>
                 </span>
@@ -291,7 +314,7 @@ export function TeacherProfileModal({
                     onClick={() => void handleCopyIdentifier(primaryIdentifier.value)}
                     title={`Salin ${primaryIdentifier.label}`}
                     aria-label={`Salin ${primaryIdentifier.label}`}
-                    className="min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                   >
                     {copiedId ? (
                       <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -313,7 +336,7 @@ export function TeacherProfileModal({
 
             {/* Masa Pengabdian */}
             <div className="rounded-2xl bg-white border border-slate-200/80 p-3.5 shadow-2xs space-y-1 min-w-0">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 <span>Bergabung</span>
               </span>
@@ -325,7 +348,7 @@ export function TeacherProfileModal({
 
             {/* Kualifikasi Akademik */}
             <div className="rounded-2xl bg-white border border-slate-200/80 p-3.5 shadow-2xs space-y-1 min-w-0">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <GraduationCap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 <span>Pendidikan</span>
               </span>
@@ -369,7 +392,7 @@ export function TeacherProfileModal({
 
               {subjectGroups.length > 0 && (
                 <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-slate-400 mr-1">Rumpun:</span>
+                  <span className="text-[11px] font-medium text-slate-500 mr-1">Rumpun:</span>
                   {subjectGroups.map((group, idx) => (
                     <span
                       key={`${group}-${idx}`}
@@ -383,7 +406,7 @@ export function TeacherProfileModal({
 
               {taughtClasses.length > 0 && (
                 <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-slate-400 mr-1">Kelas:</span>
+                  <span className="text-[11px] font-medium text-slate-500 mr-1">Kelas:</span>
                   {taughtClasses.map((cls, idx) => (
                     <span
                       key={`${cls}-${idx}`}
@@ -486,23 +509,22 @@ export function TeacherProfileModal({
                 <button
                   type="button"
                   onClick={() => onOpenAbstract(teacher)}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition shadow-2xs"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
                 >
                   <FileText className="w-3.5 h-3.5 shrink-0" />
                   <span>Baca Abstrak Lengkap</span>
                 </button>
-                {teacher.thesis_article_url &&
-                  /^https?:\/\//i.test(teacher.thesis_article_url.trim()) && (
-                    <a
-                      href={teacher.thesis_article_url.trim()}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-emerald-800 text-xs font-semibold hover:bg-emerald-50 transition"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      <span>Artikel Ilmiah</span>
-                    </a>
-                  )}
+                {safeArticleUrl && (
+                  <a
+                    href={safeArticleUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-emerald-800 text-xs font-semibold hover:bg-emerald-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <span>Artikel Ilmiah</span>
+                  </a>
+                )}
               </div>
             </div>
           )}
@@ -523,7 +545,7 @@ export function TeacherProfileModal({
                       <p className="text-xs sm:text-sm font-bold text-slate-800 [overflow-wrap:anywhere]">
                         {item.position_title}
                       </p>
-                      <span className="text-[11px] font-medium text-slate-400 tabular-nums shrink-0">
+                      <span className="text-[11px] font-medium text-slate-500 tabular-nums shrink-0">
                         {formatHistoryPeriod(item.start_date, item.end_date)}
                       </span>
                     </div>
@@ -541,7 +563,7 @@ export function TeacherProfileModal({
 
         {/* Footer */}
         <div className="px-5 sm:px-6 py-3.5 border-t border-slate-100 bg-white flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-          <span className="text-[11px] text-slate-400 hidden sm:inline">
+          <span className="text-[11px] text-slate-500 hidden sm:inline">
             Direktori Resmi GTK &bull; Informasi Publik
           </span>
           <div className="flex items-center gap-2.5 w-full sm:w-auto sm:ml-auto">
@@ -549,7 +571,7 @@ export function TeacherProfileModal({
               <button
                 type="button"
                 onClick={() => onOpenAbstract(teacher)}
-                className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-xs sm:text-sm font-semibold text-emerald-800 hover:bg-emerald-100 transition"
+                className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-xs sm:text-sm font-semibold text-emerald-800 hover:bg-emerald-100 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <FileText className="w-4 h-4 shrink-0" />
                 <span>Abstrak Skripsi</span>
@@ -558,7 +580,7 @@ export function TeacherProfileModal({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 sm:flex-none min-h-[40px] px-5 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition"
+              className="flex-1 sm:flex-none min-h-[40px] px-5 py-2 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
             >
               Tutup
             </button>

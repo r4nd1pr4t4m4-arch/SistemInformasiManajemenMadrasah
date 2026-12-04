@@ -20,10 +20,12 @@ async function copyTextSafely(text: string): Promise<boolean> {
     textarea.value = text;
     textarea.setAttribute('readonly', '');
     textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
     textarea.style.opacity = '0';
     textarea.style.pointerEvents = 'none';
     document.body.appendChild(textarea);
-    textarea.focus();
+    textarea.focus({ preventScroll: true });
     textarea.select();
     const ok = document.execCommand('copy');
     document.body.removeChild(textarea);
@@ -35,6 +37,7 @@ async function copyTextSafely(text: string): Promise<boolean> {
 
 export function BeritaShareBar({ title, url }: { title: string; url?: string }) {
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [copying, setCopying] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -44,26 +47,41 @@ export function BeritaShareBar({ title, url }: { title: string; url?: string }) 
   }, []);
 
   function getTargetUrl(): string {
-    if (url) {
-      if (typeof window !== 'undefined' && url.startsWith('/')) {
-        return `${window.location.origin}${url}`;
+    if (typeof window === 'undefined') return '';
+    const raw = url?.trim();
+    if (raw) {
+      if (raw.startsWith('/') && !raw.startsWith('//')) {
+        return `${window.location.origin}${raw}`;
       }
-      return url;
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.toString();
+        }
+      } catch {
+        return window.location.href;
+      }
     }
-    return typeof window !== 'undefined' ? window.location.href : '';
+    return window.location.href;
   }
 
   async function handleCopy() {
+    if (copying) return;
     const targetUrl = getTargetUrl();
     if (!targetUrl) return;
 
-    const ok = await copyTextSafely(targetUrl);
-    setCopyStatus(ok ? 'copied' : 'failed');
+    setCopying(true);
+    try {
+      const ok = await copyTextSafely(targetUrl);
+      setCopyStatus(ok ? 'copied' : 'failed');
 
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      setCopyStatus('idle');
-    }, 2500);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        setCopyStatus('idle');
+      }, 2500);
+    } finally {
+      setCopying(false);
+    }
   }
 
   function handleWhatsAppShare() {
@@ -78,7 +96,7 @@ export function BeritaShareBar({ title, url }: { title: string; url?: string }) 
       <button
         type="button"
         onClick={handleWhatsAppShare}
-        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
       >
         <Share2 className="w-3.5 h-3.5 shrink-0" />
         <span>Bagikan ke WhatsApp</span>
@@ -87,7 +105,7 @@ export function BeritaShareBar({ title, url }: { title: string; url?: string }) 
         type="button"
         onClick={() => void handleCopy()}
         aria-live="polite"
-        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 text-slate-700 text-xs font-semibold transition"
+        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 text-slate-700 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
       >
         {copyStatus === 'copied' ? (
           <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />

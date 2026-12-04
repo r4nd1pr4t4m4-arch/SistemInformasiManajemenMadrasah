@@ -12,7 +12,10 @@ function isValidCoverUrl(val: string | null | undefined): boolean {
   if (!val) return true;
   const trimmed = val.trim();
   if (!trimmed) return true;
-  return /^https?:\/\//i.test(trimmed) || trimmed.startsWith('/');
+  return (
+    /^https?:\/\//i.test(trimmed) ||
+    (trimmed.startsWith('/') && !trimmed.startsWith('//'))
+  );
 }
 
 const CreatePostSchema = z.object({
@@ -225,9 +228,9 @@ export async function DELETE(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
-  const id = searchParams.get('id');
-  if (!id) {
-    return NextResponse.json({ error: 'ID artikel wajib diisi.' }, { status: 400 });
+  const id = searchParams.get('id')?.trim() || '';
+  if (!z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'ID artikel tidak valid.' }, { status: 400 });
   }
 
   const supabase = createSupabaseAdminClient();

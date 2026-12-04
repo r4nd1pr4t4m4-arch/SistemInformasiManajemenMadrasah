@@ -56,6 +56,11 @@ const FACILITY_CONDITION_META: Record<
   },
 };
 
+function toSafeNonNegativeInt(value: unknown): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
+}
+
 function formatPublishedDate(value: string | null): string {
   if (!value) return '';
   const timestamp = Date.parse(value);
@@ -64,7 +69,12 @@ function formatPublishedDate(value: string | null): string {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Asia/Jakarta',
   });
+}
+
+function stripAnchorTags(html: string): string {
+  return html.replace(/<\/?a\b[^>]*>/gi, '');
 }
 
 function extractPlainExcerpt(
@@ -76,8 +86,7 @@ function extractPlainExcerpt(
   if (!raw) {
     return 'Baca informasi selengkapnya di halaman publikasi resmi lembaga.';
   }
-  const cleaned = raw
-    .replace(/<[^>]*>/g, ' ')
+  const cleaned = stripHtmlToPlainText(raw)
     .replace(/[#*_`>~]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -160,7 +169,7 @@ async function HeadmasterCard() {
 
       <div className="relative">
         <Quote className="w-5 h-5 text-emerald-300/80 mb-1.5" aria-hidden="true" />
-        <p className="text-sm text-slate-600 leading-relaxed [overflow-wrap:anywhere]">
+        <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">
           &ldquo;{greeting}&rdquo;
         </p>
       </div>
@@ -211,35 +220,35 @@ async function InstitutionStatsStrip() {
   const items = [
     {
       label: 'Siswa Aktif',
-      value: Math.max(0, Number(stats.students ?? 0)),
+      value: toSafeNonNegativeInt(stats.students),
       accent: 'text-emerald-700',
       iconBg: 'bg-emerald-50 text-emerald-600 border-emerald-100',
       Icon: Users,
     },
     {
       label: 'GTK & Pengajar',
-      value: Math.max(0, Number(stats.teachers ?? 0)),
+      value: toSafeNonNegativeInt(stats.teachers),
       accent: 'text-sky-700',
       iconBg: 'bg-sky-50 text-sky-600 border-sky-100',
       Icon: UserCheck,
     },
     {
       label: 'Rombongan Belajar',
-      value: Math.max(0, Number(stats.classrooms ?? 0)),
+      value: toSafeNonNegativeInt(stats.classrooms),
       accent: 'text-indigo-700',
       iconBg: 'bg-indigo-50 text-indigo-600 border-indigo-100',
       Icon: Layers,
     },
     {
       label: 'Koleksi E-Library',
-      value: Math.max(0, Number(stats.ebooks ?? 0)),
+      value: toSafeNonNegativeInt(stats.ebooks),
       accent: 'text-amber-700',
       iconBg: 'bg-amber-50 text-amber-600 border-amber-100',
       Icon: BookOpen,
     },
     {
       label: 'Alumni Terdata',
-      value: Math.max(0, Number(stats.alumni ?? 0)),
+      value: toSafeNonNegativeInt(stats.alumni),
       accent: 'text-teal-700',
       iconBg: 'bg-teal-50 text-teal-600 border-teal-100',
       Icon: Landmark,
@@ -322,7 +331,7 @@ async function ProfileVisionContent() {
         <h2 className="text-xl sm:text-2xl font-bold text-slate-900 [overflow-wrap:anywhere]">
           Mengenal {school.name || 'Lembaga Kami'}
         </h2>
-        <p className="text-slate-600 leading-relaxed text-sm md:text-base [overflow-wrap:anywhere] text-left sm:text-justify">
+        <p className="text-slate-600 leading-relaxed text-sm md:text-base whitespace-pre-line [overflow-wrap:anywhere] text-left sm:text-justify">
           {school.history || 'Informasi sejarah singkat lembaga belum ditambahkan.'}
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 pt-2">
@@ -442,7 +451,7 @@ async function LatestPosts() {
                 {formattedDate && (
                   <time
                     dateTime={post.published_at || undefined}
-                    className="text-[11px] font-medium text-slate-400 shrink-0"
+                    className="text-[11px] font-medium text-slate-500 shrink-0"
                   >
                     {formattedDate}
                   </time>
@@ -451,7 +460,9 @@ async function LatestPosts() {
               <h3
                 className="font-bold text-slate-900 leading-snug [overflow-wrap:anywhere] group-hover:text-emerald-700 transition-colors rich-text-inline"
                 dangerouslySetInnerHTML={{
-                  __html: prepareRichTextHtmlForRender(post.title, 'inline-single'),
+                  __html: stripAnchorTags(
+                    prepareRichTextHtmlForRender(post.title, 'inline-single')
+                  ),
                 }}
               />
               <p className="text-sm text-slate-600 line-clamp-3 leading-relaxed [overflow-wrap:anywhere]">
@@ -502,7 +513,7 @@ async function FacilitiesHighlightContent() {
             label: f.condition || 'Baik',
             badgeClass: 'bg-slate-100 text-slate-700 border-slate-200/70',
           };
-          const unitCount = Math.max(0, Number(f.quantity ?? 0));
+          const unitCount = toSafeNonNegativeInt(f.quantity);
 
           return (
             <div
@@ -511,7 +522,7 @@ async function FacilitiesHighlightContent() {
             >
               <div className="flex items-start justify-between gap-2">
                 <h3 className="font-bold text-slate-900 text-sm leading-snug min-w-0 [overflow-wrap:anywhere]">
-                  {f.name}
+                  {f.name?.trim() || 'Fasilitas Lembaga'}
                 </h3>
                 <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 shrink-0 tabular-nums">
                   {unitCount.toLocaleString('id-ID')} Unit
@@ -570,6 +581,7 @@ function LatestPostsSkeleton() {
           className="modular-card rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-4"
         >
           <div className="space-y-3">
+            <div className="aspect-[16/9] w-full rounded-2xl bg-slate-200/70 animate-pulse" />
             <div className="h-6 w-24 rounded-full bg-emerald-50 animate-pulse" />
             <div className="h-5 w-full rounded bg-slate-200 animate-pulse" />
             <div className="space-y-2">
@@ -604,27 +616,60 @@ async function FooterContent() {
       </div>
       <nav
         aria-label="Navigasi Footer"
-        className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-slate-600 shrink-0"
+        className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-slate-600 shrink-0"
       >
-        <Link href="/profil" className="py-1 hover:text-emerald-700 transition">
+        <Link
+          href="/profil"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
           Profil
         </Link>
-        <Link href="/berita" className="py-1 hover:text-emerald-700 transition">
+        <Link
+          href="/berita"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
           Berita
         </Link>
-        <Link href="/galeri" className="py-1 hover:text-emerald-700 transition">
+        <Link
+          href="/galeri"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
           Galeri
         </Link>
-        <Link href="/e-library" className="py-1 hover:text-emerald-700 transition">
+        <Link
+          href="/direktori"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
+          Direktori
+        </Link>
+        <Link
+          href="/e-library"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
           E-Library
         </Link>
-        <Link href="/ppdb" className="py-1 hover:text-emerald-700 transition">
+        <Link
+          href="/persuratan-publik"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
+          Drop-Box Surat
+        </Link>
+        <Link
+          href="/ppdb"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
           PPDB
         </Link>
-        <Link href="/verifikasi" className="py-1 hover:text-emerald-700 transition">
+        <Link
+          href="/verifikasi"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
           Verifikasi
         </Link>
-        <Link href="/kontak" className="py-1 hover:text-emerald-700 transition">
+        <Link
+          href="/kontak"
+          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
           Kontak
         </Link>
       </nav>
@@ -733,7 +778,7 @@ export default function HomePage() {
               </div>
               <Link
                 href="/profil"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-800 py-1 w-fit"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-2 -mx-2 rounded-lg text-xs sm:text-sm font-semibold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50/70 transition w-fit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
                 <span>Jelajahi Profil &amp; Informasi</span>
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
@@ -757,7 +802,7 @@ export default function HomePage() {
               </div>
               <Link
                 href="/portal"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 hover:text-sky-800 py-1 w-fit"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-2 -mx-2 rounded-lg text-xs sm:text-sm font-semibold text-sky-700 hover:text-sky-800 hover:bg-sky-50/70 transition w-fit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
               >
                 <span>Masuk Portal Akademik</span>
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
@@ -783,7 +828,7 @@ export default function HomePage() {
               </div>
               <Link
                 href="/persuratan-publik"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 hover:text-amber-800 py-1 w-fit"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-2 -mx-2 rounded-lg text-xs sm:text-sm font-semibold text-amber-700 hover:text-amber-800 hover:bg-amber-50/70 transition w-fit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
               >
                 <span>Akses Layanan Persuratan</span>
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />

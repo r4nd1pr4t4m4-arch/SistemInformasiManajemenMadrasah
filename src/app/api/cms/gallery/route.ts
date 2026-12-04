@@ -5,11 +5,40 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 
+function isValidGalleryUrl(val: string | null | undefined, optional = false): boolean {
+  if (!val || !val.trim()) return optional;
+  const trimmed = val.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  if (/^data:(?:image|video)\/[a-z0-9.+-]+;base64,/i.test(trimmed)) return true;
+  if (/^(?:gallery|cms-posts|avatars|ebooks|institution-logos)\//i.test(trimmed) && !trimmed.includes('..')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 const GalleryCreateSchema = z.object({
   title: z.string().trim().min(2, 'Judul media minimal 2 karakter.'),
   media_type: z.enum(['FOTO', 'VIDEO_PROFIL', 'YOUTUBE']).default('FOTO'),
-  media_url: z.string().trim().min(4, 'URL media wajib diisi.'),
-  thumbnail_url: z.string().trim().optional().nullable(),
+  media_url: z
+    .string()
+    .trim()
+    .min(4, 'URL media wajib diisi.')
+    .refine((val) => isValidGalleryUrl(val, false), {
+      message: 'URL media tidak valid atau menggunakan protokol yang tidak diizinkan.',
+    }),
+  thumbnail_url: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .refine((val) => isValidGalleryUrl(val, true), {
+      message: 'URL thumbnail tidak valid.',
+    }),
   description: z.string().trim().optional().nullable(),
   event_date: z.string().trim().optional().nullable(),
 });
@@ -72,7 +101,15 @@ export async function POST(request: Request) {
       .single();
 
     if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-    return NextResponse.json({ item: data });
+    return NextResponse.json({
+      item: data
+        ? {
+            ...data,
+            media_url: data.media_url ? toPublicMediaProxyUrl(data.media_url) : data.media_url,
+            thumbnail_url: data.thumbnail_url ? toPublicMediaProxyUrl(data.thumbnail_url) : null,
+          }
+        : data,
+    });
   } catch {
     return NextResponse.json({ error: 'Gagal menambahkan item galeri.' }, { status: 500 });
   }
@@ -111,7 +148,15 @@ export async function PATCH(request: Request) {
       .single();
 
     if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-    return NextResponse.json({ item: data });
+    return NextResponse.json({
+      item: data
+        ? {
+            ...data,
+            media_url: data.media_url ? toPublicMediaProxyUrl(data.media_url) : data.media_url,
+            thumbnail_url: data.thumbnail_url ? toPublicMediaProxyUrl(data.thumbnail_url) : null,
+          }
+        : data,
+    });
   } catch {
     return NextResponse.json({ error: 'Gagal memperbarui item galeri.' }, { status: 500 });
   }
@@ -125,8 +170,10 @@ export async function DELETE(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
-  const id = searchParams.get('id');
-  if (!id) return NextResponse.json({ error: 'ID galeri wajib diisi.' }, { status: 400 });
+  const id = searchParams.get('id')?.trim() || '';
+  if (!z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'ID galeri tidak valid.' }, { status: 400 });
+  }
 
   const supabase = createSupabaseAdminClient();
   const { error } = await supabase.from('media_gallery').delete().eq('id', id);

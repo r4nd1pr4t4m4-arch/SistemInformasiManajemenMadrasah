@@ -9,6 +9,25 @@ interface InstitutionLogoProps {
   fallback: ReactNode;
 }
 
+function isSafeLogoSrc(rawUrl?: string | null): string {
+  const trimmed = rawUrl?.trim() || '';
+  if (!trimmed) return '';
+  if (
+    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
+    /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
 export function InstitutionLogo({
   logoUrl,
   alt,
@@ -16,7 +35,7 @@ export function InstitutionLogo({
   fallback,
 }: InstitutionLogoProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const src = logoUrl?.trim() || '';
+  const src = isSafeLogoSrc(logoUrl);
 
   if (!src || failedSrc === src) {
     return <>{fallback}</>;

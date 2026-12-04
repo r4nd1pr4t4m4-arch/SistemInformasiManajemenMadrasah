@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { InstitutionLogo } from '@/components/ui/institution-logo';
 
 const PUBLIC_NAV_LINKS = [
@@ -50,8 +51,11 @@ export function PublicNavbar() {
   const [menuTop, setMenuTop] = useState(64);
   const headerRef = useRef<HTMLElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const mobileOpen = openPathname === pathname;
   const school = useInstitutionSettings();
+
+  useFocusTrap(drawerRef, mobileOpen);
 
   function syncMenuTop() {
     if (!headerRef.current) return;
@@ -80,8 +84,12 @@ export function PublicNavbar() {
   useEffect(() => {
     if (!mobileOpen) return;
     syncMenuTop();
-    const prevBodyOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -94,13 +102,16 @@ export function PublicNavbar() {
     window.addEventListener('resize', handleViewportChange);
     window.addEventListener('orientationchange', handleViewportChange);
     window.addEventListener('scroll', handleViewportChange, { passive: true });
+    window.visualViewport?.addEventListener('resize', handleViewportChange);
 
     return () => {
-      document.body.style.overflow = prevBodyOverflow;
+      html.style.overflow = prevHtmlOverflow === 'hidden' ? '' : prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow === 'hidden' ? '' : prevBodyOverflow;
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('orientationchange', handleViewportChange);
       window.removeEventListener('scroll', handleViewportChange);
+      window.visualViewport?.removeEventListener('resize', handleViewportChange);
     };
   }, [mobileOpen]);
 
@@ -261,6 +272,7 @@ export function PublicNavbar() {
             aria-hidden="true"
           />
           <div
+            ref={drawerRef}
             id="public-nav-drawer"
             role="dialog"
             aria-modal="true"
@@ -276,9 +288,12 @@ export function PublicNavbar() {
                 <button
                   type="button"
                   onClick={() => closeMenu(true)}
-                  className="min-h-[36px] text-xs font-semibold text-slate-600 hover:text-slate-900 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 transition"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] text-xs font-semibold text-slate-600 hover:text-slate-900 px-3 py-2 rounded-xl hover:bg-slate-100 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
-                  Tutup (Esc)
+                  <span>Tutup</span>
+                  <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-100 border border-slate-200 text-slate-500">
+                    Esc
+                  </kbd>
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
