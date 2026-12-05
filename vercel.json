@@ -10,7 +10,7 @@
     },
     {
       "path": "/api/cron/cms-publish",
-      "schedule": "0 * * * *"
+      "schedule": "0 0 * * *"
     }
   ]
 }
