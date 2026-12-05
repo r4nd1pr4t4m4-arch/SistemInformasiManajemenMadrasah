@@ -1,37 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { notifyCmsPostPublished } from '@/lib/notifications/event-hooks';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
-
-export const PRESET_CMS_TAGS = [
-  'Liputan',
-  'Prestasi',
-  'Opini',
-  'Buletin',
-  'Kegiatan',
-  'Sosok Alumni',
-  'Keagamaan',
-  'Literasi',
-] as const;
-
-export function normalizeCmsTags(rawTags?: string[] | null): string[] {
-  if (!Array.isArray(rawTags)) return [];
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const tag of rawTags) {
-    const clean = String(tag || '')
-      .replace(/^#+/, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 32);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(clean);
-    if (result.length >= 5) break;
-  }
-  return result;
-}
+export { PRESET_CMS_TAGS, normalizeCmsTags } from '@/lib/cms/journalism-shared';
 
 export async function promoteDueScheduledPosts(
   supabase: SupabaseClient

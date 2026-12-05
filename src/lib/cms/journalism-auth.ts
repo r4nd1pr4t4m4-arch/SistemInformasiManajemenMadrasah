@@ -1,14 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { hasAnyRole, type AuthenticatedSession } from '@/lib/auth/session';
-
-export const SUBMISSION_CANCEL_WINDOW_MS = 15 * 60 * 1000;
-
-export const STUDENT_ALLOWED_POST_CATEGORIES = [
-  'BERITA',
-  'ARTIKEL',
-  'KARYA_SISWA',
-] as const;
+export {
+  SUBMISSION_CANCEL_WINDOW_MS,
+  STUDENT_ALLOWED_POST_CATEGORIES,
+  canCancelSubmissionWithinWindow,
+  getRemainingCancelSeconds,
+} from '@/lib/cms/journalism-shared';
 
 export interface ActiveAcademicTerm {
   id: string;
@@ -157,26 +155,4 @@ export async function resolveJournalismAccess(
     coachedJournalismEkskulIds,
     memberJournalismEkskulIds,
   };
-}
-
-export function canCancelSubmissionWithinWindow(
-  submittedAt: string | null | undefined,
-  nowMs: number = Date.now()
-): boolean {
-  if (!submittedAt) return false;
-  const parsed = Date.parse(submittedAt);
-  if (Number.isNaN(parsed)) return false;
-  const diff = nowMs - parsed;
-  return diff >= 0 && diff < SUBMISSION_CANCEL_WINDOW_MS;
-}
-
-export function getRemainingCancelSeconds(
-  submittedAt: string | null | undefined,
-  nowMs: number = Date.now()
-): number {
-  if (!submittedAt) return 0;
-  const parsed = Date.parse(submittedAt);
-  if (Number.isNaN(parsed)) return 0;
-  const remainingMs = SUBMISSION_CANCEL_WINDOW_MS - (nowMs - parsed);
-  return remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
 }

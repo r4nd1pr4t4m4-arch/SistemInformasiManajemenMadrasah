@@ -32,9 +32,9 @@ import type { PostItem, PostWorkflowStatus } from '@/types/database';
 import {
   canCancelSubmissionWithinWindow,
   getRemainingCancelSeconds,
+  PRESET_CMS_TAGS,
   STUDENT_ALLOWED_POST_CATEGORIES,
-} from '@/lib/cms/journalism-auth';
-import { PRESET_CMS_TAGS } from '@/lib/cms/scheduled-publisher';
+} from '@/lib/cms/journalism-shared';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { RichTextEditor } from '@/components/cms/rich-text-editor';
