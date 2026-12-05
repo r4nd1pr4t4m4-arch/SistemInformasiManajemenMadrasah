@@ -5,6 +5,10 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { hasAnyRole } from '@/lib/auth/session';
 import { normalizeThesisKeywords, thesisArticleUrlSchema } from '@/lib/validation/identity';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import {
+  ALL_ALUMNI_ACTIVITIES,
+  ALL_ENTRY_PATHWAYS,
+} from '@/lib/alumni/education-level';
 
 const GtkCreateSchema = z.object({
   full_name: z.string().min(2),
@@ -88,21 +92,24 @@ const GuardianUpdateSchema = GuardianCreateSchema.partial().extend({
 const AlumniTracerSchema = z.object({
   student_id: z.string().uuid().optional().nullable(),
   full_name: z.string().min(2),
+  nisn: z.string().optional().nullable(),
   graduation_year: z.coerce.number().int().min(1980).max(2100),
   phone: z.string().optional().nullable(),
   email: z.string().optional().nullable(),
-  current_activity: z.enum([
-    'KULIAH',
-    'BEKERJA',
-    'WIRAUSAHA',
-    'PESANTREN',
-    'MENCARI_KERJA',
-    'LAINNYA',
-  ]),
+  current_activity: z.enum(ALL_ALUMNI_ACTIVITIES),
   institution_or_company: z.string().optional().nullable(),
   major_or_position: z.string().optional().nullable(),
+  entry_pathway: z.enum(ALL_ENTRY_PATHWAYS).optional().nullable(),
   city: z.string().optional().nullable(),
   testimonial: z.string().optional().nullable(),
+  verification_status: z
+    .enum(['PENDING_VERIFICATION', 'APPROVED', 'REJECTED'])
+    .optional()
+    .default('APPROVED'),
+  verification_notes: z.string().optional().nullable(),
+  is_public_consent: z.boolean().optional().default(true),
+  feedback_rating: z.coerce.number().int().min(1).max(5).optional().nullable(),
+  feedback_notes: z.string().optional().nullable(),
 });
 
 const AlumniTracerUpdateSchema = AlumniTracerSchema.partial().extend({
@@ -157,6 +164,7 @@ export async function GET(request: NextRequest) {
         .select('*, profile:profiles(id, full_name, email, phone)')
         .order('full_name', { ascending: true }),
       fetchActiveAccounts(supabase),
+      supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
     ]);
     if (gtkRes.error) {
       return NextResponse.json({ error: gtkRes.error.message }, { status: 500 });
@@ -171,6 +179,7 @@ export async function GET(request: NextRequest) {
         .select('*, profile:profiles(id, full_name, email, phone)')
         .order('full_name', { ascending: true }),
       fetchActiveAccounts(supabase),
+      supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
     ]);
     if (siswaRes.error) {
       return NextResponse.json({ error: siswaRes.error.message }, { status: 500 });
@@ -191,6 +200,7 @@ export async function GET(request: NextRequest) {
         .select('id, full_name, nis, nisn, status')
         .order('full_name', { ascending: true }),
       fetchActiveAccounts(supabase),
+      supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
     ]);
 
     if (guardiansRes.error) {
@@ -204,7 +214,7 @@ export async function GET(request: NextRequest) {
   }
 
   if (scope === 'alumni') {
-    const [alumniStudentsRes, tracersRes, activeStudentsRes, activeAccounts] = await Promise.all([
+    const [alumniStudentsRes, tracersRes, activeStudentsRes, activeAccounts, settingsRes] = await Promise.all([
       supabase
         .from('students')
         .select('*, profile:profiles(id, full_name, email, phone)')
@@ -222,6 +232,7 @@ export async function GET(request: NextRequest) {
         .eq('status', 'AKTIF')
         .order('full_name', { ascending: true }),
       fetchActiveAccounts(supabase),
+      supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
     ]);
 
     if (alumniStudentsRes.error) {
@@ -236,6 +247,7 @@ export async function GET(request: NextRequest) {
       tracers: tracersRes.data || [],
       activeStudents: activeStudentsRes.data || [],
       activeAccounts,
+      educationLevel: (settingsRes.data?.education_level as string) || 'MA',
     });
   }
 
@@ -458,9 +470,16 @@ export async function PATCH(request: NextRequest) {
         );
       }
       const { id, ...rest } = parsed.data;
+      const verificationMeta =
+        rest.verification_status !== undefined
+          ? {
+              verified_by: guard.session.userId,
+              verified_at: new Date().toISOString(),
+            }
+          : {};
       const { data, error } = await supabase
         .from('alumni_tracers')
-        .update({ ...rest, updated_at: new Date().toISOString() })
+        .update({ ...rest, ...verificationMeta, updated_at: new Date().toISOString() })
         .eq('id', id)
         .select('*')
         .single();

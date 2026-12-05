@@ -13,6 +13,7 @@ function toPublicInstitutionSettings(settings: InstitutionSettings) {
   return {
     id: settings.id,
     institution_type: settings.institution_type,
+    education_level: settings.education_level || 'MA',
     name: settings.name,
     short_name: settings.short_name,
     npsn: settings.npsn,
@@ -42,6 +43,7 @@ function toPublicInstitutionSettings(settings: InstitutionSettings) {
 
 const SettingsUpdateSchema = z.object({
   institution_type: z.enum(['MADRASAH', 'SEKOLAH']),
+  education_level: z.enum(['MI', 'SD', 'MTS', 'SMP', 'MA', 'SMA', 'SMK', 'MAK']).optional().default('MA'),
   name: z.string().min(3),
   short_name: z.string().optional().nullable(),
   npsn: z.string().optional().nullable(),

@@ -33,6 +33,7 @@ export function SdmAlumniWorkspace({ section }: { section: SdmAlumniSection }) {
 
   const [alumniStudents, setAlumniStudents] = useState<AlumniStudent[]>([]);
   const [tracers, setTracers] = useState<AlumniTracer[]>([]);
+  const [educationLevel, setEducationLevel] = useState<string>('MA');
   const [activeStudents, setActiveStudents] = useState<ActiveStudent[]>([]);
   const [accounts, setAccounts] = useState<ActiveAccount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,6 +61,7 @@ export function SdmAlumniWorkspace({ section }: { section: SdmAlumniSection }) {
       hasLoadedOnceRef.current = true;
       setAlumniStudents(data.alumniStudents || []);
       setTracers(data.tracers || []);
+      if (data.educationLevel) setEducationLevel(String(data.educationLevel));
       setActiveStudents(data.activeStudents || []);
       setAccounts(data.activeAccounts || []);
     } catch (e) {
@@ -210,6 +212,7 @@ export function SdmAlumniWorkspace({ section }: { section: SdmAlumniSection }) {
         <TracerSection
           tracers={tracers}
           alumniStudents={alumniStudents}
+          educationLevel={educationLevel}
           loading={loading}
           canManageTracer={canManageTracer}
           createModalOpen={createTracerOpen}

@@ -162,3 +162,54 @@ export async function notifyUserDirect(params: {
     });
   });
 }
+
+export async function notifyCmsEditorialEvent(params: {
+  postId: string;
+  title: string;
+  body: string;
+  userIds?: string[];
+  roles?: string[];
+  createdBy?: string | null;
+  dedupeSuffix?: string;
+}) {
+  await safeDispatch(async () => {
+    const userIds = (params.userIds || []).filter(Boolean);
+    const roles = (params.roles || []).filter(Boolean);
+    if (userIds.length === 0 && roles.length === 0) return;
+
+    await dispatchNotification({
+      categoryKey: 'BERITA_CMS',
+      title: params.title,
+      body: params.body,
+      url: '/portal/cms/berita',
+      sourceType: 'SYSTEM_EVENT',
+      createdBy: params.createdBy ?? null,
+      dedupeKey: params.dedupeSuffix
+        ? `cms-editorial-${params.postId}-${params.dedupeSuffix}`
+        : null,
+      dedupeWindowMinutes: 5,
+      target: {
+        userIds: userIds.length > 0 ? userIds : undefined,
+        roles: roles.length > 0 ? (roles as never[]) : undefined,
+      },
+    });
+  });
+}
+
+export async function notifyPublicAlumniSubmitted(params: {
+  tracerId: string;
+  fullName: string;
+  graduationYear: number;
+}) {
+  await safeDispatch(async () => {
+    await dispatchNotification({
+      categoryKey: 'PERPUSTAKAAN_SURAT',
+      title: 'Pengajuan Tracer Alumni Baru',
+      body: `${params.fullName} (Lulusan ${params.graduationYear}) mengajukan data tracer study dari halaman publik dan menunggu verifikasi.`,
+      url: '/portal/sdm/alumni/tracer',
+      sourceType: 'SYSTEM_EVENT',
+      dedupeKey: `alumni-tracer-public-${params.tracerId}`,
+      target: { roles: ['SUPERADMIN', 'OPERATOR', 'WAKA_HUMAS', 'GURU_BK'] },
+    });
+  });
+}

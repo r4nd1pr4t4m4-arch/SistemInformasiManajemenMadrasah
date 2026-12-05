@@ -5,32 +5,52 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Download,
   Edit3,
   Loader2,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { AlumniHistoryModal } from './alumni-history-modal';
 import {
   ACTIVITY_LABELS,
+  ALL_ENTRY_PATHWAYS,
   EMPTY_TRACER_FORM,
+  ENTRY_PATHWAY_LABELS,
   PAGE_SIZE,
+  type AlumniEntryPathway,
   type AlumniStudent,
   type AlumniTracer,
   type TracerFormState,
   type WorkspaceMessage,
 } from './types';
+import {
+  ALL_ALUMNI_ACTIVITIES,
+  getActivitiesForEducationLevel,
+  getActivityFieldLabels,
+  isContinuingStudyActivity,
+} from '@/lib/alumni/education-level';
 
 interface TracerFormModalProps {
   editingTracer: AlumniTracer | null;
   alumniStudents: AlumniStudent[];
+  educationLevel: string;
   onClose: () => void;
   onMessage: (message: WorkspaceMessage | null) => void;
   onReload: () => Promise<void>;
 }
 
-function buildInitialTracerForm(item: AlumniTracer | null): TracerFormState {
-  if (!item) return EMPTY_TRACER_FORM;
+function buildInitialTracerForm(item: AlumniTracer | null, educationLevel: string): TracerFormState {
+  if (!item) {
+    const defaultActs = getActivitiesForEducationLevel(educationLevel);
+    return {
+      ...EMPTY_TRACER_FORM,
+      current_activity: defaultActs[0] || 'KULIAH',
+    };
+  }
   return {
     student_id: item.student_id || '',
     full_name: item.full_name,
@@ -40,22 +60,32 @@ function buildInitialTracerForm(item: AlumniTracer | null): TracerFormState {
     current_activity: item.current_activity,
     institution_or_company: item.institution_or_company || '',
     major_or_position: item.major_or_position || '',
+    entry_pathway: item.entry_pathway || '',
     city: item.city || '',
     testimonial: item.testimonial || '',
+    is_public_consent: item.is_public_consent ?? true,
+    feedback_rating: item.feedback_rating ? String(item.feedback_rating) : '',
+    feedback_notes: item.feedback_notes || '',
   };
 }
 
 function TracerFormModal({
   editingTracer,
   alumniStudents,
+  educationLevel,
   onClose,
   onMessage,
   onReload,
 }: TracerFormModalProps) {
   const editingTracerId = editingTracer?.id ?? null;
   const [tracerForm, setTracerForm] = useState<TracerFormState>(() =>
-    buildInitialTracerForm(editingTracer)
+    buildInitialTracerForm(editingTracer, educationLevel)
   );
+  const activityOptions = useMemo(
+    () => getActivitiesForEducationLevel(educationLevel),
+    [educationLevel]
+  );
+  const fieldLabels = useMemo(() => getActivityFieldLabels(educationLevel), [educationLevel]);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
@@ -102,6 +132,10 @@ function TracerFormModal({
           major_or_position: tracerForm.major_or_position.trim(),
           city: tracerForm.city.trim(),
           testimonial: tracerForm.testimonial.trim(),
+          entry_pathway: tracerForm.entry_pathway || null,
+          is_public_consent: tracerForm.is_public_consent,
+          feedback_rating: tracerForm.feedback_rating ? Number(tracerForm.feedback_rating) : null,
+          feedback_notes: tracerForm.feedback_notes.trim(),
           graduation_year: gradYearNum,
         }),
       });
@@ -247,12 +281,42 @@ function TracerFormModal({
               }
               className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             >
-              <option value="KULIAH">Kuliah</option>
-              <option value="BEKERJA">Bekerja</option>
-              <option value="WIRAUSAHA">Wirausaha</option>
-              <option value="PESANTREN">Pesantren</option>
-              <option value="MENCARI_KERJA">Mencari Kerja</option>
-              <option value="LAINNYA">Lainnya</option>
+              {activityOptions.map((act) => (
+                <option key={act} value={act}>
+                  {ACTIVITY_LABELS[act]}
+                </option>
+              ))}
+              {!activityOptions.includes(tracerForm.current_activity) && (
+                <option value={tracerForm.current_activity}>
+                  {ACTIVITY_LABELS[tracerForm.current_activity] || tracerForm.current_activity}
+                </option>
+              )}
+            </select>
+          </div>
+          <div>
+            <label
+              htmlFor="tracer-pathway"
+              className="block text-xs font-semibold text-slate-600 mb-1"
+            >
+              Jalur Masuk (Opsional)
+            </label>
+            <select
+              id="tracer-pathway"
+              value={tracerForm.entry_pathway}
+              onChange={(e) =>
+                setTracerForm({
+                  ...tracerForm,
+                  entry_pathway: e.target.value as AlumniEntryPathway | '',
+                })
+              }
+              className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+            >
+              <option value="">-- Pilih Jalur Masuk --</option>
+              {ALL_ENTRY_PATHWAYS.map((pw) => (
+                <option key={pw} value={pw}>
+                  {ENTRY_PATHWAY_LABELS[pw]}
+                </option>
+              ))}
             </select>
           </div>
           <div>
@@ -260,12 +324,13 @@ function TracerFormModal({
               htmlFor="tracer-inst"
               className="block text-xs font-semibold text-slate-600 mb-1"
             >
-              Instansi / Kampus / Usaha
+              {fieldLabels.institutionLabel}
             </label>
             <input
               id="tracer-inst"
               type="text"
               value={tracerForm.institution_or_company}
+              placeholder={fieldLabels.institutionPlaceholder}
               onChange={(e) =>
                 setTracerForm({ ...tracerForm, institution_or_company: e.target.value })
               }
@@ -277,12 +342,13 @@ function TracerFormModal({
               htmlFor="tracer-major"
               className="block text-xs font-semibold text-slate-600 mb-1"
             >
-              Jurusan / Jabatan
+              {fieldLabels.majorLabel}
             </label>
             <input
               id="tracer-major"
               type="text"
               value={tracerForm.major_or_position}
+              placeholder={fieldLabels.majorPlaceholder}
               onChange={(e) =>
                 setTracerForm({ ...tracerForm, major_or_position: e.target.value })
               }
@@ -363,6 +429,40 @@ function TracerFormModal({
               className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
           </div>
+          <div>
+            <label
+              htmlFor="tracer-rating"
+              className="block text-xs font-semibold text-slate-600 mb-1"
+            >
+              Rating Mutu / EDM (1–5)
+            </label>
+            <select
+              id="tracer-rating"
+              value={tracerForm.feedback_rating}
+              onChange={(e) => setTracerForm({ ...tracerForm, feedback_rating: e.target.value })}
+              className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+            >
+              <option value="">-- Belum Diisi --</option>
+              <option value="5">5 — Sangat Baik</option>
+              <option value="4">4 — Baik</option>
+              <option value="3">3 — Cukup</option>
+              <option value="2">2 — Kurang</option>
+              <option value="1">1 — Perlu Perbaikan</option>
+            </select>
+          </div>
+          <div className="flex items-end pb-1">
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={tracerForm.is_public_consent}
+                onChange={(e) =>
+                  setTracerForm({ ...tracerForm, is_public_consent: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>Tampilkan di Direktori Publik Alumni</span>
+            </label>
+          </div>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-3 border-t border-slate-100">
             <button
               type="button"
@@ -390,6 +490,7 @@ function TracerFormModal({
 interface TracerSectionProps {
   tracers: AlumniTracer[];
   alumniStudents: AlumniStudent[];
+  educationLevel?: string;
   loading: boolean;
   canManageTracer: boolean;
   createModalOpen: boolean;
@@ -401,6 +502,7 @@ interface TracerSectionProps {
 export function TracerSection({
   tracers,
   alumniStudents,
+  educationLevel = 'MA',
   loading,
   canManageTracer,
   createModalOpen,
@@ -412,9 +514,14 @@ export function TracerSection({
   const [activityFilter, setActivityFilter] = useState<
     'ALL' | AlumniTracer['current_activity']
   >('ALL');
+  const [verificationFilter, setVerificationFilter] = useState<
+    'ALL' | 'PENDING_VERIFICATION' | 'APPROVED' | 'REJECTED'
+  >('ALL');
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
 
   const [editingTracer, setEditingTracer] = useState<AlumniTracer | null>(null);
+  const [historyTracer, setHistoryTracer] = useState<AlumniTracer | null>(null);
   const [deletingTracerId, setDeletingTracerId] = useState<string | null>(null);
   const [confirmDeleteTracerId, setConfirmDeleteTracerId] = useState<string | null>(null);
 
@@ -422,6 +529,12 @@ export function TracerSection({
     const q = search.trim().toLowerCase();
     return tracers.filter((t) => {
       if (activityFilter !== 'ALL' && t.current_activity !== activityFilter) return false;
+      if (
+        verificationFilter !== 'ALL' &&
+        (t.verification_status || 'APPROVED') !== verificationFilter
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         t.full_name.toLowerCase().includes(q) ||
@@ -431,7 +544,98 @@ export function TracerSection({
         String(t.graduation_year).includes(q)
       );
     });
-  }, [tracers, activityFilter, search]);
+  }, [tracers, activityFilter, verificationFilter, search]);
+
+  const pendingCount = useMemo(
+    () => tracers.filter((t) => t.verification_status === 'PENDING_VERIFICATION').length,
+    [tracers]
+  );
+
+  const analytics = useMemo(() => {
+    const approved = tracers.filter(
+      (t) => (t.verification_status || 'APPROVED') === 'APPROVED'
+    );
+    const total = approved.length;
+    const continuing = approved.filter((t) => isContinuingStudyActivity(t.current_activity)).length;
+    const atsCount = approved.filter((t) => t.current_activity === 'TIDAK_LANJUT').length;
+    const ratings = approved
+      .map((t) => t.feedback_rating)
+      .filter((r): r is number => typeof r === 'number' && r >= 1 && r <= 5);
+    const avgRating =
+      ratings.length > 0
+        ? (ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(1)
+        : null;
+
+    const destMap = new Map<string, number>();
+    for (const t of approved) {
+      const inst = (t.institution_or_company || '').trim();
+      if (inst) destMap.set(inst, (destMap.get(inst) || 0) + 1);
+    }
+    const topDestinations = Array.from(destMap.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+
+    return {
+      total,
+      continuingRate: total > 0 ? Math.round((continuing / total) * 100) : 0,
+      atsCount,
+      avgRating,
+      ratingCount: ratings.length,
+      topDestinations,
+    };
+  }, [tracers]);
+
+  function handleExportExcel() {
+    const rows = filteredTracers.map((t, idx) => ({
+      No: idx + 1,
+      'Nama Lengkap': t.full_name,
+      NISN: t.nisn || '-',
+      'Tahun Lulus': t.graduation_year,
+      Aktivitas: ACTIVITY_LABELS[t.current_activity] || t.current_activity,
+      'Sekolah / Kampus / Instansi': t.institution_or_company || '-',
+      'Jurusan / Jabatan': t.major_or_position || '-',
+      'Jalur Masuk': t.entry_pathway ? ENTRY_PATHWAY_LABELS[t.entry_pathway] : '-',
+      Kota: t.city || '-',
+      'Status Verifikasi': t.verification_status || 'APPROVED',
+      'Rating EDM (1-5)': t.feedback_rating ?? '-',
+      'Catatan Umpan Balik': t.feedback_notes || '-',
+      Testimoni: t.testimonial || '-',
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Tracer Alumni');
+    XLSX.writeFile(wb, `tracer-study-alumni-${educationLevel.toLowerCase()}.xlsx`);
+  }
+
+  async function handleVerifyTracer(
+    item: AlumniTracer,
+    status: 'APPROVED' | 'REJECTED'
+  ) {
+    if (verifyingId) return;
+    setVerifyingId(item.id);
+    try {
+      const res = await fetch('/api/layanan/alumni', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, verification_status: status }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal memverifikasi data tracer.');
+      onMessage({
+        type: 'ok',
+        text:
+          status === 'APPROVED'
+            ? `Data tracer ${item.full_name} disetujui dan dapat tampil publik.`
+            : `Data tracer ${item.full_name} ditolak.`,
+      });
+      await onReload();
+    } catch (e) {
+      onMessage({ type: 'err', text: (e as Error).message });
+    } finally {
+      setVerifyingId(null);
+    }
+  }
 
   const activeCount = filteredTracers.length;
   const totalPages = Math.max(1, Math.ceil(activeCount / PAGE_SIZE));
@@ -471,13 +675,91 @@ export function TracerSection({
 
   return (
     <>
+      {/* Dashboard Analitik Mutu & EDM */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Angka Melanjutkan</p>
+          <p className="text-2xl font-extrabold text-emerald-700 tabular-nums mt-1">
+            {analytics.continuingRate}%
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Dari {analytics.total} alumni terverifikasi ({educationLevel})
+          </p>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Deteksi Dini ATS</p>
+          <p
+            className={`text-2xl font-extrabold tabular-nums mt-1 ${
+              analytics.atsCount > 0 ? 'text-rose-600' : 'text-slate-800'
+            }`}
+          >
+            {analytics.atsCount}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">Lulusan tidak melanjutkan</p>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Rating Mutu (EDM)</p>
+          <p className="text-2xl font-extrabold text-amber-600 tabular-nums mt-1">
+            {analytics.avgRating ? `${analytics.avgRating} / 5` : '—'}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            {analytics.ratingCount} responden alumni
+          </p>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase">Top Tujuan Lulusan</p>
+          {analytics.topDestinations.length === 0 ? (
+            <p className="text-xs text-slate-400 mt-1.5">Belum ada data tujuan.</p>
+          ) : (
+            <ul className="mt-1 space-y-0.5 text-[11px] text-slate-700">
+              {analytics.topDestinations.slice(0, 3).map((d) => (
+                <li key={d.name} className="flex justify-between gap-2 truncate">
+                  <span className="truncate">{d.name}</span>
+                  <strong className="shrink-0 tabular-nums">{d.count}</strong>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-sm font-bold text-slate-800">
-            Tracer Study ({filteredTracers.length})
-          </h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-sm font-bold text-slate-800">
+              Tracer Study ({filteredTracers.length})
+            </h2>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={filteredTracers.length === 0}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-semibold hover:bg-emerald-100 disabled:opacity-40 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Ekspor Excel
+            </button>
+          </div>
 
           <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+            <select
+              aria-label="Filter verifikasi tracer"
+              value={verificationFilter}
+              onChange={(e) => {
+                setVerificationFilter(
+                  e.target.value as 'ALL' | 'PENDING_VERIFICATION' | 'APPROVED' | 'REJECTED'
+                );
+                setPage(1);
+              }}
+              className="w-full sm:w-44 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+            >
+              <option value="ALL">Semua Verifikasi</option>
+              <option value="PENDING_VERIFICATION">
+                Menunggu Verifikasi ({pendingCount})
+              </option>
+              <option value="APPROVED">Disetujui</option>
+              <option value="REJECTED">Ditolak</option>
+            </select>
+
             <select
               aria-label="Filter aktivitas alumni"
               value={activityFilter}
@@ -488,12 +770,11 @@ export function TracerSection({
               className="w-full sm:w-44 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             >
               <option value="ALL">Semua Aktivitas</option>
-              <option value="KULIAH">Kuliah</option>
-              <option value="BEKERJA">Bekerja</option>
-              <option value="WIRAUSAHA">Wirausaha</option>
-              <option value="PESANTREN">Pesantren</option>
-              <option value="MENCARI_KERJA">Mencari Kerja</option>
-              <option value="LAINNYA">Lainnya</option>
+              {ALL_ALUMNI_ACTIVITIES.map((act) => (
+                <option key={act} value={act}>
+                  {ACTIVITY_LABELS[act]}
+                </option>
+              ))}
             </select>
 
             <div className="relative w-full sm:w-72">
@@ -574,6 +855,26 @@ export function TracerSection({
 
                     {canManageTracer && (
                       <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-200/70">
+                        {item.verification_status === 'PENDING_VERIFICATION' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={verifyingId === item.id}
+                              onClick={() => void handleVerifyTracer(item, 'APPROVED')}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold"
+                            >
+                              Setujui
+                            </button>
+                            <button
+                              type="button"
+                              disabled={verifyingId === item.id}
+                              onClick={() => void handleVerifyTracer(item, 'REJECTED')}
+                              className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold"
+                            >
+                              Tolak
+                            </button>
+                          </>
+                        )}
                         {isConfirming ? (
                           <>
                             <button
@@ -597,6 +898,15 @@ export function TracerSection({
                           </>
                         ) : (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => setHistoryTracer(item)}
+                              className="p-1.5 rounded-lg text-sky-700 bg-white border border-sky-200 hover:bg-sky-50"
+                              aria-label={`Riwayat ${item.full_name}`}
+                              title="Riwayat Multi-Tahap"
+                            >
+                              <Clock className="w-4 h-4" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => setEditingTracer(item)}
@@ -659,6 +969,35 @@ export function TracerSection({
                         <td className="py-3 px-3 text-right">
                           {canManageTracer && (
                             <div className="inline-flex items-center gap-1">
+                              {item.verification_status === 'PENDING_VERIFICATION' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={verifyingId === item.id}
+                                    onClick={() => void handleVerifyTracer(item, 'APPROVED')}
+                                    className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold"
+                                  >
+                                    Setujui
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={verifyingId === item.id}
+                                    onClick={() => void handleVerifyTracer(item, 'REJECTED')}
+                                    className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold"
+                                  >
+                                    Tolak
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setHistoryTracer(item)}
+                                className="p-1.5 rounded-lg text-sky-700 hover:bg-sky-50 transition"
+                                aria-label={`Riwayat ${item.full_name}`}
+                                title="Riwayat Multi-Tahap"
+                              >
+                                <Clock className="w-4 h-4" />
+                              </button>
                               {isConfirming ? (
                                 <>
                                   <button
@@ -746,11 +1085,22 @@ export function TracerSection({
         )}
       </div>
 
+      {historyTracer && (
+        <AlumniHistoryModal
+          tracerId={historyTracer.id}
+          alumniName={historyTracer.full_name}
+          canEdit={canManageTracer}
+          onClose={() => setHistoryTracer(null)}
+          onUpdated={() => void onReload()}
+        />
+      )}
+
       {isModalOpen && (
         <TracerFormModal
           key={editingTracer ? editingTracer.id : 'create'}
           editingTracer={editingTracer}
           alumniStudents={alumniStudents}
+          educationLevel={educationLevel}
           onClose={closeTracerModal}
           onMessage={onMessage}
           onReload={onReload}

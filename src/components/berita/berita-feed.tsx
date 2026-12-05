@@ -88,6 +88,7 @@ function buildExcerpt(post: PostItem, maxLength = 145): string {
 export function BeritaFeed({ posts }: { posts: PostItem[] }) {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTag, setSelectedTag] = useState<string>('ALL');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [activePostId, setActivePostId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
@@ -143,12 +144,31 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
           stripHtmlToPlainText(post.excerpt),
           stripHtmlToPlainText(post.content),
           post.author_display_name || '',
+          ...(Array.isArray(post.tags) ? post.tags : []),
         ]
           .join(' ')
           .toLowerCase(),
       })),
     [posts]
   );
+
+  const featuredPosts = useMemo(
+    () => indexedPosts.filter((item) => Boolean(item.post.is_featured)).slice(0, 3),
+    [indexedPosts]
+  );
+
+  const allTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of indexedPosts) {
+      for (const t of item.post.tags || []) {
+        const clean = String(t).trim();
+        if (clean) counts.set(clean, (counts.get(clean) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12);
+  }, [indexedPosts]);
 
   const categoryEntries = useMemo(() => {
     const counts = new Map<string, number>();
@@ -169,14 +189,21 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
       if (effectiveCategory !== 'ALL' && item.category !== effectiveCategory) {
         return false;
       }
+      if (
+        selectedTag !== 'ALL' &&
+        !(item.post.tags || []).some((t) => t.toLowerCase() === selectedTag.toLowerCase())
+      ) {
+        return false;
+      }
       if (!q) return true;
       return item.searchBlob.includes(q);
     });
-  }, [indexedPosts, effectiveCategory, searchQuery]);
+  }, [indexedPosts, effectiveCategory, selectedTag, searchQuery]);
 
   const displayedPosts = filteredPosts.slice(0, visibleCount);
   const hasMore = visibleCount < filteredPosts.length;
-  const hasActiveFilter = effectiveCategory !== 'ALL' || searchQuery.trim().length > 0;
+  const hasActiveFilter =
+    effectiveCategory !== 'ALL' || selectedTag !== 'ALL' || searchQuery.trim().length > 0;
 
   if (posts.length === 0) {
     return (
@@ -195,8 +222,110 @@ export function BeritaFeed({ posts }: { posts: PostItem[] }) {
 
   return (
     <div className="space-y-6">
+      {/* Sorotan Berita Utama / Headline (Maks. 3 Terbaru) */}
+      {featuredPosts.length > 0 && !hasActiveFilter && (
+        <section aria-label="Berita Utama" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-extrabold uppercase tracking-wider text-emerald-800 flex items-center gap-2">
+              <span className="inline-block w-2 h-2 rounded-full bg-emerald-600" />
+              Berita Utama
+            </h2>
+          </div>
+          <div
+            className={`grid gap-4 ${
+              featuredPosts.length === 1
+                ? 'grid-cols-1'
+                : featuredPosts.length === 2
+                ? 'grid-cols-1 md:grid-cols-2'
+                : 'grid-cols-1 md:grid-cols-3'
+            }`}
+          >
+            {featuredPosts.map(({ post, plainTitle, excerptText }) => {
+              const cover = isSafeImageSrc(post.cover_image_url);
+              const slug = post.slug?.trim();
+              return (
+                <Link
+                  key={post.id}
+                  href={slug ? `/berita/${encodeURIComponent(slug)}` : '#'}
+                  className="group glass-card rounded-3xl overflow-hidden border border-emerald-200/80 hover:border-emerald-400 transition flex flex-col"
+                >
+                  {cover && (
+                    <div className="h-44 w-full overflow-hidden bg-slate-100">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={cover}
+                        alt={plainTitle}
+                        className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                      />
+                    </div>
+                  )}
+                  <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-2.5">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold uppercase">
+                          Headline
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase">
+                          {(post.category || 'BERITA').replaceAll('_', ' ')}
+                        </span>
+                      </div>
+                      <h3 className="font-extrabold text-slate-900 text-sm sm:text-base leading-snug group-hover:text-emerald-700 transition line-clamp-2">
+                        {plainTitle}
+                      </h3>
+                      {excerptText && (
+                        <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                          {excerptText}
+                        </p>
+                      )}
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                      Baca Selengkapnya <ArrowRight className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Filter & Pencarian */}
       <div className="glass-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+        {allTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedTag('ALL');
+                setVisibleCount(PAGE_SIZE);
+              }}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                selectedTag === 'ALL'
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+              }`}
+            >
+              Semua Tag
+            </button>
+            {allTags.map(([tag, count]) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => {
+                  setSelectedTag(selectedTag === tag ? 'ALL' : tag);
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                  selectedTag === tag
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                }`}
+              >
+                #{tag} ({count})
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />

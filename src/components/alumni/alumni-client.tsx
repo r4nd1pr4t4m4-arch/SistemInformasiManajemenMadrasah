@@ -1,17 +1,33 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
+  Calendar,
   CheckCircle2,
+  ExternalLink,
   Loader2,
   MapPin,
+  Megaphone,
+  Newspaper,
   Search,
   Send,
   X,
 } from 'lucide-react';
+import {
+  BOARD_CATEGORY_LABELS,
+  type AlumniBoardPost,
+} from '@/components/portal/sdm/alumni/alumni-board-section';
 import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
 import { EmptyState, ErrorState } from '@/components/ui/state-views';
+import {
+  ACTIVITY_LABELS,
+  ALL_ENTRY_PATHWAYS,
+  ENTRY_PATHWAY_LABELS,
+  getActivitiesForEducationLevel,
+  getActivityFieldLabels,
+} from '@/lib/alumni/education-level';
 
 interface AlumniPublicRow {
   id: string;
@@ -20,8 +36,11 @@ interface AlumniPublicRow {
   current_activity: string;
   institution_or_company: string | null;
   major_or_position: string | null;
+  entry_pathway?: string | null;
   city: string | null;
   testimonial: string | null;
+  featured_post_slug?: string | null;
+  featured_post_title?: string | null;
 }
 
 const INPUT_CLASS =
@@ -38,16 +57,17 @@ export function AlumniClient() {
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const [educationLevel, setEducationLevel] = useState<string>('MA');
   const [stats, setStats] = useState({
     total: 0,
-    kuliah: 0,
-    bekerja: 0,
-    wirausaha: 0,
-    pesantren: 0,
-    lainnya: 0,
+    continuingCount: 0,
+    continuingRate: 0,
+    byActivity: {} as Record<string, number>,
   });
   const [byYear, setByYear] = useState<Array<{ year: number; count: number }>>([]);
   const [alumni, setAlumni] = useState<AlumniPublicRow[]>([]);
+  const [boardPosts, setBoardPosts] = useState<AlumniBoardPost[]>([]);
+  const [boardCategoryFilter, setBoardCategoryFilter] = useState<string>('ALL');
 
   const [alumniSearch, setAlumniSearch] = useState('');
   const [activityFilter, setActivityFilter] = useState('ALL');
@@ -60,8 +80,11 @@ export function AlumniClient() {
     current_activity: 'KULIAH',
     institution_or_company: '',
     major_or_position: '',
+    entry_pathway: '',
     city: '',
     testimonial: '',
+    is_public_consent: true,
+    feedback_rating: '',
   });
 
   const abortRef = useRef<AbortController | null>(null);
@@ -83,9 +106,20 @@ export function AlumniClient() {
       if (!res.ok || !data) {
         throw new Error(data?.error || 'Gagal memuat data sebaran alumni.');
       }
+      if (data.educationLevel) {
+        const lvl = String(data.educationLevel);
+        setEducationLevel(lvl);
+        const acts = getActivitiesForEducationLevel(lvl);
+        setForm((prev) =>
+          acts.includes(prev.current_activity as never)
+            ? prev
+            : { ...prev, current_activity: acts[0] || 'KULIAH' }
+        );
+      }
       if (data.stats) setStats(data.stats);
       setByYear(Array.isArray(data.byYear) ? data.byYear : []);
       setAlumni(Array.isArray(data.alumni) ? data.alumni : []);
+      setBoardPosts(Array.isArray(data.boardPosts) ? data.boardPosts : []);
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setFetchError(
@@ -134,9 +168,17 @@ export function AlumniClient() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...form,
           full_name: trimmedName,
+          nisn: form.nisn.trim(),
           graduation_year: parsedYear,
+          current_activity: form.current_activity,
+          institution_or_company: form.institution_or_company.trim(),
+          major_or_position: form.major_or_position.trim(),
+          entry_pathway: form.entry_pathway || null,
+          city: form.city.trim(),
+          testimonial: form.testimonial.trim(),
+          is_public_consent: form.is_public_consent,
+          feedback_rating: form.feedback_rating ? Number(form.feedback_rating) : null,
           captcha: captchaPayload,
         }),
       });
@@ -146,15 +188,20 @@ export function AlumniClient() {
         setFeedback({ type: 'err', text: data.error || 'Gagal mengirim Tracer Study.' });
       } else {
         setFeedback({ type: 'ok', text: data.message || 'Data Tracer Study berhasil disimpan!' });
+        const defaultActivity =
+          getActivitiesForEducationLevel(educationLevel)[0] || 'KULIAH';
         setForm({
           full_name: '',
           nisn: '',
           graduation_year: String(currentYear),
-          current_activity: 'KULIAH',
+          current_activity: defaultActivity,
           institution_or_company: '',
           major_or_position: '',
+          entry_pathway: '',
           city: '',
           testimonial: '',
+          is_public_consent: true,
+          feedback_rating: '',
         });
         await loadData();
       }
@@ -183,13 +230,25 @@ export function AlumniClient() {
   const displayedAlumni = filteredAlumni.slice(0, visibleCount);
   const hasMoreAlumni = visibleCount < filteredAlumni.length;
 
-  const activityBars = [
-    { label: 'Kuliah / PT', count: stats.kuliah, color: 'bg-emerald-500' },
-    { label: 'Bekerja', count: stats.bekerja, color: 'bg-sky-500' },
-    { label: 'Wirausaha', count: stats.wirausaha, color: 'bg-amber-500' },
-    { label: 'Pesantren', count: stats.pesantren, color: 'bg-indigo-500' },
-    { label: 'Lainnya', count: stats.lainnya, color: 'bg-slate-400' },
+  const allowedActivities = useMemo(
+    () => getActivitiesForEducationLevel(educationLevel),
+    [educationLevel]
+  );
+  const fieldLabels = useMemo(() => getActivityFieldLabels(educationLevel), [educationLevel]);
+
+  const BAR_COLORS = [
+    'bg-emerald-500',
+    'bg-sky-500',
+    'bg-amber-500',
+    'bg-indigo-500',
+    'bg-violet-500',
+    'bg-slate-400',
   ];
+  const activityBars = allowedActivities.slice(0, 6).map((act, idx) => ({
+    label: ACTIVITY_LABELS[act],
+    count: stats.byActivity?.[act] ?? 0,
+    color: BAR_COLORS[idx % BAR_COLORS.length],
+  }));
 
   return (
     <div className="max-w-6xl mx-auto py-6 sm:py-10 px-4 sm:px-6 space-y-6 sm:space-y-8">
@@ -206,8 +265,15 @@ export function AlumniClient() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
           <div className="space-y-3 min-w-0">
-            <h2 className="text-sm font-bold text-slate-900">
-              Distribusi Aktivitas Lulusan ({stats.total.toLocaleString('id-ID')} Alumni Terdata)
+            <h2 className="text-sm font-bold text-slate-900 flex flex-wrap items-center gap-2">
+              <span>
+                Distribusi Aktivitas Lulusan ({stats.total.toLocaleString('id-ID')} Alumni Terdata)
+              </span>
+              {stats.total > 0 && (
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                  Angka Melanjutkan: {stats.continuingRate}%
+                </span>
+              )}
             </h2>
             <div className="space-y-2.5 text-xs">
               {activityBars.map((bar) => {
@@ -345,36 +411,55 @@ export function AlumniClient() {
                 onChange={(e) => setForm({ ...form, current_activity: e.target.value })}
                 className={INPUT_CLASS}
               >
-                <option value="KULIAH">Kuliah / Perguruan Tinggi</option>
-                <option value="BEKERJA">Bekerja</option>
-                <option value="WIRAUSAHA">Wirausaha</option>
-                <option value="PESANTREN">Pesantren / Tahfidz</option>
-                <option value="LAINNYA">Lainnya</option>
+                {allowedActivities.map((act) => (
+                  <option key={act} value={act}>
+                    {ACTIVITY_LABELS[act]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="alumni-pathway" className="block text-xs font-semibold text-slate-700">
+                Jalur Masuk (Opsional)
+              </label>
+              <select
+                id="alumni-pathway"
+                disabled={submitting}
+                value={form.entry_pathway}
+                onChange={(e) => setForm({ ...form, entry_pathway: e.target.value })}
+                className={INPUT_CLASS}
+              >
+                <option value="">-- Pilih Jalur Masuk --</option>
+                {ALL_ENTRY_PATHWAYS.map((pw) => (
+                  <option key={pw} value={pw}>
+                    {ENTRY_PATHWAY_LABELS[pw]}
+                  </option>
+                ))}
               </select>
             </div>
             <div className="space-y-1">
               <label htmlFor="alumni-inst" className="block text-xs font-semibold text-slate-700">
-                Kampus / Perusahaan / Pesantren
+                {fieldLabels.institutionLabel}
               </label>
               <input
                 id="alumni-inst"
                 disabled={submitting}
                 value={form.institution_or_company}
                 onChange={(e) => setForm({ ...form, institution_or_company: e.target.value })}
-                placeholder="Nama institusi atau usaha"
+                placeholder={fieldLabels.institutionPlaceholder}
                 className={INPUT_CLASS}
               />
             </div>
             <div className="space-y-1">
               <label htmlFor="alumni-major" className="block text-xs font-semibold text-slate-700">
-                Jurusan / Jabatan
+                {fieldLabels.majorLabel}
               </label>
               <input
                 id="alumni-major"
                 disabled={submitting}
                 value={form.major_or_position}
                 onChange={(e) => setForm({ ...form, major_or_position: e.target.value })}
-                placeholder="Prodi / posisi kerja"
+                placeholder={fieldLabels.majorPlaceholder}
                 className={INPUT_CLASS}
               />
             </div>
@@ -408,6 +493,38 @@ export function AlumniClient() {
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
               />
             </div>
+            <div className="sm:col-span-2 space-y-1">
+              <label htmlFor="alumni-rating" className="block text-xs font-semibold text-slate-700">
+                Penilaian Bekal Pendidikan Lembaga (Opsional, untuk EDM)
+              </label>
+              <select
+                id="alumni-rating"
+                disabled={submitting}
+                value={form.feedback_rating}
+                onChange={(e) => setForm({ ...form, feedback_rating: e.target.value })}
+                className={INPUT_CLASS}
+              >
+                <option value="">-- Pilih Rating (1–5) --</option>
+                <option value="5">5 — Sangat Baik / Sangat Membantu</option>
+                <option value="4">4 — Baik</option>
+                <option value="3">3 — Cukup</option>
+                <option value="2">2 — Kurang</option>
+                <option value="1">1 — Perlu Banyak Perbaikan</option>
+              </select>
+            </div>
+            <label className="sm:col-span-2 flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={form.is_public_consent}
+                disabled={submitting}
+                onChange={(e) => setForm({ ...form, is_public_consent: e.target.checked })}
+                className="w-4 h-4 mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>
+                Saya bersedia profil ringkas &amp; testimoni saya ditampilkan di direktori publik
+                alumni setelah diverifikasi (nomor HP/email/NISN tidak pernah dipublikasikan).
+              </span>
+            </label>
           </div>
           <button
             type="submit"
@@ -473,11 +590,11 @@ export function AlumniClient() {
                 className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
               >
                 <option value="ALL">Semua Aktivitas</option>
-                <option value="KULIAH">Kuliah</option>
-                <option value="BEKERJA">Bekerja</option>
-                <option value="WIRAUSAHA">Wirausaha</option>
-                <option value="PESANTREN">Pesantren</option>
-                <option value="LAINNYA">Lainnya</option>
+                {allowedActivities.map((act) => (
+                  <option key={act} value={act}>
+                    {ACTIVITY_LABELS[act]}
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -530,19 +647,37 @@ export function AlumniClient() {
                       <span className="text-slate-400 font-normal">({a.graduation_year})</span>
                     </p>
                     <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 font-bold text-[10px] shrink-0">
-                      {a.current_activity}
+                      {ACTIVITY_LABELS[a.current_activity as keyof typeof ACTIVITY_LABELS] ||
+                        a.current_activity}
                     </span>
                   </div>
                   <p className="text-slate-600 [overflow-wrap:anywhere]">
                     {[a.institution_or_company, a.major_or_position].filter(Boolean).join(' — ') ||
                       '-'}
                   </p>
-                  {a.city && (
-                    <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-                      <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
-                      <span>{a.city}</span>
-                    </p>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {a.city && (
+                      <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                        <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
+                        <span>{a.city}</span>
+                      </p>
+                    )}
+                    {a.entry_pathway && (
+                      <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200/70 text-[10px] font-semibold">
+                        {ENTRY_PATHWAY_LABELS[a.entry_pathway as keyof typeof ENTRY_PATHWAY_LABELS] ||
+                          a.entry_pathway}
+                      </span>
+                    )}
+                    {a.featured_post_slug && (
+                      <Link
+                        href={`/berita/${encodeURIComponent(a.featured_post_slug)}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/80 text-[10px] font-bold hover:bg-amber-100 transition"
+                      >
+                        <Newspaper className="w-3 h-3 shrink-0" />
+                        <span>Baca Liputan Jurnalistik</span>
+                      </Link>
+                    )}
+                  </div>
                   {a.testimonial && (
                     <p className="text-slate-500 italic leading-relaxed [overflow-wrap:anywhere]">
                       &ldquo;{a.testimonial}&rdquo;
@@ -564,6 +699,101 @@ export function AlumniClient() {
           )}
         </div>
       </div>
+      {/* Papan Info Reuni, Beasiswa, & Jejaring Alumni Terkurasi */}
+      {boardPosts.length > 0 && (
+        <section className="glass-card rounded-3xl p-5 sm:p-8 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                <Megaphone className="w-5 h-5 text-emerald-700" />
+                Papan Info Reuni, Beasiswa, &amp; Jejaring Alumni
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Informasi beasiswa, mentoring, lowongan, dan agenda temu alumni yang telah dikurasi lembaga.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBoardCategoryFilter('ALL')}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                  boardCategoryFilter === 'ALL'
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                }`}
+              >
+                Semua ({boardPosts.length})
+              </button>
+              {Object.entries(BOARD_CATEGORY_LABELS).map(([k, label]) => {
+                const count = boardPosts.filter((b) => b.category === k).length;
+                if (count === 0) return null;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setBoardCategoryFilter(k)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                      boardCategoryFilter === k
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                    }`}
+                  >
+                    {label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {boardPosts
+              .filter(
+                (b) => boardCategoryFilter === 'ALL' || b.category === boardCategoryFilter
+              )
+              .map((b) => (
+                <article
+                  key={b.id}
+                  className="modular-card rounded-2xl p-4 border border-slate-200/80 space-y-2 text-xs flex flex-col justify-between"
+                >
+                  <div className="space-y-1.5">
+                    <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 font-bold text-[10px]">
+                      {BOARD_CATEGORY_LABELS[b.category]}
+                    </span>
+                    <h3 className="font-bold text-slate-900 text-sm leading-snug">{b.title}</h3>
+                    <p className="text-slate-600 leading-relaxed whitespace-pre-line">
+                      {b.content}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                    {b.event_date ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="w-3 h-3 text-emerald-600" />
+                        {b.event_date}
+                      </span>
+                    ) : (
+                      <span>{b.submitted_by_name || 'Humas / Alumni'}</span>
+                    )}
+                    {b.location_or_url &&
+                      (/^https?:\/\//i.test(b.location_or_url) ? (
+                        <a
+                          href={b.location_or_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-700 font-semibold hover:underline"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Info / Daftar
+                        </a>
+                      ) : (
+                        <span className="truncate max-w-[160px]">{b.location_or_url}</span>
+                      ))}
+                  </div>
+                </article>
+              ))}
+          </div>
+        </section>
+      )}
+
       <SmartCaptchaMount containerRef={captcha.containerRef} />
     </div>
   );

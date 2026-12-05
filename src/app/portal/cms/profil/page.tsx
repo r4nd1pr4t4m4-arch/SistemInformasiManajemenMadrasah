@@ -17,7 +17,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { InstitutionSettings, InstitutionType } from '@/types/database';
+import type { EducationLevel, InstitutionSettings, InstitutionType } from '@/types/database';
 import { notifyInstitutionSettingsUpdated } from '@/lib/hooks/use-institution-settings';
 import { InstitutionLogo } from '@/components/ui/institution-logo';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
@@ -117,6 +117,7 @@ export default function CmsProfilPage() {
     const merged = { ...settings, ...override };
     return {
       institution_type: merged.institution_type,
+      education_level: merged.education_level || 'MA',
       name: (merged.name || '').trim(),
       short_name: merged.short_name?.trim() || null,
       npsn: merged.npsn?.trim() || null,
@@ -467,6 +468,30 @@ export default function CmsProfilPage() {
                 </select>
               </div>
               <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Jenjang Pendidikan
+                </label>
+                <select
+                  value={settings.education_level || 'MA'}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      education_level: e.target.value as EducationLevel,
+                    })
+                  }
+                  className={INPUT_CLASS}
+                >
+                  <option value="MI">MI (Madrasah Ibtidaiyah)</option>
+                  <option value="SD">SD (Sekolah Dasar)</option>
+                  <option value="MTS">MTs (Madrasah Tsanawiyah)</option>
+                  <option value="SMP">SMP (Sekolah Menengah Pertama)</option>
+                  <option value="MA">MA (Madrasah Aliyah)</option>
+                  <option value="SMA">SMA (Sekolah Menengah Atas)</option>
+                  <option value="SMK">SMK (Sekolah Menengah Kejuruan)</option>
+                  <option value="MAK">MAK (Madrasah Aliyah Kejuruan)</option>
+                </select>
+              </div>
+              <div className="min-w-0 sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Nama Resmi Lembaga <span className="text-rose-600">*</span>
                 </label>

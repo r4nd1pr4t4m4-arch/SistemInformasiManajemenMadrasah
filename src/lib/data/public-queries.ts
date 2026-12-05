@@ -2,6 +2,7 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { DEFAULT_INSTITUTION_SETTINGS, DEFAULT_POSTS } from '@/lib/data/demo-seed';
 import type { InstitutionSettings, PostItem } from '@/types/database';
 import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
+import { promoteDueScheduledPosts } from '@/lib/cms/scheduled-publisher';
 
 function normalizeInstitutionLogoUrl(rawUrl?: string | null): string | null {
   const trimmed = rawUrl?.trim();
@@ -59,9 +60,12 @@ export async function getPublishedPosts(limit = 12): Promise<PostItem[]> {
 
   try {
     const supabase = createSupabaseAdminClient();
+    await promoteDueScheduledPosts(supabase).catch(() => null);
     const { data, error } = await supabase
       .from('posts')
-      .select('id, title, slug, category, excerpt, content, cover_image_url, author_display_name, status, published_at')
+      .select(
+        'id, title, slug, category, excerpt, content, cover_image_url, author_display_name, status, published_at, is_featured, tags'
+      )
       .eq('status', 'PUBLISHED')
       .order('published_at', { ascending: false })
       .limit(limit);
@@ -332,17 +336,69 @@ export async function getPostBySlug(slug: string): Promise<PostItem | null> {
 
   try {
     const supabase = createSupabaseAdminClient();
+    await promoteDueScheduledPosts(supabase).catch(() => null);
     const { data, error } = await supabase
       .from('posts')
-      .select('id, title, slug, category, excerpt, content, cover_image_url, author_display_name, status, published_at')
+      .select(
+        'id, title, slug, category, excerpt, content, cover_image_url, author_display_name, status, published_at, coach_reviewed_by, humas_reviewed_by, featured_alumni_id, is_featured, tags'
+      )
       .eq('slug', cleanSlug)
       .eq('status', 'PUBLISHED')
       .maybeSingle();
 
     if (error || !data) return null;
+
+    const [{ data: collabRows }, reviewerProfiles, featuredAlumni] = await Promise.all([
+      supabase
+        .from('post_collaborators')
+        .select('id, post_id, user_id, student_id, display_name, role')
+        .eq('post_id', data.id),
+      (async () => {
+        const ids = [data.coach_reviewed_by, data.humas_reviewed_by].filter(Boolean) as string[];
+        if (ids.length === 0) return [];
+        const { data: pr } = await supabase
+          .from('profiles')
+          .select('id, full_name')
+          .in('id', ids);
+        return pr || [];
+      })(),
+      data.featured_alumni_id
+        ? supabase
+            .from('alumni_tracers')
+            .select(
+              'id, full_name, graduation_year, current_activity, institution_or_company, major_or_position, city'
+            )
+            .eq('id', data.featured_alumni_id)
+            .eq('verification_status', 'APPROVED')
+            .eq('is_public_consent', true)
+            .maybeSingle()
+            .then((r) => r.data || null)
+        : Promise.resolve(null),
+    ]);
+
+    const nameMap = new Map<string, string>();
+    for (const pr of reviewerProfiles) {
+      nameMap.set(String(pr.id), String(pr.full_name));
+    }
+
     return {
       ...data,
       cover_image_url: normalizeNullableMediaUrl(data.cover_image_url),
+      featured_alumni: featuredAlumni,
+      collaborators: (collabRows || []).map((c) => ({
+        id: String(c.id),
+        post_id: String(c.post_id),
+        user_id: c.user_id ? String(c.user_id) : null,
+        student_id: c.student_id ? String(c.student_id) : null,
+        display_name: c.display_name ? String(c.display_name) : null,
+        role: c.role === 'LEADER' ? 'LEADER' : 'MEMBER',
+      })),
+      coach_reviewer_name: data.coach_reviewed_by
+        ? nameMap.get(String(data.coach_reviewed_by)) || null
+        : null,
+      humas_reviewer_name: data.humas_reviewed_by
+        ? nameMap.get(String(data.humas_reviewed_by)) || null
+        : null,
     } as PostItem;
   } catch {
     return null;

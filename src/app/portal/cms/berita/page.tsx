@@ -28,7 +28,13 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { PostItem } from '@/types/database';
+import type { PostItem, PostWorkflowStatus } from '@/types/database';
+import {
+  canCancelSubmissionWithinWindow,
+  getRemainingCancelSeconds,
+  STUDENT_ALLOWED_POST_CATEGORIES,
+} from '@/lib/cms/journalism-auth';
+import { PRESET_CMS_TAGS } from '@/lib/cms/scheduled-publisher';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { RichTextEditor } from '@/components/cms/rich-text-editor';
@@ -48,7 +54,39 @@ interface ToastState {
   message: string;
 }
 
-type PostStatus = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+type PostStatus = PostWorkflowStatus;
+
+interface JournalismAccessState {
+  userId?: string | null;
+  isHumasOrAdmin: boolean;
+  isCmsViewer: boolean;
+  isJournalismCoach: boolean;
+  isJournalismStudent: boolean;
+  canAccessCmsBerita: boolean;
+  studentId: string | null;
+  studentName: string | null;
+}
+
+interface JournalismMemberOption {
+  id: string;
+  full_name: string;
+  nis: string | null;
+}
+
+interface JournalismTeamOption {
+  id: string;
+  name: string;
+  extracurricular_id: string;
+  leader_student_id: string | null;
+  members: Array<{ student_id: string; role: 'LEADER' | 'MEMBER'; full_name: string }>;
+}
+
+interface ApprovedAlumniOption {
+  id: string;
+  full_name: string;
+  graduation_year: number;
+  institution_or_company: string | null;
+}
 
 interface PostFormState {
   title: string;
@@ -58,16 +96,30 @@ interface PostFormState {
   content: string;
   author_display_name: string;
   cover_image_url: string;
+  team_mode: 'INDIVIDU' | 'TIM_TETAP' | 'TIM_KUSTOM';
+  team_id: string;
+  collaborator_student_ids: string[];
+  featured_alumni_id: string;
+  scheduled_publish_at: string;
+  is_featured: boolean;
+  tags: string[];
 }
 
 const INITIAL_FORM_STATE: PostFormState = {
   title: '',
   category: 'BERITA',
-  status: 'PUBLISHED',
+  status: 'DRAFT',
   excerpt: '',
   content: '',
-  author_display_name: 'Humas Lembaga',
+  author_display_name: 'Tim Redaksi',
   cover_image_url: '',
+  team_mode: 'INDIVIDU',
+  team_id: '',
+  collaborator_student_ids: [],
+  featured_alumni_id: '',
+  scheduled_publish_at: '',
+  is_featured: false,
+  tags: [],
 };
 
 const ITEMS_PER_PAGE = 8;
@@ -98,6 +150,30 @@ const STATUS_META: Record<PostStatus, { label: string; badgeClass: string }> = {
   DRAFT: {
     label: 'Draft',
     badgeClass: 'bg-amber-50 text-amber-700 border border-amber-200/70',
+  },
+  PENDING_COACH_REVIEW: {
+    label: 'Kurasi Pembina',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border border-indigo-200/70',
+  },
+  PENDING_HUMAS_REVIEW: {
+    label: 'Menunggu Humas',
+    badgeClass: 'bg-violet-50 text-violet-700 border border-violet-200/70',
+  },
+  REVISION_REQUESTED: {
+    label: 'Perlu Revisi',
+    badgeClass: 'bg-rose-50 text-rose-700 border border-rose-200/70',
+  },
+  SCHEDULED: {
+    label: 'Terjadwal',
+    badgeClass: 'bg-teal-50 text-teal-700 border border-teal-200/70',
+  },
+  PENDING_COACH_ARCHIVE: {
+    label: 'Ajuan Arsip (Pembina)',
+    badgeClass: 'bg-orange-50 text-orange-700 border border-orange-200/70',
+  },
+  PENDING_HUMAS_ARCHIVE: {
+    label: 'Ajuan Arsip (Humas)',
+    badgeClass: 'bg-orange-100 text-orange-800 border border-orange-300/70',
   },
   ARCHIVED: {
     label: 'Arsip',
@@ -139,9 +215,48 @@ function getSafeCoverUrl(rawUrl: string | null | undefined): string | null {
   return normalizeSafeImageUrl(rawUrl, 1200);
 }
 
+function toLocalDateTimeInputValue(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
 export default function CmsBeritaPage() {
   const { hasPermission } = usePortalSession();
-  const canManage = hasPermission(PERMISSIONS.CMS_MANAGE);
+  const canManageFallback = hasPermission(PERMISSIONS.CMS_MANAGE);
+
+  const [access, setAccess] = useState<JournalismAccessState | null>(null);
+  const [journalismMembers, setJournalismMembers] = useState<JournalismMemberOption[]>([]);
+  const [journalismTeams, setJournalismTeams] = useState<JournalismTeamOption[]>([]);
+  const [approvedAlumni, setApprovedAlumni] = useState<ApprovedAlumniOption[]>([]);
+  const [workflowModal, setWorkflowModal] = useState<{
+    post: PostItem;
+    action:
+      | 'COACH_REQUEST_REVISION'
+      | 'HUMAS_REQUEST_REVISION'
+      | 'REQUEST_ARCHIVE'
+      | 'COACH_REJECT_ARCHIVE'
+      | 'HUMAS_REJECT_ARCHIVE';
+    title: string;
+    placeholder: string;
+  } | null>(null);
+  const [workflowNote, setWorkflowNote] = useState('');
+  const [workflowBusyId, setWorkflowBusyId] = useState<string | null>(null);
+  const [tagInput, setTagInput] = useState('');
+  const [scheduleModalPost, setScheduleModalPost] = useState<PostItem | null>(null);
+  const [scheduleDateTime, setScheduleDateTime] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const isHumasOrAdmin = access ? access.isHumasOrAdmin : canManageFallback;
+  const isJournalismCoach = Boolean(access?.isJournalismCoach);
+  const isJournalismStudent = Boolean(access?.isJournalismStudent);
+  const studentOnly = isJournalismStudent && !isJournalismCoach && !isHumasOrAdmin;
+  const canWrite = isHumasOrAdmin || isJournalismCoach || isJournalismStudent;
+  const canManage = canWrite;
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -182,6 +297,10 @@ export default function CmsBeritaPage() {
       })
       .then((data) => {
         setPosts(Array.isArray(data?.posts) ? data.posts : []);
+        if (data?.access) setAccess(data.access);
+        setJournalismMembers(Array.isArray(data?.journalismMembers) ? data.journalismMembers : []);
+        setJournalismTeams(Array.isArray(data?.journalismTeams) ? data.journalismTeams : []);
+        setApprovedAlumni(Array.isArray(data?.approvedAlumni) ? data.approvedAlumni : []);
         setLoadError(null);
       })
       .catch((err) => {
@@ -194,6 +313,11 @@ export default function CmsBeritaPage() {
 
     return () => controller.abort();
   }, [retryTick]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -221,6 +345,7 @@ export default function CmsBeritaPage() {
 
   function resetForm() {
     setEditingPostId(null);
+    setTagInput('');
     setNewPost(INITIAL_FORM_STATE);
   }
 
@@ -228,18 +353,58 @@ export default function CmsBeritaPage() {
     if (saving || deletingId) return;
     setPreviewPost(null);
     setEditingPostId(post.id);
+    const memberIds = (post.collaborators || [])
+      .filter((c) => c.role !== 'LEADER' && c.student_id)
+      .map((c) => c.student_id as string);
     setNewPost({
       title: post.title || '',
       category: post.category,
-      status: (post.status as PostStatus) || 'PUBLISHED',
+      status: (post.status as PostStatus) || 'DRAFT',
       excerpt: post.excerpt || '',
       content: post.content || '',
-      author_display_name: post.author_display_name || 'Humas Lembaga',
+      author_display_name: post.author_display_name || 'Tim Redaksi',
       cover_image_url: post.cover_image_url || '',
+      team_mode: post.team_id ? 'TIM_TETAP' : memberIds.length > 0 ? 'TIM_KUSTOM' : 'INDIVIDU',
+      team_id: post.team_id || '',
+      collaborator_student_ids: memberIds,
+      featured_alumni_id: post.featured_alumni_id || '',
+      scheduled_publish_at: toLocalDateTimeInputValue(post.scheduled_publish_at),
+      is_featured: Boolean(post.is_featured),
+      tags: Array.isArray(post.tags) ? post.tags : [],
     });
     requestAnimationFrame(() => {
       formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
+  }
+
+  async function runWorkflowAction(
+    postId: string,
+    action: string,
+    extra: Record<string, unknown> = {},
+    successMsg = 'Status artikel berhasil diperbarui.'
+  ) {
+    if (workflowBusyId) return;
+    setWorkflowBusyId(postId);
+    try {
+      const res = await fetch('/api/cms/posts', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: postId, action, ...extra }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.post) {
+        setRetryTick((t) => t + 1);
+        setWorkflowModal(null);
+        setWorkflowNote('');
+        showToast('success', successMsg);
+      } else {
+        showToast('error', data?.error || 'Gagal memperbarui status artikel.');
+      }
+    } catch {
+      showToast('error', 'Terjadi kesalahan koneksi.');
+    } finally {
+      setWorkflowBusyId(null);
+    }
   }
 
   async function handleCreatePost(e: React.FormEvent) {
@@ -275,28 +440,44 @@ export default function CmsBeritaPage() {
         method: activeEditId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...(activeEditId ? { id: activeEditId } : {}),
+          ...(activeEditId
+            ? {
+                id: activeEditId,
+                action: isHumasOrAdmin ? 'ADMIN_UPDATE' : 'SAVE_DRAFT',
+              }
+            : {}),
           title: trimmedTitle,
           category: newPost.category,
           excerpt: trimmedExcerpt,
           content: trimmedContent,
           author_display_name: trimmedAuthor,
           cover_image_url: trimmedCover || null,
-          status: newPost.status,
+          status: studentOnly
+            ? activeEditId
+              ? undefined
+              : newPost.status === 'PENDING_COACH_REVIEW'
+              ? 'PENDING_COACH_REVIEW'
+              : 'DRAFT'
+            : newPost.status,
+          team_id: newPost.team_mode === 'TIM_TETAP' && newPost.team_id ? newPost.team_id : null,
+          collaborator_student_ids:
+            newPost.team_mode === 'TIM_KUSTOM' ? newPost.collaborator_student_ids : [],
+          featured_alumni_id: newPost.featured_alumni_id || null,
+          scheduled_publish_at:
+            newPost.status === 'SCHEDULED' && newPost.scheduled_publish_at
+              ? new Date(newPost.scheduled_publish_at).toISOString()
+              : null,
+          is_featured: isHumasOrAdmin ? newPost.is_featured : false,
+          tags: newPost.tags,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.post) {
-        const savedPost = data.post as PostItem;
-        if (activeEditId) {
-          setPosts((prev) => prev.map((item) => (item.id === activeEditId ? savedPost : item)));
-          setPreviewPost((prev) => (prev?.id === activeEditId ? savedPost : prev));
-          showToast('success', 'Perubahan artikel berhasil disimpan.');
-        } else {
-          setPosts((prev) => [savedPost, ...prev]);
-          setCurrentPage(1);
-          showToast('success', 'Artikel berhasil disimpan.');
-        }
+        setRetryTick((t) => t + 1);
+        showToast(
+          'success',
+          activeEditId ? 'Perubahan artikel berhasil disimpan.' : 'Artikel berhasil disimpan.'
+        );
         resetForm();
       } else {
         showToast('error', data?.error || 'Gagal menyimpan artikel.');
@@ -426,29 +607,41 @@ export default function CmsBeritaPage() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0">
-      {/* Quick CMS Sub-navigation */}
-      <nav
-        aria-label="Navigasi Modul CMS"
-        className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
-      >
-        {CMS_QUICK_LINKS.map((item) => {
-          const Icon = item.icon;
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap border transition shrink-0 ${
-                item.active
-                  ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
-                  : 'bg-white/90 text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>{item.label}</span>
-            </Link>
-          );
-        })}
-      </nav>
+      {/* Quick CMS Sub-navigation (khusus staf CMS) */}
+      {(isHumasOrAdmin || access?.isCmsViewer) && (
+        <nav
+          aria-label="Navigasi Modul CMS"
+          className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
+        >
+          {CMS_QUICK_LINKS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap border transition shrink-0 ${
+                  item.active
+                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                    : 'bg-white/90 text-slate-600 border-slate-200 hover:border-emerald-300 hover:text-emerald-700'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      )}
+
+      {access && !access.canAccessCmsBerita && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>
+            Ruang redaksi penulisan CMS Berita &amp; Artikel hanya aktif bagi Tim CMS, Pembina, dan
+            Siswa anggota Ekstrakurikuler Jurnalistik pada Tahun Pelajaran &amp; Semester aktif.
+          </span>
+        </div>
+      )}
 
       {/* Header Ringkasan Statistik CMS Berita */}
       <div className="glass-card rounded-3xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
@@ -638,7 +831,13 @@ export default function CmsBeritaPage() {
                   }
                   className={INPUT_CLASS}
                 >
-                  {CATEGORY_OPTIONS.map((opt) => (
+                  {CATEGORY_OPTIONS.filter(
+                    (opt) =>
+                      !studentOnly ||
+                      STUDENT_ALLOWED_POST_CATEGORIES.includes(
+                        opt.value as (typeof STUDENT_ALLOWED_POST_CATEGORIES)[number]
+                      )
+                  ).map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
@@ -750,6 +949,246 @@ export default function CmsBeritaPage() {
               />
             </div>
 
+            {/* Mode Tim Penulis & Tautan Sosok Alumni */}
+            {(studentOnly || isJournalismCoach || journalismTeams.length > 0 || journalismMembers.length > 0) && (
+              <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200/80 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Mode Penulisan
+                    </label>
+                    <select
+                      value={newPost.team_mode}
+                      disabled={saving}
+                      onChange={(e) =>
+                        setNewPost((prev) => ({
+                          ...prev,
+                          team_mode: e.target.value as PostFormState['team_mode'],
+                        }))
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="INDIVIDU">Individu (Penulis Tunggal)</option>
+                      {journalismTeams.length > 0 && (
+                        <option value="TIM_TETAP">Tim Tetap Redaksi</option>
+                      )}
+                      {journalismMembers.length > 0 && (
+                        <option value="TIM_KUSTOM">Tim Kustom Per-Artikel</option>
+                      )}
+                    </select>
+                  </div>
+
+                  {newPost.team_mode === 'TIM_TETAP' && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Pilih Tim Tetap
+                      </label>
+                      <select
+                        value={newPost.team_id}
+                        disabled={saving}
+                        onChange={(e) =>
+                          setNewPost((prev) => ({ ...prev, team_id: e.target.value }))
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="">-- Pilih Tim Redaksi --</option>
+                        {journalismTeams.map((tm) => (
+                          <option key={tm.id} value={tm.id}>
+                            {tm.name} ({tm.members.length} anggota)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {newPost.team_mode === 'TIM_KUSTOM' && journalismMembers.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Anggota Tim (Anda otomatis menjadi Ketua Tim)
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {journalismMembers
+                        .filter((m) => m.id !== access?.studentId)
+                        .map((m) => {
+                          const checked = newPost.collaborator_student_ids.includes(m.id);
+                          return (
+                            <label
+                              key={m.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...newPost.collaborator_student_ids, m.id]
+                                    : newPost.collaborator_student_ids.filter((id) => id !== m.id);
+                                  setNewPost((prev) => ({
+                                    ...prev,
+                                    collaborator_student_ids: next,
+                                  }));
+                                }}
+                              />
+                              <span>{m.full_name}</span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {approvedAlumni.length > 0 && (
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Tautkan Sosok Alumni Inspiratif (Opsional)
+                </label>
+                <select
+                  value={newPost.featured_alumni_id}
+                  disabled={saving}
+                  onChange={(e) =>
+                    setNewPost((prev) => ({ ...prev, featured_alumni_id: e.target.value }))
+                  }
+                  className={INPUT_CLASS}
+                >
+                  <option value="">-- Tidak ada tautan alumni --</option>
+                  {approvedAlumni.map((al) => (
+                    <option key={al.id} value={al.id}>
+                      {al.full_name} (Lulus {al.graduation_year}
+                      {al.institution_or_company ? ` · ${al.institution_or_company}` : ''})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Tag / Rubrik */}
+            <div className="min-w-0 space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Tag / Rubrik (Maks. 5)
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {PRESET_CMS_TAGS.map((tag) => {
+                  const active = newPost.tags.some(
+                    (t) => t.toLowerCase() === tag.toLowerCase()
+                  );
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        setNewPost((prev) => {
+                          if (active) {
+                            return {
+                              ...prev,
+                              tags: prev.tags.filter(
+                                (t) => t.toLowerCase() !== tag.toLowerCase()
+                              ),
+                            };
+                          }
+                          if (prev.tags.length >= 5) return prev;
+                          return { ...prev, tags: [...prev.tags, tag] };
+                        });
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                        active
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={tagInput}
+                  disabled={saving || newPost.tags.length >= 5}
+                  onChange={(e) => setTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const clean = tagInput.replace(/^#+/, '').trim().slice(0, 32);
+                      if (
+                        clean &&
+                        newPost.tags.length < 5 &&
+                        !newPost.tags.some((t) => t.toLowerCase() === clean.toLowerCase())
+                      ) {
+                        setNewPost((prev) => ({ ...prev, tags: [...prev.tags, clean] }));
+                        setTagInput('');
+                      }
+                    }
+                  }}
+                  placeholder="Tambah tag bebas lalu tekan Enter..."
+                  className={INPUT_CLASS}
+                />
+                <button
+                  type="button"
+                  disabled={saving || newPost.tags.length >= 5 || !tagInput.trim()}
+                  onClick={() => {
+                    const clean = tagInput.replace(/^#+/, '').trim().slice(0, 32);
+                    if (
+                      clean &&
+                      newPost.tags.length < 5 &&
+                      !newPost.tags.some((t) => t.toLowerCase() === clean.toLowerCase())
+                    ) {
+                      setNewPost((prev) => ({ ...prev, tags: [...prev.tags, clean] }));
+                      setTagInput('');
+                    }
+                  }}
+                  className="px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Tambah
+                </button>
+              </div>
+              {newPost.tags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {newPost.tags.map((t) => (
+                    <span
+                      key={t}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold"
+                    >
+                      #{t}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewPost((prev) => ({
+                            ...prev,
+                            tags: prev.tags.filter((x) => x !== t),
+                          }))
+                        }
+                        className="text-slate-400 hover:text-rose-600"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {isHumasOrAdmin && (
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={newPost.is_featured}
+                  disabled={saving}
+                  onChange={(e) =>
+                    setNewPost((prev) => ({ ...prev, is_featured: e.target.checked }))
+                  }
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>
+                  <strong>Jadikan Berita Utama (Headline)</strong> — tampil di sorotan atas halaman publik (maks. 3 terbaru).
+                </span>
+              </label>
+            )}
+
             <div className="min-w-0">
               <label
                 htmlFor="cms-berita-status"
@@ -760,7 +1199,7 @@ export default function CmsBeritaPage() {
               <select
                 id="cms-berita-status"
                 value={newPost.status}
-                disabled={saving}
+                disabled={saving || Boolean(editingPostId && studentOnly)}
                 onChange={(e) =>
                   setNewPost((prev) => ({
                     ...prev,
@@ -769,11 +1208,44 @@ export default function CmsBeritaPage() {
                 }
                 className={INPUT_CLASS}
               >
-                <option value="PUBLISHED">Terbit (Publik)</option>
-                <option value="DRAFT">Draft (Disimpan Saja)</option>
-                <option value="ARCHIVED">Arsip (Disembunyikan)</option>
+                {isHumasOrAdmin ? (
+                  <>
+                    <option value="PUBLISHED">Terbit Sekarang (Publik)</option>
+                    <option value="SCHEDULED">Jadwalkan Terbit Otomatis</option>
+                    <option value="DRAFT">Draft (Disimpan Saja)</option>
+                    <option value="ARCHIVED">Arsip (Disembunyikan)</option>
+                  </>
+                ) : isJournalismCoach ? (
+                  <>
+                    <option value="DRAFT">Draft (Disimpan Saja)</option>
+                    <option value="PENDING_HUMAS_REVIEW">Ajukan ke Waka Humas / Admin</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="DRAFT">Draft (Disimpan Saja)</option>
+                    <option value="PENDING_COACH_REVIEW">Ajukan Kurasi ke Pembina</option>
+                  </>
+                )}
               </select>
             </div>
+
+            {isHumasOrAdmin && newPost.status === 'SCHEDULED' && (
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Jadwal Tanggal &amp; Jam Terbit <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="datetime-local"
+                  required
+                  value={newPost.scheduled_publish_at}
+                  disabled={saving}
+                  onChange={(e) =>
+                    setNewPost((prev) => ({ ...prev, scheduled_publish_at: e.target.value }))
+                  }
+                  className={INPUT_CLASS}
+                />
+              </div>
+            )}
 
             <div className="flex flex-col sm:flex-row gap-2 pt-1">
               <button
@@ -873,6 +1345,12 @@ export default function CmsBeritaPage() {
                 <option value="ALL">Semua Status ({statusCounts.total})</option>
                 <option value="PUBLISHED">Terbit ({statusCounts.published})</option>
                 <option value="DRAFT">Draft ({statusCounts.draft})</option>
+                <option value="PENDING_COACH_REVIEW">Kurasi Pembina</option>
+                <option value="PENDING_HUMAS_REVIEW">Menunggu Humas</option>
+                <option value="REVISION_REQUESTED">Perlu Revisi</option>
+                <option value="SCHEDULED">Terjadwal</option>
+                <option value="PENDING_COACH_ARCHIVE">Ajuan Arsip (Pembina)</option>
+                <option value="PENDING_HUMAS_ARCHIVE">Ajuan Arsip (Humas)</option>
                 <option value="ARCHIVED">Arsip ({statusCounts.archived})</option>
               </select>
             </div>
@@ -1005,53 +1483,340 @@ export default function CmsBeritaPage() {
                             </p>
                           )}
 
-                          <p className="text-[11px] text-slate-400 flex items-center gap-1 pt-0.5">
+                          <p className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5 pt-0.5">
                             <User className="w-3 h-3 shrink-0" />
                             <span className="truncate">
-                              {p.author_display_name || 'Admin CMS'}
+                              {p.collaborators && p.collaborators.length > 0
+                                ? p.collaborators
+                                    .map((c) =>
+                                      c.role === 'LEADER'
+                                        ? `${c.display_name || 'Ketua'} (Ketua Tim)`
+                                        : c.display_name || 'Anggota'
+                                    )
+                                    .join(', ')
+                                : p.author_display_name || 'Admin CMS'}
                             </span>
+                            {(p.coach_reviewer_name || p.humas_reviewer_name) && (
+                              <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                                Kurator:{' '}
+                                {[p.coach_reviewer_name, p.humas_reviewer_name]
+                                  .filter(Boolean)
+                                  .join(' & ')}
+                              </span>
+                            )}
                           </p>
+                          {p.review_notes && (
+                            <p className="text-[11px] text-rose-700 bg-rose-50/80 border border-rose-200/70 rounded-lg px-2.5 py-1.5 mt-1">
+                              <strong>Catatan Redaksi:</strong> {p.review_notes}
+                            </p>
+                          )}
+                          {p.archive_reason &&
+                            (p.status === 'PENDING_COACH_ARCHIVE' ||
+                              p.status === 'PENDING_HUMAS_ARCHIVE') && (
+                              <p className="text-[11px] text-orange-800 bg-orange-50/80 border border-orange-200/70 rounded-lg px-2.5 py-1.5 mt-1">
+                                <strong>Alasan Pengajuan Arsip:</strong> {p.archive_reason}
+                              </p>
+                            )}
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-end gap-1 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
-                        {canManage && (
-                          <button
-                            type="button"
-                            disabled={saving || Boolean(deletingId)}
-                            onClick={() => startEditPost(p)}
-                            aria-label={`Edit ${plainTitle}`}
-                            title="Edit artikel"
-                            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 transition"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setPreviewPost(p)}
-                          className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition"
-                          title="Pratinjau Artikel"
-                          aria-label={`Pratinjau artikel ${plainTitle}`}
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                        {canManage && (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeletePost(p)}
-                            disabled={saving || deletingId === p.id}
-                            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition"
-                            title="Hapus Artikel"
-                            aria-label={`Hapus artikel ${plainTitle}`}
-                          >
-                            {deletingId === p.id ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <Trash2 className="w-4 h-4" />
-                            )}
-                          </button>
-                        )}
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
+                        {(() => {
+                          const collabs = p.collaborators || [];
+                          const isLeader =
+                            collabs.some(
+                              (c) =>
+                                c.role === 'LEADER' &&
+                                ((access?.userId && c.user_id === access.userId) ||
+                                  (access?.studentId && c.student_id === access.studentId))
+                            ) ||
+                            (collabs.length === 0 &&
+                              Boolean(access?.userId && p.author_user_id === access.userId));
+                          const isEditable =
+                            isHumasOrAdmin ||
+                            isJournalismCoach ||
+                            ((p.status === 'DRAFT' || p.status === 'REVISION_REQUESTED') &&
+                              studentOnly);
+                          const canCancel =
+                            p.status === 'PENDING_COACH_REVIEW' &&
+                            canCancelSubmissionWithinWindow(p.submitted_at, nowMs);
+                          const remSecs = getRemainingCancelSeconds(p.submitted_at, nowMs);
+                          const busy = workflowBusyId === p.id;
+
+                          return (
+                            <>
+                              {/* Ajukan Kurasi (Ketua Tim / Penulis Tunggal) */}
+                              {(p.status === 'DRAFT' || p.status === 'REVISION_REQUESTED') &&
+                                (isLeader || isJournalismCoach || isHumasOrAdmin) && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      runWorkflowAction(
+                                        p.id,
+                                        'SUBMIT_FOR_REVIEW',
+                                        {},
+                                        'Artikel berhasil diajukan ke Pembina Jurnalistik.'
+                                      )
+                                    }
+                                    className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                                  >
+                                    Ajukan Kurasi
+                                  </button>
+                                )}
+
+                              {/* Batalkan Ajuan (< 15 menit) */}
+                              {p.status === 'PENDING_COACH_REVIEW' &&
+                                (isLeader || isHumasOrAdmin) && (
+                                  <button
+                                    type="button"
+                                    disabled={busy || !canCancel}
+                                    onClick={() =>
+                                      runWorkflowAction(
+                                        p.id,
+                                        'CANCEL_SUBMISSION',
+                                        {},
+                                        'Ajuan kurasi dibatalkan dan dikembalikan ke Draft.'
+                                      )
+                                    }
+                                    title={
+                                      canCancel
+                                        ? 'Batalkan ajuan kurasi (tersedia < 15 menit)'
+                                        : 'Batas waktu 15 menit telah berakhir'
+                                    }
+                                    className="px-2.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+                                  >
+                                    {canCancel
+                                      ? `Batalkan (${Math.ceil(remSecs / 60)}m)`
+                                      : 'Ajuan Terkunci (>15m)'}
+                                  </button>
+                                )}
+
+                              {/* Aksi Pembina Jurnalistik */}
+                              {p.status === 'PENDING_COACH_REVIEW' &&
+                                (isJournalismCoach || isHumasOrAdmin) && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        runWorkflowAction(
+                                          p.id,
+                                          'COACH_APPROVE',
+                                          {},
+                                          'Naskah disetujui Pembina dan diteruskan ke Waka Humas.'
+                                        )
+                                      }
+                                      className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                                    >
+                                      Setujui → Humas
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        setWorkflowNote('');
+                                        setWorkflowModal({
+                                          post: p,
+                                          action: 'COACH_REQUEST_REVISION',
+                                          title: 'Minta Revisi (Pembina)',
+                                          placeholder: 'Tuliskan catatan perbaikan untuk tim penulis...',
+                                        });
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold"
+                                    >
+                                      Minta Revisi
+                                    </button>
+                                  </>
+                                )}
+
+                              {/* Aksi Waka Humas / Admin */}
+                              {p.status === 'PENDING_HUMAS_REVIEW' && isHumasOrAdmin && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      runWorkflowAction(
+                                        p.id,
+                                        'HUMAS_PUBLISH',
+                                        {},
+                                        'Artikel resmi diterbitkan ke halaman publik!'
+                                      )
+                                    }
+                                    className="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                                  >
+                                    Terbitkan
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setScheduleDateTime('');
+                                      setScheduleModalPost(p);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                                  >
+                                    Jadwalkan
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setWorkflowNote('');
+                                      setWorkflowModal({
+                                        post: p,
+                                        action: 'HUMAS_REQUEST_REVISION',
+                                        title: 'Minta Revisi (Waka Humas/Admin)',
+                                        placeholder:
+                                          'Catatan revisi langsung dikirim ke tim penulis & dipantau Pembina...',
+                                      });
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold"
+                                  >
+                                    Minta Revisi
+                                  </button>
+                                </>
+                              )}
+
+                              {/* Ajukan Arsip Pasca-Terbit */}
+                              {p.status === 'PUBLISHED' && studentOnly && isLeader && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setWorkflowNote('');
+                                    setWorkflowModal({
+                                      post: p,
+                                      action: 'REQUEST_ARCHIVE',
+                                      title: 'Ajukan Pengarsipan Artikel',
+                                      placeholder: 'Jelaskan alasan pengarsipan artikel ini...',
+                                    });
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-[11px] font-semibold hover:bg-slate-50"
+                                >
+                                  Ajukan Arsip
+                                </button>
+                              )}
+
+                              {/* Persetujuan Arsip Pembina */}
+                              {p.status === 'PENDING_COACH_ARCHIVE' &&
+                                (isJournalismCoach || isHumasOrAdmin) && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        runWorkflowAction(
+                                          p.id,
+                                          'COACH_APPROVE_ARCHIVE',
+                                          {},
+                                          'Pengajuan arsip disetujui Pembina, menunggu persetujuan Admin/Humas.'
+                                        )
+                                      }
+                                      className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold"
+                                    >
+                                      Setujui Arsip → Admin
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        setWorkflowNote('');
+                                        setWorkflowModal({
+                                          post: p,
+                                          action: 'COACH_REJECT_ARCHIVE',
+                                          title: 'Tolak Pengajuan Arsip',
+                                          placeholder: 'Alasan penolakan arsip...',
+                                        });
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold"
+                                    >
+                                      Tolak
+                                    </button>
+                                  </>
+                                )}
+
+                              {/* Persetujuan Arsip Final Admin/Humas */}
+                              {p.status === 'PENDING_HUMAS_ARCHIVE' && isHumasOrAdmin && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      runWorkflowAction(
+                                        p.id,
+                                        'HUMAS_APPROVE_ARCHIVE',
+                                        {},
+                                        'Artikel resmi diarsipkan.'
+                                      )
+                                    }
+                                    className="px-2.5 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-[11px] font-semibold"
+                                  >
+                                    Arsipkan Final
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setWorkflowNote('');
+                                      setWorkflowModal({
+                                        post: p,
+                                        action: 'HUMAS_REJECT_ARCHIVE',
+                                        title: 'Tolak Pengajuan Arsip',
+                                        placeholder: 'Alasan penolakan pengarsipan...',
+                                      });
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold"
+                                  >
+                                    Tolak
+                                  </button>
+                                </>
+                              )}
+
+                              {isEditable && (
+                                <button
+                                  type="button"
+                                  disabled={saving || Boolean(deletingId)}
+                                  onClick={() => startEditPost(p)}
+                                  aria-label={`Edit ${plainTitle}`}
+                                  title="Edit artikel"
+                                  className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 transition"
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setPreviewPost(p)}
+                                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition"
+                                title="Pratinjau Artikel"
+                                aria-label={`Pratinjau artikel ${plainTitle}`}
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
+                              {(isHumasOrAdmin ||
+                                (studentOnly &&
+                                  isLeader &&
+                                  (p.status === 'DRAFT' || p.status === 'REVISION_REQUESTED'))) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePost(p)}
+                                  disabled={saving || deletingId === p.id}
+                                  className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition"
+                                  title="Hapus Artikel"
+                                  aria-label={`Hapus artikel ${plainTitle}`}
+                                >
+                                  {deletingId === p.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-4 h-4" />
+                                  )}
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                     </article>
                   );
@@ -1266,6 +2031,113 @@ export default function CmsBeritaPage() {
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 )}
                 <span>Ya, Hapus</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {scheduleModalPost && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !workflowBusyId && setScheduleModalPost(null)}
+          className="fixed inset-0 z-[75] bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6 flex items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
+          >
+            <h2 className="text-base font-bold text-slate-900">Jadwalkan Terbit Otomatis</h2>
+            <p className="text-xs text-slate-600">
+              Artikel:{' '}
+              <strong>&ldquo;{stripHtmlToPlainText(scheduleModalPost.title)}&rdquo;</strong>
+            </p>
+            <input
+              type="datetime-local"
+              value={scheduleDateTime}
+              onChange={(e) => setScheduleDateTime(e.target.value)}
+              className={INPUT_CLASS}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(workflowBusyId)}
+                onClick={() => setScheduleModalPost(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(workflowBusyId) || !scheduleDateTime}
+                onClick={async () => {
+                  await runWorkflowAction(
+                    scheduleModalPost.id,
+                    'HUMAS_SCHEDULE',
+                    { scheduled_publish_at: new Date(scheduleDateTime).toISOString() },
+                    'Artikel berhasil dijadwalkan untuk terbit otomatis.'
+                  );
+                  setScheduleModalPost(null);
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-semibold"
+              >
+                Simpan Jadwal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {workflowModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !workflowBusyId && setWorkflowModal(null)}
+          className="fixed inset-0 z-[75] bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6 flex items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
+          >
+            <h2 className="text-base font-bold text-slate-900">{workflowModal.title}</h2>
+            <p className="text-xs text-slate-600">
+              Artikel:{' '}
+              <strong>&ldquo;{stripHtmlToPlainText(workflowModal.post.title)}&rdquo;</strong>
+            </p>
+            <textarea
+              rows={3}
+              value={workflowNote}
+              onChange={(e) => setWorkflowNote(e.target.value)}
+              placeholder={workflowModal.placeholder}
+              className={INPUT_CLASS}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(workflowBusyId)}
+                onClick={() => setWorkflowModal(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(workflowBusyId) || workflowNote.trim().length < 3}
+                onClick={() => {
+                  const payload =
+                    workflowModal.action === 'REQUEST_ARCHIVE'
+                      ? { archive_reason: workflowNote.trim() }
+                      : { review_notes: workflowNote.trim() };
+                  void runWorkflowAction(
+                    workflowModal.post.id,
+                    workflowModal.action,
+                    payload,
+                    'Status artikel berhasil diperbarui.'
+                  );
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold"
+              >
+                Kirim
               </button>
             </div>
           </div>

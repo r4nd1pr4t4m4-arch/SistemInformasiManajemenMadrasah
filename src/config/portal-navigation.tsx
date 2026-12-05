@@ -1140,7 +1140,7 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         path: '/portal/cms/berita',
         label: 'Berita & Artikel',
         icon: <Newspaper className="w-3.5 h-3.5" />,
-        allowedRoles: PERMISSIONS.CMS_VIEW,
+        allowedRoles: PERMISSIONS.CMS_BERITA_PORTAL_ACCESS,
       },
       {
         href: '/portal/cms/galeri',

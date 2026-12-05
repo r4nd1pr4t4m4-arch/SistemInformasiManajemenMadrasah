@@ -25,7 +25,22 @@ interface EkskulRow {
   category: string;
   coach_teacher_id?: string | null;
   schedule_info: string | null;
+  is_journalism?: boolean;
   coach?: { id?: string; full_name: string } | null;
+}
+
+interface EkskulTeamRow {
+  id: string;
+  extracurricular_id: string;
+  name: string;
+  leader_student_id: string | null;
+  leader?: { id: string; full_name: string; nis: string | null } | null;
+  members?: Array<{
+    id: string;
+    student_id: string;
+    role: 'LEADER' | 'MEMBER';
+    student?: { id: string; full_name: string; nis: string | null } | null;
+  }>;
 }
 
 interface MemberRow {
@@ -90,18 +105,24 @@ export default function EkstrakurikulerPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{
     id: string;
-    target: 'ekskul' | 'member' | 'portfolio';
+    target: 'ekskul' | 'member' | 'portfolio' | 'team';
     label: string;
   } | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [isAdmin, setIsAdmin] = useState(false);
   const [canManagePortfolio, setCanManagePortfolio] = useState(false);
+  const [activeAcademicYear, setActiveAcademicYear] = useState<{
+    id: string;
+    name: string;
+    semester: string;
+  } | null>(null);
   const [manageableEkskulIds, setManageableEkskulIds] = useState<string[]>([]);
 
   const [masterEkskuls, setMasterEkskuls] = useState<EkskulRow[]>([]);
   const [manageableEkskuls, setManageableEkskuls] = useState<EkskulRow[]>([]);
   const [members, setMembers] = useState<MemberRow[]>([]);
+  const [teams, setTeams] = useState<EkskulTeamRow[]>([]);
   const [portfolios, setPortfolios] = useState<PortfolioRow[]>([]);
   const [students, setStudents] = useState<Array<{ id: string; full_name: string; nis?: string | null }>>([]);
   const [teachers, setTeachers] = useState<Array<{ id: string; full_name: string }>>([]);
@@ -115,6 +136,13 @@ export default function EkstrakurikulerPage() {
     category: 'OLAHRAGA',
     coach_teacher_id: '',
     schedule_info: '',
+    is_journalism: false,
+  });
+  const [teamForm, setTeamForm] = useState({
+    extracurricular_id: '',
+    name: '',
+    leader_student_id: '',
+    member_student_ids: [] as string[],
   });
   const [memberForm, setMemberForm] = useState({
     extracurricular_id: '',
@@ -168,6 +196,7 @@ export default function EkstrakurikulerPage() {
       } else {
         setIsAdmin(Boolean(data.isAdmin));
         setCanManagePortfolio(Boolean(data.canManagePortfolio));
+        setActiveAcademicYear(data.activeAcademicYear || null);
         setManageableEkskulIds(
           Array.isArray(data.manageableEkskulIds) ? data.manageableEkskulIds : []
         );
@@ -176,6 +205,7 @@ export default function EkstrakurikulerPage() {
         );
         setManageableEkskuls(Array.isArray(data.extracurriculars) ? data.extracurriculars : []);
         setMembers(Array.isArray(data.members) ? data.members : []);
+        setTeams(Array.isArray(data.teams) ? data.teams : []);
         setPortfolios(Array.isArray(data.portfolios) ? data.portfolios : []);
         setStudents(Array.isArray(data.students) ? data.students : []);
         setTeachers(Array.isArray(data.teachers) ? data.teachers : []);
@@ -244,7 +274,13 @@ export default function EkstrakurikulerPage() {
 
   function resetEkskulForm() {
     setEditingEkskulId(null);
-    setEkskulForm({ name: '', category: 'OLAHRAGA', coach_teacher_id: '', schedule_info: '' });
+    setEkskulForm({
+      name: '',
+      category: 'OLAHRAGA',
+      coach_teacher_id: '',
+      schedule_info: '',
+      is_journalism: false,
+    });
   }
 
   function startEditEkskul(ek: EkskulRow) {
@@ -254,6 +290,7 @@ export default function EkstrakurikulerPage() {
       category: ek.category || 'UMUM',
       coach_teacher_id: ek.coach_teacher_id || ek.coach?.id || '',
       schedule_info: ek.schedule_info || '',
+      is_journalism: Boolean(ek.is_journalism),
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -331,6 +368,25 @@ export default function EkstrakurikulerPage() {
     if (ok) resetEkskulForm();
   }
 
+  async function handleSubmitTeam(e: FormEvent) {
+    e.preventDefault();
+    const ok = await postAction(
+      {
+        action: 'CREATE_TEAM',
+        ...teamForm,
+      },
+      'Tim tetap redaksi berhasil dibuat.'
+    );
+    if (ok) {
+      setTeamForm({
+        extracurricular_id: '',
+        name: '',
+        leader_student_id: '',
+        member_student_ids: [],
+      });
+    }
+  }
+
   async function handleSubmitMember(e: FormEvent) {
     e.preventDefault();
     const isEditing = Boolean(editingMemberId);
@@ -371,6 +427,30 @@ export default function EkstrakurikulerPage() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 min-w-0">
+      <div
+        className={`p-3.5 rounded-2xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+          activeAcademicYear
+            ? 'bg-emerald-50/70 border-emerald-200/80 text-emerald-950'
+            : 'bg-amber-50 border-amber-200 text-amber-900'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <Calendar className="w-4 h-4 text-emerald-700 shrink-0" />
+          <span>
+            {activeAcademicYear ? (
+              <>
+                Periode Aktif: <strong>TA {activeAcademicYear.name} — Semester {activeAcademicYear.semester}</strong>{' '}
+                (Pembina, Anggota, dan Tim Tetap Ekstrakurikuler terikat pada periode aktif ini).
+              </>
+            ) : (
+              <>
+                <strong>Belum ada Tahun Pelajaran &amp; Semester aktif.</strong> Aktifkan periode akademik terlebih dahulu sebelum menugaskan pembina, anggota, atau tim ekstrakurikuler.
+              </>
+            )}
+          </span>
+        </div>
+      </div>
+
       {toast && (
         <div
           role="status"
@@ -576,6 +656,21 @@ export default function EkstrakurikulerPage() {
                       </div>
                     </div>
 
+                    <label className="flex items-center gap-2.5 pt-1 text-xs text-slate-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={ekskulForm.is_journalism}
+                        onChange={(e) =>
+                          setEkskulForm({ ...ekskulForm, is_journalism: e.target.checked })
+                        }
+                        className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>
+                        <strong>Ekstrakurikuler Jurnalistik (Akses CMS Berita &amp; Artikel)</strong>{' '}
+                        — anggota &amp; pembina otomatis dapat mengakses ruang redaksi CMS.
+                      </span>
+                    </label>
+
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="submit"
@@ -778,6 +873,11 @@ export default function EkstrakurikulerPage() {
                             <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold text-[10px] tabular-nums">
                               {memberCountByEkskul.get(ek.id) || 0} anggota
                             </span>
+                            {ek.is_journalism && (
+                              <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200/70 font-bold text-[10px]">
+                                Jurnalistik · CMS
+                              </span>
+                            )}
                           </div>
                           <h4 className="font-bold text-slate-900 text-sm [overflow-wrap:anywhere]">
                             {ek.name}
@@ -822,6 +922,163 @@ export default function EkstrakurikulerPage() {
                           </button>
                         </div>
                       </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tim Tetap Redaksi Jurnalistik */}
+            {(isAdmin || manageableEkskuls.some((ek) => ek.is_journalism)) && (
+              <div className="p-4 rounded-2xl bg-sky-50/60 border border-sky-200/80 space-y-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Tim Tetap Redaksi Jurnalistik ({teams.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Pembina atau Admin dapat membentuk tim tetap (mis. Tim Redaksi A) agar siswa dapat langsung memilihnya saat menulis berita/artikel.
+                  </p>
+                </div>
+
+                <form onSubmit={handleSubmitTeam} className="grid sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className={LABEL_CLASS}>Ekskul Jurnalistik</label>
+                    <select
+                      required
+                      value={teamForm.extracurricular_id}
+                      onChange={(e) =>
+                        setTeamForm({ ...teamForm, extracurricular_id: e.target.value })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="">-- Pilih Ekskul --</option>
+                      {(isAdmin ? masterEkskuls : manageableEkskuls)
+                        .filter((ek) => ek.is_journalism)
+                        .map((ek) => (
+                          <option key={ek.id} value={ek.id}>
+                            {ek.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={LABEL_CLASS}>Nama Tim Redaksi</label>
+                    <input
+                      required
+                      minLength={2}
+                      value={teamForm.name}
+                      onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })}
+                      placeholder="mis. Tim Redaksi A"
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLASS}>Ketua Tim</label>
+                    <select
+                      required
+                      value={teamForm.leader_student_id}
+                      onChange={(e) =>
+                        setTeamForm({ ...teamForm, leader_student_id: e.target.value })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="">-- Pilih Ketua Tim --</option>
+                      {members
+                        .filter(
+                          (m) =>
+                            !teamForm.extracurricular_id ||
+                            m.extracurricular_id === teamForm.extracurricular_id
+                        )
+                        .map((m) => (
+                          <option key={m.student_id} value={m.student_id}>
+                            {m.student?.full_name || 'Siswa'}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className={LABEL_CLASS}>Anggota Tim (opsional, selain ketua)</label>
+                    <div className="flex flex-wrap gap-2">
+                      {members
+                        .filter(
+                          (m) =>
+                            (!teamForm.extracurricular_id ||
+                              m.extracurricular_id === teamForm.extracurricular_id) &&
+                            m.student_id !== teamForm.leader_student_id
+                        )
+                        .map((m) => {
+                          const checked = teamForm.member_student_ids.includes(m.student_id);
+                          return (
+                            <label
+                              key={m.student_id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...teamForm.member_student_ids, m.student_id]
+                                    : teamForm.member_student_ids.filter((id) => id !== m.student_id);
+                                  setTeamForm({ ...teamForm, member_student_ids: next });
+                                }}
+                              />
+                              <span>{m.student?.full_name || 'Siswa'}</span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-semibold text-xs transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Simpan Tim Redaksi
+                    </button>
+                  </div>
+                </form>
+
+                {teams.length > 0 && (
+                  <div className="grid sm:grid-cols-2 gap-2.5 pt-2">
+                    {teams.map((tm) => (
+                      <div
+                        key={tm.id}
+                        className="p-3 rounded-xl bg-white border border-sky-200/70 flex items-start justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-xs text-slate-900">{tm.name}</p>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            Ketua: <strong>{tm.leader?.full_name || '-'}</strong>
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Anggota:{' '}
+                            {(tm.members || [])
+                              .filter((m) => m.role !== 'LEADER')
+                              .map((m) => m.student?.full_name)
+                              .filter(Boolean)
+                              .join(', ') || 'Tidak ada anggota tambahan'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDelete({
+                              id: tm.id,
+                              target: 'team',
+                              label: `Tim ${tm.name}`,
+                            })
+                          }
+                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
+                          title="Hapus Tim"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}

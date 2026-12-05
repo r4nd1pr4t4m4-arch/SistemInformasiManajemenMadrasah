@@ -1,4 +1,5 @@
 export type InstitutionType = 'MADRASAH' | 'SEKOLAH';
+export type EducationLevel = 'MI' | 'SD' | 'MTS' | 'SMP' | 'MA' | 'SMA' | 'SMK' | 'MAK';
 
 export type AppRole =
   | 'SUPERADMIN'
@@ -28,6 +29,7 @@ export type AppRole =
 export interface InstitutionSettings {
   id: string;
   institution_type: InstitutionType;
+  education_level?: EducationLevel;
   name: string;
   short_name: string | null;
   npsn: string | null;
@@ -73,6 +75,26 @@ export interface AdditionalDutyType {
   is_active: boolean;
 }
 
+export type PostWorkflowStatus =
+  | 'DRAFT'
+  | 'PENDING_COACH_REVIEW'
+  | 'PENDING_HUMAS_REVIEW'
+  | 'REVISION_REQUESTED'
+  | 'SCHEDULED'
+  | 'PUBLISHED'
+  | 'PENDING_COACH_ARCHIVE'
+  | 'PENDING_HUMAS_ARCHIVE'
+  | 'ARCHIVED';
+
+export interface PostCollaboratorItem {
+  id: string;
+  post_id: string;
+  user_id: string | null;
+  student_id: string | null;
+  display_name: string | null;
+  role: 'LEADER' | 'MEMBER';
+}
+
 export interface PostItem {
   id: string;
   title: string;
@@ -81,8 +103,37 @@ export interface PostItem {
   excerpt: string | null;
   content: string;
   cover_image_url: string | null;
+  author_id?: string | null;
+  author_user_id?: string | null;
   author_display_name: string | null;
-  status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+  extracurricular_id?: string | null;
+  team_id?: string | null;
+  status: PostWorkflowStatus;
+  submitted_at?: string | null;
+  coach_reviewed_by?: string | null;
+  coach_reviewed_at?: string | null;
+  coach_reviewer_name?: string | null;
+  humas_reviewed_by?: string | null;
+  humas_reviewed_at?: string | null;
+  humas_reviewer_name?: string | null;
+  review_notes?: string | null;
+  archive_reason?: string | null;
+  archive_requested_by?: string | null;
+  archive_requested_at?: string | null;
+  featured_alumni_id?: string | null;
+  scheduled_publish_at?: string | null;
+  is_featured?: boolean;
+  tags?: string[];
+  featured_alumni?: {
+    id: string;
+    full_name: string;
+    graduation_year: number;
+    current_activity: string;
+    institution_or_company: string | null;
+    major_or_position: string | null;
+    city: string | null;
+  } | null;
+  collaborators?: PostCollaboratorItem[];
   published_at: string | null;
   created_at?: string | null;
 }
