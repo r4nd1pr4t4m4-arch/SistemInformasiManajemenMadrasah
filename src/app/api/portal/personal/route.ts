@@ -3,6 +3,10 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { escapeLikePattern, resolveTeacherForProfile } from '@/lib/sdm/sync';
+import {
+  resolveStudentExamCardForTerm,
+  type ResolveStudentExamCardResult,
+} from '@/lib/cbt/exam-card-access';
 
 export async function GET(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
@@ -347,8 +351,9 @@ export async function GET(request: NextRequest) {
     bkRecords = data || [];
   }
 
-  // 9. Exam Rooms / Periods (siswa / orang-tua)
+  // 9. Exam Rooms / Periods (siswa / orang-tua) + Kartu Ujian CBT (khusus siswa)
   let examRooms: Array<Record<string, unknown>> = [];
+  let cbtExamCard: ResolveStudentExamCardResult | null = null;
   if (wants('ujian') && (scope === 'siswa' || scope === 'orang-tua') && activeStudent?.id) {
     const { data } = await supabase
       .from('exam_room_students')
@@ -357,6 +362,14 @@ export async function GET(request: NextRequest) {
       )
       .eq('student_id', activeStudent.id as string);
     examRooms = data || [];
+
+    if (scope === 'siswa') {
+      try {
+        cbtExamCard = await resolveStudentExamCardForTerm(activeStudent.id as string);
+      } catch {
+        cbtExamCard = null;
+      }
+    }
   }
 
   // 10. Rekam Jejak Bimbingan Guru Wali (siswa / orang-tua)
@@ -424,6 +437,7 @@ export async function GET(request: NextRequest) {
     honorariums,
     bkRecords,
     examRooms,
+    cbtExamCard,
     guruWaliTeacher,
     guruWaliLogs,
   });

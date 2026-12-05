@@ -19,6 +19,7 @@ import {
   type PersonalPayload,
   type PersonalScope,
 } from './types';
+import { CbtStudentExamCard } from '@/components/cbt/cbt-student-exam-card';
 
 export function UjianSection({ data }: { data: PersonalPayload }) {
   const [examSearch, setExamSearch] = useState('');
@@ -41,6 +42,9 @@ export function UjianSection({ data }: { data: PersonalPayload }) {
 
   return (
     <div className="space-y-4">
+      {data.scope === 'siswa' && data.cbtExamCard && (
+        <CbtStudentExamCard result={data.cbtExamCard} />
+      )}
       {data.examRooms.length === 0 ? (
         <PersonalEmptyState
           icon={<BookOpen className="w-8 h-8 text-slate-300" />}

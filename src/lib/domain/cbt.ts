@@ -1,10 +1,18 @@
 import {
   CBT_QUESTION_TYPE_LABELS,
   CBT_QUESTION_TYPE_ORDER,
+  type CbtAttemptSectionEntry,
+  type CbtAttemptSectionState,
   type CbtQuestionType,
   type CbtShuffleConfig,
   type CbtTypeQuotas,
 } from '@/lib/cbt/types';
+
+export const CBT_MIN_DURATION_MINUTES = 2;
+export const CBT_MAX_DURATION_MINUTES = 360;
+export const CBT_MAX_UNLOCK_COUNT = 3;
+export const CBT_UNLOCK_WAIT_GRACE_SECONDS = 120;
+export const CBT_CRON_TIMEOUT_GRACE_SECONDS = 120;
 
 export interface CbtOptionItem {
   id: string;
@@ -34,13 +42,6 @@ export interface CbtMatchingPair {
   rightAudioUrl?: string | null;
 }
 
-export interface CbtClozeBlankKey {
-  id: string;
-  label?: string;
-  acceptedAnswers: string[];
-  acceptedAnswersHtml?: string;
-}
-
 /**
  * Mengambil daftar kolom isian (Multiple Fill-in-the-Blanks / Cloze Test) dari `options_json`.
  * Mengembalikan array kosong jika soal adalah isian singkat tunggal (legacy / 1 kolom).
@@ -62,11 +63,12 @@ export function extractClozeBlanksFromOptions(
 }
 
 export const DEFAULT_CBT_TYPE_QUOTAS: CbtTypeQuotas = {
-  PG: { enabled: true, max: 40, optionCount: 5, defaultWeight: 2 },
-  PG_KOMPLEKS: { enabled: true, max: 15, optionCount: 5, defaultWeight: 3 },
+  PG: { enabled: true, max: 40, durationMinutes: 30, optionCount: 5, defaultWeight: 2 },
+  PG_KOMPLEKS: { enabled: true, max: 15, durationMinutes: 15, optionCount: 5, defaultWeight: 3 },
   BENAR_SALAH: {
     enabled: true,
     max: 15,
+    durationMinutes: 10,
     minStatements: 2,
     maxStatements: 5,
     defaultWeight: 2,
@@ -74,16 +76,18 @@ export const DEFAULT_CBT_TYPE_QUOTAS: CbtTypeQuotas = {
   MENJODOHKAN: {
     enabled: true,
     max: 10,
+    durationMinutes: 10,
     minPairs: 2,
     maxPairs: 6,
     minDistractors: 0,
     defaultWeight: 3,
   },
-  ISIAN_SINGKAT: { enabled: true, max: 15, defaultWeight: 2 },
-  ESAI: { enabled: true, max: 10, defaultWeight: 5 },
+  ISIAN_SINGKAT: { enabled: true, max: 15, durationMinutes: 10, defaultWeight: 2 },
+  ESAI: { enabled: true, max: 10, durationMinutes: 15, defaultWeight: 5 },
 };
 
 function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  if (val === null || val === undefined || val === '') return fallback;
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
@@ -91,6 +95,7 @@ function clampInt(val: unknown, fallback: number, min: number, max: number): num
 
 /**
  * Menormalkan JSONB `type_quotas` dari DB menjadi struktur lengkap yang aman dipakai UI & validator.
+ * Untuk tipe yang diaktifkan (`enabled: true`), kuota `max` wajib >= 1 dan `durationMinutes` >= 2.
  */
 export function normalizeCbtTypeQuotas(raw: unknown): CbtTypeQuotas {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -99,16 +104,27 @@ export function normalizeCbtTypeQuotas(raw: unknown): CbtTypeQuotas {
   for (const t of CBT_QUESTION_TYPE_ORDER) {
     const def = DEFAULT_CBT_TYPE_QUOTAS[t];
     const item = obj[t] && typeof obj[t] === 'object' ? (obj[t] as Record<string, unknown>) : {};
-    const max = clampInt(item.max, def.max, 0, 200);
-    const defaultWeight = Number.isFinite(Number(item.defaultWeight)) && Number(item.defaultWeight) > 0
-      ? Number(item.defaultWeight)
-      : def.defaultWeight;
     const enabled = typeof item.enabled === 'boolean' ? item.enabled : true;
+    const rawMax = Number(item.max);
+    const max = enabled
+      ? clampInt(Number.isFinite(rawMax) && rawMax >= 1 ? rawMax : def.max, def.max, 1, 200)
+      : clampInt(item.max, 0, 0, 200);
+    const durationMinutes = clampInt(
+      item.durationMinutes,
+      def.durationMinutes ?? 10,
+      CBT_MIN_DURATION_MINUTES,
+      CBT_MAX_DURATION_MINUTES
+    );
+    const defaultWeight =
+      Number.isFinite(Number(item.defaultWeight)) && Number(item.defaultWeight) > 0
+        ? Number(item.defaultWeight)
+        : def.defaultWeight;
 
     if (t === 'PG' || t === 'PG_KOMPLEKS') {
       result[t] = {
         enabled,
         max,
+        durationMinutes,
         optionCount: clampInt(item.optionCount, def.optionCount ?? 5, 2, 6),
         defaultWeight,
       };
@@ -118,6 +134,7 @@ export function normalizeCbtTypeQuotas(raw: unknown): CbtTypeQuotas {
       result[t] = {
         enabled,
         max,
+        durationMinutes,
         minStatements: minSt,
         maxStatements: maxSt,
         defaultWeight,
@@ -129,6 +146,7 @@ export function normalizeCbtTypeQuotas(raw: unknown): CbtTypeQuotas {
       result[t] = {
         enabled,
         max,
+        durationMinutes,
         minPairs: minP,
         maxPairs: maxP,
         minDistractors: minD,
@@ -138,6 +156,7 @@ export function normalizeCbtTypeQuotas(raw: unknown): CbtTypeQuotas {
       result[t] = {
         enabled,
         max,
+        durationMinutes,
         defaultWeight,
       };
     }
@@ -168,7 +187,7 @@ export function validateQuestionAgainstQuotas(params: {
   }
 
   const adding = params.addingCount ?? 0;
-  if (adding > 0 && rule.max > 0) {
+  if (adding > 0) {
     const existing = params.existingCountForType ?? 0;
     if (existing + adding > rule.max) {
       return `Kuota maksimal soal tipe ${label} adalah ${rule.max} butir (saat ini sudah ${existing} butir).`;
@@ -895,4 +914,380 @@ export function buildAttemptSnapshot(
   }
 
   return { questionOrder, optionOrders };
+}
+
+/**
+ * Menghitung total durasi (menit) dari seluruh tipe soal yang diaktifkan pada mode PER_TYPE.
+ */
+export function calculatePerTypeTotalDurationMinutes(typeQuotas: unknown): number {
+  const quotas = normalizeCbtTypeQuotas(typeQuotas);
+  let total = 0;
+  for (const t of CBT_QUESTION_TYPE_ORDER) {
+    const rule = quotas[t];
+    if (!rule.enabled) continue;
+    total += rule.durationMinutes ?? 10;
+  }
+  return total;
+}
+
+/**
+ * Memvalidasi konfigurasi durasi mode PER_TYPE (tiap tipe aktif min 2 menit, total 2..360 menit).
+ */
+export function validatePerTypeDurations(typeQuotas: unknown): string | null {
+  const rawObj =
+    typeQuotas && typeof typeQuotas === 'object'
+      ? (typeQuotas as Record<string, Record<string, unknown> | undefined>)
+      : {};
+  const quotas = normalizeCbtTypeQuotas(typeQuotas);
+  let enabledCount = 0;
+  let total = 0;
+
+  for (const t of CBT_QUESTION_TYPE_ORDER) {
+    const rule = quotas[t];
+    if (!rule.enabled) continue;
+    enabledCount += 1;
+    const rawDur = rawObj[t]?.durationMinutes;
+    if (rawDur !== undefined) {
+      const parsedDur = Number(rawDur);
+      if (!Number.isFinite(parsedDur) || parsedDur < CBT_MIN_DURATION_MINUTES) {
+        return `Durasi tipe soal ${CBT_QUESTION_TYPE_LABELS[t]} minimal ${CBT_MIN_DURATION_MINUTES} menit.`;
+      }
+      if (parsedDur > CBT_MAX_DURATION_MINUTES) {
+        return `Durasi tipe soal ${CBT_QUESTION_TYPE_LABELS[t]} maksimal ${CBT_MAX_DURATION_MINUTES} menit.`;
+      }
+    }
+    total += rule.durationMinutes ?? 10;
+  }
+
+  if (enabledCount === 0) {
+    return 'Pilih minimal 1 tipe soal yang diaktifkan.';
+  }
+  if (total < CBT_MIN_DURATION_MINUTES || total > CBT_MAX_DURATION_MINUTES) {
+    return `Total durasi seluruh tipe soal aktif (${total} menit) harus antara ${CBT_MIN_DURATION_MINUTES} hingga ${CBT_MAX_DURATION_MINUTES} menit.`;
+  }
+  return null;
+}
+
+export interface ExamQuotaShortage {
+  type: CbtQuestionType;
+  label: string;
+  actual: number;
+  target: number;
+}
+
+export interface ExamQuotaCompletenessResult {
+  isComplete: boolean;
+  totalActual: number;
+  totalTarget: number;
+  shortages: ExamQuotaShortage[];
+}
+
+/**
+ * Memeriksa apakah seluruh tipe soal yang diaktifkan (`enabled: true`) sudah memenuhi kuota maksimalnya.
+ */
+export function evaluateExamQuotaCompleteness(params: {
+  questions: Array<{ question_type: CbtQuestionType }>;
+  typeQuotas: unknown;
+}): ExamQuotaCompletenessResult {
+  const quotas = normalizeCbtTypeQuotas(params.typeQuotas);
+  const counts = new Map<CbtQuestionType, number>();
+  for (const q of params.questions) {
+    counts.set(q.question_type, (counts.get(q.question_type) || 0) + 1);
+  }
+
+  let enabledCount = 0;
+  let totalActual = 0;
+  let totalTarget = 0;
+  const shortages: ExamQuotaShortage[] = [];
+
+  for (const t of CBT_QUESTION_TYPE_ORDER) {
+    const rule = quotas[t];
+    if (!rule.enabled) continue;
+    enabledCount += 1;
+    const actual = counts.get(t) || 0;
+    const target = Math.max(1, rule.max);
+    totalActual += actual;
+    totalTarget += target;
+    if (actual < target) {
+      shortages.push({
+        type: t,
+        label: CBT_QUESTION_TYPE_LABELS[t],
+        actual,
+        target,
+      });
+    }
+  }
+
+  return {
+    isComplete: enabledCount > 0 && shortages.length === 0,
+    totalActual,
+    totalTarget,
+    shortages,
+  };
+}
+
+/**
+ * Menghitung ambang batas sisa waktu (detik) sebelum siswa boleh klik Lanjut Bagian / Kumpul Ujian:
+ * Rumus: (1 + 10% * D_dasar) menit, dalam presisi detik.
+ */
+export function getEarlyActionThresholdSeconds(baseDurationMinutes: number): number {
+  const safeBase = Math.max(0, Number.isFinite(baseDurationMinutes) ? baseDurationMinutes : 0);
+  return Math.floor(60 + safeBase * 6 + 1e-9);
+}
+
+/**
+ * Menentukan apakah siswa sudah boleh melanjutkan ke bagian berikutnya atau mengumpulkan ujian.
+ */
+export function canPerformEarlyAction(
+  remainingSeconds: number,
+  baseDurationMinutes: number
+): boolean {
+  return remainingSeconds < getEarlyActionThresholdSeconds(baseDurationMinutes);
+}
+
+/**
+ * Menginisialisasi state bagian soal berurutan untuk attempt mode PER_TYPE.
+ * Tipe soal yang memiliki 0 butir soal otomatis dilewati.
+ */
+export function buildInitialSectionState(params: {
+  questions: Array<{ question_type: CbtQuestionType }>;
+  typeQuotas: unknown;
+  startedAtMs: number;
+}): {
+  state: CbtAttemptSectionState;
+  totalDurationSeconds: number;
+  examEndsAtIso: string;
+} {
+  const quotas = normalizeCbtTypeQuotas(params.typeQuotas);
+  const counts = new Map<CbtQuestionType, number>();
+  for (const q of params.questions) {
+    counts.set(q.question_type, (counts.get(q.question_type) || 0) + 1);
+  }
+
+  const sections: CbtAttemptSectionEntry[] = [];
+  let totalDurationSeconds = 0;
+
+  for (const t of CBT_QUESTION_TYPE_ORDER) {
+    if ((counts.get(t) || 0) === 0) continue;
+    const rule = quotas[t];
+    const baseSec =
+      Math.max(CBT_MIN_DURATION_MINUTES, rule.durationMinutes ?? 10) * 60;
+    totalDurationSeconds += baseSec;
+    sections.push({
+      type: t,
+      base_duration_seconds: baseSec,
+      carry_over_seconds: 0,
+      effective_duration_seconds: baseSec,
+      started_at: null,
+      ends_at: null,
+      completed_at: null,
+      locked: false,
+    });
+  }
+
+  if (sections.length > 0) {
+    sections[0].started_at = new Date(params.startedAtMs).toISOString();
+    sections[0].ends_at = new Date(
+      params.startedAtMs + sections[0].effective_duration_seconds * 1000
+    ).toISOString();
+  }
+
+  return {
+    state: {
+      sections,
+      current_index: 0,
+    },
+    totalDurationSeconds,
+    examEndsAtIso: new Date(params.startedAtMs + totalDurationSeconds * 1000).toISOString(),
+  };
+}
+
+function cloneSectionState(state: CbtAttemptSectionState): CbtAttemptSectionState {
+  return {
+    current_index: state.current_index,
+    sections: state.sections.map((s) => ({ ...s })),
+  };
+}
+
+/**
+ * Menyinkronkan state bagian mode PER_TYPE terhadap waktu server (wall-clock).
+ * Jika waktu bagian aktif sudah habis, bagian dikunci tanpa carry-over dan otomatis berlanjut.
+ */
+export function syncSectionStateWithWallClock(
+  state: CbtAttemptSectionState,
+  nowMs: number
+): {
+  state: CbtAttemptSectionState;
+  advanced: boolean;
+  allFinished: boolean;
+} {
+  const nextState = cloneSectionState(state);
+  let advanced = false;
+
+  if (nextState.sections.length === 0) {
+    return { state: nextState, advanced: false, allFinished: true };
+  }
+
+  while (nextState.current_index < nextState.sections.length) {
+    const cur = nextState.sections[nextState.current_index];
+    if (!cur.started_at || !cur.ends_at) {
+      cur.started_at = new Date(nowMs).toISOString();
+      cur.ends_at = new Date(nowMs + cur.effective_duration_seconds * 1000).toISOString();
+      advanced = true;
+    }
+
+    const curEndsMs = new Date(cur.ends_at).getTime();
+    if (nowMs < curEndsMs) {
+      return { state: nextState, advanced, allFinished: false };
+    }
+
+    cur.locked = true;
+    cur.completed_at = cur.ends_at;
+    nextState.current_index += 1;
+    advanced = true;
+
+    if (nextState.current_index < nextState.sections.length) {
+      const nextSec = nextState.sections[nextState.current_index];
+      nextSec.carry_over_seconds = 0;
+      nextSec.effective_duration_seconds = nextSec.base_duration_seconds;
+      nextSec.started_at = cur.ends_at;
+      nextSec.ends_at = new Date(curEndsMs + nextSec.base_duration_seconds * 1000).toISOString();
+    }
+  }
+
+  return { state: nextState, advanced, allFinished: true };
+}
+
+/**
+ * Memindahkan siswa lebih cepat ke bagian berikutnya (mode PER_TYPE) jika sisa waktu
+ * memenuhi syarat < (1 + 10% * durasi_dasar). Sisa detik ditambahkan ke bagian berikutnya
+ * tanpa mengubah durasi dasar untuk ambang batas lanjut pada bagian berikutnya.
+ */
+export function advanceSectionEarly(
+  state: CbtAttemptSectionState,
+  nowMs: number
+):
+  | {
+      ok: true;
+      state: CbtAttemptSectionState;
+      carryOverSeconds: number;
+      examEndsAtIso: string;
+    }
+  | { ok: false; error: string } {
+  const synced = syncSectionStateWithWallClock(state, nowMs);
+  if (synced.allFinished || synced.state.current_index >= synced.state.sections.length) {
+    return { ok: false, error: 'Seluruh bagian ujian telah selesai.' };
+  }
+
+  const nextState = synced.state;
+  if (synced.advanced) {
+    const activeSec = nextState.sections[nextState.current_index];
+    const activeEndsMs = activeSec?.ends_at ? new Date(activeSec.ends_at).getTime() : nowMs;
+    let remainingAfterActiveMs = 0;
+    for (let i = nextState.current_index + 1; i < nextState.sections.length; i += 1) {
+      remainingAfterActiveMs += nextState.sections[i].base_duration_seconds * 1000;
+    }
+    return {
+      ok: true,
+      state: nextState,
+      carryOverSeconds: 0,
+      examEndsAtIso: new Date(activeEndsMs + remainingAfterActiveMs).toISOString(),
+    };
+  }
+
+  if (nextState.current_index >= nextState.sections.length - 1) {
+    return { ok: false, error: 'Anda sudah berada pada bagian soal terakhir.' };
+  }
+
+  const cur = nextState.sections[nextState.current_index];
+  const curEndsMs = new Date(cur.ends_at as string).getTime();
+  const remainingSeconds = Math.max(0, Math.floor((curEndsMs - nowMs) / 1000));
+  const baseMinutes = cur.base_duration_seconds / 60;
+
+  if (!canPerformEarlyAction(remainingSeconds, baseMinutes)) {
+    const threshSec = getEarlyActionThresholdSeconds(baseMinutes);
+    const minStr = (threshSec / 60).toFixed(1).replace(/\.0$/, '');
+    return {
+      ok: false,
+      error: `Anda baru dapat melanjutkan ke bagian berikutnya ketika sisa waktu kurang dari ${minStr} menit.`,
+    };
+  }
+
+  cur.locked = true;
+  cur.completed_at = new Date(nowMs).toISOString();
+
+  const nextIdx = nextState.current_index + 1;
+  nextState.current_index = nextIdx;
+  const nextSec = nextState.sections[nextIdx];
+  nextSec.carry_over_seconds = remainingSeconds;
+  nextSec.effective_duration_seconds = nextSec.base_duration_seconds + remainingSeconds;
+  nextSec.started_at = new Date(nowMs).toISOString();
+  nextSec.ends_at = new Date(nowMs + nextSec.effective_duration_seconds * 1000).toISOString();
+
+  let remainingAllMs = nextSec.effective_duration_seconds * 1000;
+  for (let i = nextIdx + 1; i < nextState.sections.length; i += 1) {
+    remainingAllMs += nextState.sections[i].base_duration_seconds * 1000;
+  }
+
+  return {
+    ok: true,
+    state: nextState,
+    carryOverSeconds: remainingSeconds,
+    examEndsAtIso: new Date(nowMs + remainingAllMs).toISOString(),
+  };
+}
+
+/**
+ * Menghitung tambahan waktu (ms) saat pengawas melakukan UNLOCK:
+ * durasi selama LOCKED + masa tunggu login ulang (default 120 detik).
+ */
+export function computeUnlockExtensionMs(params: {
+  lockedAtIso: string | null | undefined;
+  unlockedAtMs: number;
+  graceSeconds?: number;
+}): number {
+  const graceSec = params.graceSeconds ?? CBT_UNLOCK_WAIT_GRACE_SECONDS;
+  const lockedMs = params.lockedAtIso ? new Date(params.lockedAtIso).getTime() : params.unlockedAtMs;
+  const pausedMs = Number.isFinite(lockedMs) ? Math.max(0, params.unlockedAtMs - lockedMs) : 0;
+  return pausedMs + Math.max(0, graceSec) * 1000;
+}
+
+/**
+ * Menghitung sisa masa tunggu pasca-UNLOCK yang belum terpakai (ms) untuk dipangkas kembali
+ * ketika siswa benar-benar membuka ujian sebelum batas waktu tunggu 2 menit berakhir.
+ */
+export function computeResumeTrimMs(params: {
+  unlockedAtIso: string | null | undefined;
+  resumedAtMs: number;
+  graceSeconds?: number;
+}): number {
+  if (!params.unlockedAtIso) return 0;
+  const unlockedMs = new Date(params.unlockedAtIso).getTime();
+  if (!Number.isFinite(unlockedMs)) return 0;
+  const graceSec = params.graceSeconds ?? CBT_UNLOCK_WAIT_GRACE_SECONDS;
+  const graceMs = Math.max(0, graceSec) * 1000;
+  const deadlineMs = unlockedMs + graceMs;
+  return Math.min(graceMs, Math.max(0, deadlineMs - params.resumedAtMs));
+}
+
+/**
+ * Menggeser deadline `ends_at` pada bagian aktif (dan bagian berikutnya jika sudah bertanggal) sebesar `deltaMs`.
+ */
+export function shiftSectionStateDeadlines(
+  state: CbtAttemptSectionState,
+  deltaMs: number
+): CbtAttemptSectionState {
+  const nextState = cloneSectionState(state);
+  if (deltaMs === 0) return nextState;
+
+  for (let i = nextState.current_index; i < nextState.sections.length; i += 1) {
+    const sec = nextState.sections[i];
+    if (sec.ends_at) {
+      sec.ends_at = new Date(new Date(sec.ends_at).getTime() + deltaMs).toISOString();
+    }
+    if (i > nextState.current_index && sec.started_at) {
+      sec.started_at = new Date(new Date(sec.started_at).getTime() + deltaMs).toISOString();
+    }
+  }
+  return nextState;
 }

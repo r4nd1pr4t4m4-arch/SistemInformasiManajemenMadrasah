@@ -1,12 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { createCbtSupabaseAdminClient } from '@/lib/supabase/cbt-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getCurrentCbtStudent } from '@/lib/cbt/session';
-import { buildAttemptSnapshot } from '@/lib/domain/cbt';
+import {
+  advanceSectionEarly,
+  buildAttemptSnapshot,
+  buildInitialSectionState,
+  canPerformEarlyAction,
+  CBT_MAX_UNLOCK_COUNT,
+  computeResumeTrimMs,
+  getEarlyActionThresholdSeconds,
+  shiftSectionStateDeadlines,
+  syncSectionStateWithWallClock,
+} from '@/lib/domain/cbt';
 import { finalizeAndGradeAttempt } from '@/lib/cbt/grading';
-import type { CbtQuestionType, CbtShuffleConfig } from '@/lib/cbt/types';
+import type {
+  CbtAttemptSectionState,
+  CbtQuestionType,
+  CbtShuffleConfig,
+} from '@/lib/cbt/types';
 
 const StartSchema = z.object({
   exam_id: z.string().uuid(),
@@ -22,6 +37,11 @@ const PatchSchema = z.discriminatedUnion('action', [
     is_flagged: z.boolean().optional(),
     essay_canvas_url: z.string().nullable().optional(),
     audio_play_count: z.number().int().min(0).max(50).optional(),
+    client_answered_at: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal('ADVANCE_SECTION'),
+    attempt_id: z.string().uuid(),
   }),
   z.object({
     action: z.literal('LOG_VIOLATION'),
@@ -39,13 +59,99 @@ const SubmitSchema = z.object({
   attempt_id: z.string().uuid(),
 });
 
+async function applyPendingUnlockResumeIfNeeded(
+  cbtDb: SupabaseClient,
+  attempt: Record<string, unknown>,
+  nowMs: number
+): Promise<Record<string, unknown>> {
+  if (!attempt.unlocked_at || attempt.resumed_at) return attempt;
+
+  const trimMs = computeResumeTrimMs({
+    unlockedAtIso: String(attempt.unlocked_at),
+    resumedAtMs: nowMs,
+  });
+  const nextEndsAt = new Date(
+    new Date(String(attempt.ends_at)).getTime() - trimMs
+  ).toISOString();
+  const nextSectionState = attempt.section_state_json
+    ? shiftSectionStateDeadlines(
+        attempt.section_state_json as CbtAttemptSectionState,
+        -trimMs
+      )
+    : null;
+  const trimSec = Math.round(trimMs / 1000);
+  const nextPausedTotal = Math.max(
+    0,
+    Number(attempt.paused_total_seconds || 0) - trimSec
+  );
+  const resumedIso = new Date(nowMs).toISOString();
+
+  await cbtDb
+    .from('cbt_attempts')
+    .update({
+      ends_at: nextEndsAt,
+      resumed_at: resumedIso,
+      paused_total_seconds: nextPausedTotal,
+      ...(nextSectionState ? { section_state_json: nextSectionState } : {}),
+    })
+    .eq('id', attempt.id as string);
+
+  return {
+    ...attempt,
+    ends_at: nextEndsAt,
+    resumed_at: resumedIso,
+    paused_total_seconds: nextPausedTotal,
+    ...(nextSectionState ? { section_state_json: nextSectionState } : {}),
+  };
+}
+
+function buildTimingMetadata(
+  exam: Record<string, unknown>,
+  attempt: Record<string, unknown>,
+  nowMs: number
+) {
+  const timingMode = exam.timing_mode === 'PER_TYPE' ? 'PER_TYPE' : 'GLOBAL';
+  const sectionState = (attempt.section_state_json as CbtAttemptSectionState | null) ?? null;
+
+  if (timingMode === 'PER_TYPE' && sectionState && sectionState.sections.length > 0) {
+    const cur = sectionState.sections[sectionState.current_index] || null;
+    const secEndsMs = cur?.ends_at ? new Date(cur.ends_at).getTime() : nowMs;
+    const secRem = cur ? Math.max(0, Math.floor((secEndsMs - nowMs) / 1000)) : 0;
+    const baseMins = cur
+      ? cur.base_duration_seconds / 60
+      : Number(exam.duration_minutes || 60);
+
+    return {
+      timing_mode: timingMode as 'PER_TYPE',
+      section_state: sectionState,
+      active_section_type: cur?.type ?? null,
+      section_remaining_seconds: secRem,
+      section_base_duration_minutes: baseMins,
+      early_action_threshold_seconds: getEarlyActionThresholdSeconds(baseMins),
+    };
+  }
+
+  const baseMins = Number(exam.duration_minutes || 60);
+  return {
+    timing_mode: 'GLOBAL' as const,
+    section_state: null,
+    active_section_type: null,
+    section_remaining_seconds: null,
+    section_base_duration_minutes: baseMins,
+    early_action_threshold_seconds: getEarlyActionThresholdSeconds(baseMins),
+  };
+}
+
 /**
  * POST /api/cbt/student/attempt — Mulai atau lanjutkan sesi ujian siswa
  */
 export async function POST(request: NextRequest) {
   const student = await getCurrentCbtStudent();
   if (!student) {
-    return NextResponse.json({ error: 'Sesi CBT siswa tidak valid. Silakan login ulang.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Sesi CBT siswa tidak valid. Silakan login ulang.' },
+      { status: 401 }
+    );
   }
 
   try {
@@ -58,7 +164,7 @@ export async function POST(request: NextRequest) {
     const { exam_id, pin } = parsed.data;
     const cbtDb = createCbtSupabaseAdminClient();
 
-    const [{ data: exam }, { data: config }, { data: existingAttempt }] = await Promise.all([
+    const [{ data: exam }, { data: config }, { data: existingAttemptRaw }] = await Promise.all([
       cbtDb.from('cbt_exams').select('*').eq('id', exam_id).maybeSingle(),
       cbtDb.from('cbt_config').select('*').eq('id', 'default').maybeSingle(),
       cbtDb
@@ -82,44 +188,84 @@ export async function POST(request: NextRequest) {
       !clsIds.includes(student.classroomId) ||
       (targetStudentIds.length > 0 && !targetStudentIds.includes(student.studentId))
     ) {
-      return NextResponse.json({ error: 'Anda tidak terdaftar sebagai peserta ujian ini.' }, { status: 403 });
+      return NextResponse.json(
+        { error: 'Anda tidak terdaftar sebagai peserta ujian ini.' },
+        { status: 403 }
+      );
     }
 
-    if (existingAttempt?.status === 'LOCKED' || existingAttempt?.status === 'DISQUALIFIED') {
+    if (existingAttemptRaw?.status === 'DISQUALIFIED') {
       return NextResponse.json(
         {
           error:
-            'Akses ujian Anda terkunci karena pelanggaran. Hubungi Pengawas untuk membuka kunci (Unlock).',
+            'Anda telah didiskualifikasi karena melebihi batas maksimal buka kunci (Unlock 3x). Hubungi Pengawas.',
+          locked: true,
+          disqualified: true,
+        },
+        { status: 403 }
+      );
+    }
+
+    if (existingAttemptRaw?.status === 'LOCKED') {
+      return NextResponse.json(
+        {
+          error:
+            'Akses ujian Anda terkunci karena pelanggaran. Timer dijeda hingga Pengawas membuka kunci (Unlock).',
           locked: true,
         },
         { status: 403 }
       );
     }
 
-    if (existingAttempt?.status === 'SUBMITTED' || existingAttempt?.status === 'GRADED') {
+    if (existingAttemptRaw?.status === 'SUBMITTED' || existingAttemptRaw?.status === 'GRADED') {
       return NextResponse.json(
-        { error: 'Anda sudah menyelesaikan ujian ini.', submitted: true, attemptId: existingAttempt.id },
+        { error: 'Anda sudah menyelesaikan ujian ini.', submitted: true, attemptId: existingAttemptRaw.id },
         { status: 409 }
       );
     }
 
     const nowMs = Date.now();
-    // Jika sesi IN_PROGRESS sudah melewati batas ends_at, langsung selesaikan & koreksi otomatis
-    if (
-      existingAttempt &&
-      existingAttempt.status === 'IN_PROGRESS' &&
-      nowMs > new Date(existingAttempt.ends_at as string).getTime()
-    ) {
-      await finalizeAndGradeAttempt(cbtDb, existingAttempt.id as string, 'SUBMIT');
-      return NextResponse.json(
-        {
-          error: 'Waktu pengerjaan ujian Anda telah habis dan jawaban sudah dikumpulkan otomatis.',
-          submitted: true,
-          attemptId: existingAttempt.id,
-        },
-        { status: 409 }
-      );
+    let existingAttempt = existingAttemptRaw as Record<string, unknown> | null;
+
+    if (existingAttempt && existingAttempt.status === 'IN_PROGRESS') {
+      existingAttempt = await applyPendingUnlockResumeIfNeeded(cbtDb, existingAttempt, nowMs);
+
+      if (exam.timing_mode === 'PER_TYPE' && existingAttempt.section_state_json) {
+        const synced = syncSectionStateWithWallClock(
+          existingAttempt.section_state_json as CbtAttemptSectionState,
+          nowMs
+        );
+        if (synced.advanced) {
+          await cbtDb
+            .from('cbt_attempts')
+            .update({ section_state_json: synced.state })
+            .eq('id', existingAttempt.id as string);
+          existingAttempt = { ...existingAttempt, section_state_json: synced.state };
+        }
+        if (synced.allFinished) {
+          await finalizeAndGradeAttempt(cbtDb, existingAttempt.id as string, 'SUBMIT');
+          return NextResponse.json(
+            {
+              error: 'Waktu pengerjaan seluruh bagian ujian telah habis dan jawaban sudah dikumpulkan otomatis.',
+              submitted: true,
+              attemptId: existingAttempt.id,
+            },
+            { status: 409 }
+          );
+        }
+      } else if (nowMs > new Date(existingAttempt.ends_at as string).getTime()) {
+        await finalizeAndGradeAttempt(cbtDb, existingAttempt.id as string, 'SUBMIT');
+        return NextResponse.json(
+          {
+            error: 'Waktu pengerjaan ujian Anda telah habis dan jawaban sudah dikumpulkan otomatis.',
+            submitted: true,
+            attemptId: existingAttempt.id,
+          },
+          { status: 409 }
+        );
+      }
     }
+
     if (!existingAttempt) {
       if (exam.status !== 'ACTIVE') {
         return NextResponse.json({ error: 'Ujian belum diaktifkan oleh guru/panitia.' }, { status: 403 });
@@ -128,7 +274,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Waktu ujian belum dimulai.' }, { status: 403 });
       }
       if (nowMs > new Date(exam.end_at as string).getTime()) {
-        return NextResponse.json({ error: 'Waktu ujian telah berakhir.' }, { status: 403 });
+        return NextResponse.json({ error: 'Waktu masuk ujian telah berakhir.' }, { status: 403 });
       }
       if (exam.require_pin && exam.exam_pin) {
         if (!pin || pin.trim().toUpperCase() !== String(exam.exam_pin).trim().toUpperCase()) {
@@ -158,10 +304,22 @@ export async function POST(request: NextRequest) {
         (exam.shuffle_config || { shuffleQuestions: true, shuffleOptions: true }) as CbtShuffleConfig
       );
 
-      const endsAt = new Date(nowMs + Number(exam.duration_minutes) * 60 * 1000).toISOString();
+      let endsAt = new Date(nowMs + Number(exam.duration_minutes) * 60 * 1000).toISOString();
+      let sectionStateJson: CbtAttemptSectionState | null = null;
+      if (exam.timing_mode === 'PER_TYPE') {
+        const initSec = buildInitialSectionState({
+          questions: questions.map((q) => ({
+            question_type: q.question_type as CbtQuestionType,
+          })),
+          typeQuotas: exam.type_quotas,
+          startedAtMs: nowMs,
+        });
+        sectionStateJson = initSec.state;
+        endsAt = initSec.examEndsAtIso;
+      }
+
       const maxPossible = questions.reduce((sum, q) => sum + (Number(q.weight) || 1), 0);
 
-      // Otomatis ambil exam_room_id dari penempatan ruang ujian DB-1 jika ujian terkait periode ujian resmi
       let examRoomId: string | null = null;
       if (exam.exam_period_id && isSupabaseAdminConfigured()) {
         const mainDb = createSupabaseAdminClient();
@@ -184,6 +342,7 @@ export async function POST(request: NextRequest) {
           status: 'IN_PROGRESS',
           question_order_json: snapshot.questionOrder,
           option_orders_json: snapshot.optionOrders,
+          section_state_json: sectionStateJson,
           started_at: new Date(nowMs).toISOString(),
           ends_at: endsAt,
           max_possible_score: maxPossible,
@@ -194,20 +353,28 @@ export async function POST(request: NextRequest) {
       if (createErr || !created) {
         return apiErrorResponse(createErr, 'Gagal memulai sesi ujian.', 500, 'POST /api/cbt/student/attempt');
       }
-      attempt = created;
+      const createdRow = created as Record<string, unknown>;
+      attempt = createdRow;
 
       await cbtDb.from('cbt_proctoring_logs').insert({
-        attempt_id: attempt.id,
+        attempt_id: createdRow.id,
         exam_id,
         student_id: student.studentId,
         event_type: 'START',
-        detail_json: { started_at: attempt.started_at },
+        detail_json: {
+          started_at: createdRow.started_at,
+          timing_mode: exam.timing_mode || 'GLOBAL',
+        },
       });
+    }
+
+    if (!attempt) {
+      return NextResponse.json({ error: 'Gagal memuat sesi ujian.' }, { status: 500 });
     }
 
     const { data: savedAnswers } = await cbtDb
       .from('cbt_attempt_answers')
-      .select('question_id, answer_json, is_flagged, essay_canvas_url')
+      .select('question_id, answer_json, is_flagged, essay_canvas_url, audio_play_count')
       .eq('attempt_id', attempt.id);
 
     const questionMap = new Map(questions.map((q) => [q.id as string, q]));
@@ -244,7 +411,8 @@ export async function POST(request: NextRequest) {
       });
 
     const endsMs = new Date(attempt.ends_at as string).getTime();
-    const remainingSeconds = Math.max(0, Math.floor((endsMs - Date.now()) / 1000));
+    const remainingSeconds = Math.max(0, Math.floor((endsMs - nowMs) / 1000));
+    const timingMeta = buildTimingMetadata(exam, attempt, nowMs);
 
     let subjectName: string | null = null;
     if (exam.subject_id && isSupabaseAdminConfigured()) {
@@ -271,13 +439,16 @@ export async function POST(request: NextRequest) {
         started_at: attempt.started_at,
         ends_at: attempt.ends_at,
         violation_count: attempt.violation_count,
+        unlock_count: Number(attempt.unlock_count || 0),
         remaining_seconds: remainingSeconds,
+        ...timingMeta,
       },
       exam: {
         id: exam.id,
         title: exam.title,
         subject_name: subjectName,
         theme_color: exam.theme_color,
+        timing_mode: timingMeta.timing_mode,
         duration_minutes: exam.duration_minutes,
         anti_cheat_config: exam.anti_cheat_config,
       },
@@ -301,7 +472,7 @@ export async function POST(request: NextRequest) {
 }
 
 /**
- * PATCH /api/cbt/student/attempt — Autosave jawaban, log pelanggaran, & heartbeat + notifikasi
+ * PATCH /api/cbt/student/attempt — Autosave jawaban, transisi bagian, log pelanggaran, & heartbeat
  */
 export async function PATCH(request: NextRequest) {
   const student = await getCurrentCbtStudent();
@@ -318,39 +489,39 @@ export async function PATCH(request: NextRequest) {
 
     const cbtDb = createCbtSupabaseAdminClient();
     const v = parsed.data;
+    const nowMs = Date.now();
 
-    const { data: attempt } = await cbtDb
+    const { data: attemptRaw } = await cbtDb
       .from('cbt_attempts')
-      .select('id, exam_id, student_id, status, ends_at, violation_count, question_order_json')
+      .select(
+        'id, exam_id, student_id, status, ends_at, violation_count, question_order_json, section_state_json, locked_at, unlocked_at, resumed_at, unlock_count, paused_total_seconds'
+      )
       .eq('id', v.attempt_id)
       .eq('student_id', student.studentId)
       .maybeSingle();
 
-    if (!attempt) {
+    if (!attemptRaw) {
       return NextResponse.json({ error: 'Sesi ujian tidak ditemukan.' }, { status: 404 });
     }
 
-    if (attempt.status !== 'IN_PROGRESS') {
+    if (attemptRaw.status !== 'IN_PROGRESS') {
       return NextResponse.json({
         ok: false,
-        status: attempt.status,
+        status: attemptRaw.status,
         error: 'Sesi ujian tidak lagi aktif.',
       });
     }
 
+    const { data: exam } = await cbtDb
+      .from('cbt_exams')
+      .select('timing_mode, duration_minutes, anti_cheat_config')
+      .eq('id', attemptRaw.exam_id)
+      .maybeSingle();
+
+    const attempt = await applyPendingUnlockResumeIfNeeded(cbtDb, attemptRaw, nowMs);
     const endsMs = new Date(attempt.ends_at as string).getTime();
 
     if (v.action === 'SAVE_ANSWER') {
-      // Tolak penyimpanan jika melewati batas waktu (toleransi jaringan 15 detik)
-      if (Date.now() > endsMs + 15_000) {
-        await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
-        return NextResponse.json(
-          { ok: false, status: 'SUBMITTED', error: 'Waktu ujian telah habis.' },
-          { status: 409 }
-        );
-      }
-
-      // Pastikan question_id memang termasuk soal ujian ini
       const allowedQIds = Array.isArray(attempt.question_order_json)
         ? (attempt.question_order_json as string[])
         : [];
@@ -359,6 +530,78 @@ export async function PATCH(request: NextRequest) {
           { error: 'Soal tidak terdaftar pada sesi ujian ini.' },
           { status: 400 }
         );
+      }
+
+      const clientAnsMs = v.client_answered_at
+        ? new Date(v.client_answered_at).getTime()
+        : NaN;
+      const hasValidClientTs = Number.isFinite(clientAnsMs) && clientAnsMs <= nowMs + 60_000;
+
+      if (exam?.timing_mode === 'PER_TYPE' && attempt.section_state_json) {
+        const synced = syncSectionStateWithWallClock(
+          attempt.section_state_json as CbtAttemptSectionState,
+          nowMs
+        );
+        if (synced.advanced) {
+          await cbtDb
+            .from('cbt_attempts')
+            .update({ section_state_json: synced.state })
+            .eq('id', attempt.id as string);
+        }
+
+        const { data: qRow } = await cbtDb
+          .from('cbt_questions')
+          .select('question_type')
+          .eq('id', v.question_id)
+          .maybeSingle();
+
+        const secIdx = synced.state.sections.findIndex(
+          (s) => s.type === (qRow?.question_type as CbtQuestionType)
+        );
+        if (secIdx === -1) {
+          return NextResponse.json({ error: 'Tipe soal tidak ditemukan pada sesi ini.' }, { status: 400 });
+        }
+
+        const targetSec = synced.state.sections[secIdx];
+        if (secIdx > synced.state.current_index) {
+          return NextResponse.json(
+            { error: 'Bagian soal ini belum dibuka.' },
+            { status: 403 }
+          );
+        }
+
+        const secEndsMs = targetSec.ends_at ? new Date(targetSec.ends_at).getTime() : endsMs;
+        if (secIdx < synced.state.current_index) {
+          // Bagian sudah terkunci -> hanya terima jika dari offlineQueue yang diisi sebelum batas waktu bagian (+30s toleransi)
+          if (!hasValidClientTs || clientAnsMs > secEndsMs + 30_000) {
+            return NextResponse.json(
+              { error: 'Bagian soal ini sudah terkunci dan melewati batas waktu.' },
+              { status: 409 }
+            );
+          }
+          const { data: existingAns } = await cbtDb
+            .from('cbt_attempt_answers')
+            .select('updated_at')
+            .eq('attempt_id', v.attempt_id)
+            .eq('question_id', v.question_id)
+            .maybeSingle();
+          if (
+            existingAns?.updated_at &&
+            new Date(existingAns.updated_at as string).getTime() > clientAnsMs
+          ) {
+            return NextResponse.json({ ok: true, skippedStale: true, savedAt: new Date(nowMs).toISOString() });
+          }
+        }
+      } else {
+        const withinLive = nowMs <= endsMs + 15_000;
+        const withinOffline = hasValidClientTs && clientAnsMs <= endsMs + 30_000;
+        if (!withinLive && !withinOffline) {
+          await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
+          return NextResponse.json(
+            { ok: false, status: 'SUBMITTED', error: 'Waktu ujian telah habis.' },
+            { status: 409 }
+          );
+        }
       }
 
       await Promise.all([
@@ -375,39 +618,102 @@ export async function PATCH(request: NextRequest) {
         ),
         cbtDb
           .from('cbt_attempts')
-          .update({ last_heartbeat_at: new Date().toISOString() })
+          .update({ last_heartbeat_at: new Date(nowMs).toISOString() })
           .eq('id', v.attempt_id),
       ]);
 
-      return NextResponse.json({ ok: true, savedAt: new Date().toISOString() });
+      return NextResponse.json({ ok: true, savedAt: new Date(nowMs).toISOString() });
+    }
+
+    if (v.action === 'ADVANCE_SECTION') {
+      if (exam?.timing_mode !== 'PER_TYPE' || !attempt.section_state_json) {
+        return NextResponse.json(
+          { error: 'Ujian ini tidak menggunakan mode durasi per tipe soal.' },
+          { status: 400 }
+        );
+      }
+
+      const res = advanceSectionEarly(
+        attempt.section_state_json as CbtAttemptSectionState,
+        nowMs
+      );
+      if (!res.ok) {
+        return NextResponse.json({ error: res.error }, { status: 400 });
+      }
+
+      await cbtDb
+        .from('cbt_attempts')
+        .update({
+          section_state_json: res.state,
+          ends_at: res.examEndsAtIso,
+          last_heartbeat_at: new Date(nowMs).toISOString(),
+        })
+        .eq('id', attempt.id as string);
+
+      const updatedAttempt = {
+        ...attempt,
+        section_state_json: res.state,
+        ends_at: res.examEndsAtIso,
+      };
+      const timingMeta = buildTimingMetadata(exam || {}, updatedAttempt, nowMs);
+      const remainingSeconds = Math.max(
+        0,
+        Math.floor((new Date(res.examEndsAtIso).getTime() - nowMs) / 1000)
+      );
+
+      return NextResponse.json({
+        ok: true,
+        carry_over_seconds: res.carryOverSeconds,
+        ends_at: res.examEndsAtIso,
+        remaining_seconds: remainingSeconds,
+        ...timingMeta,
+      });
     }
 
     if (v.action === 'LOG_VIOLATION') {
-      const [{ data: exam }, { data: config }] = await Promise.all([
-        cbtDb.from('cbt_exams').select('anti_cheat_config').eq('id', attempt.exam_id).maybeSingle(),
-        cbtDb.from('cbt_config').select('max_violations').eq('id', 'default').maybeSingle(),
-      ]);
+      const { data: config } = await cbtDb
+        .from('cbt_config')
+        .select('max_violations')
+        .eq('id', 'default')
+        .maybeSingle();
 
       const maxViol =
         Number(exam?.anti_cheat_config?.maxViolations) || Number(config?.max_violations) || 3;
       const nextCount = Number(attempt.violation_count || 0) + 1;
       const shouldLock = nextCount >= maxViol;
+      const currentUnlocks = Number(attempt.unlock_count || 0);
+      const shouldDisqualify = shouldLock && currentUnlocks >= CBT_MAX_UNLOCK_COUNT;
+      const nextStatus = shouldDisqualify
+        ? 'DISQUALIFIED'
+        : shouldLock
+        ? 'LOCKED'
+        : 'IN_PROGRESS';
+      const nowIso = new Date(nowMs).toISOString();
 
       await Promise.all([
         cbtDb
           .from('cbt_attempts')
           .update({
             violation_count: nextCount,
-            status: shouldLock ? 'LOCKED' : 'IN_PROGRESS',
-            last_heartbeat_at: new Date().toISOString(),
+            status: nextStatus,
+            last_heartbeat_at: nowIso,
+            ...(shouldLock
+              ? { locked_at: nowIso, unlocked_at: null, resumed_at: null }
+              : {}),
           })
-          .eq('id', attempt.id),
+          .eq('id', attempt.id as string),
         cbtDb.from('cbt_proctoring_logs').insert({
           attempt_id: attempt.id,
           exam_id: attempt.exam_id,
           student_id: student.studentId,
-          event_type: v.event_type,
-          detail_json: { detail: v.detail || null, violation_count: nextCount, locked: shouldLock },
+          event_type: shouldDisqualify ? 'DISQUALIFIED' : v.event_type,
+          detail_json: {
+            detail: v.detail || null,
+            violation_count: nextCount,
+            locked: shouldLock && !shouldDisqualify,
+            disqualified: shouldDisqualify,
+            unlock_count: currentUnlocks,
+          },
         }),
       ]);
 
@@ -415,20 +721,55 @@ export async function PATCH(request: NextRequest) {
         ok: true,
         violation_count: nextCount,
         max_violations: maxViol,
-        locked: shouldLock,
+        locked: shouldLock && !shouldDisqualify,
+        disqualified: shouldDisqualify,
+        unlock_count: currentUnlocks,
       });
     }
 
-    // HEARTBEAT: sinkronisasi sisa waktu & ambil pesan siaran aktif dari pengawas
-    await cbtDb
-      .from('cbt_attempts')
-      .update({ last_heartbeat_at: new Date().toISOString() })
-      .eq('id', attempt.id);
+    // HEARTBEAT: sinkronisasi sisa waktu, auto-advance bagian (jika PER_TYPE), & ambil pesan siaran
+    let activeAttempt = attempt;
+    if (exam?.timing_mode === 'PER_TYPE' && attempt.section_state_json) {
+      const synced = syncSectionStateWithWallClock(
+        attempt.section_state_json as CbtAttemptSectionState,
+        nowMs
+      );
+      if (synced.allFinished) {
+        const finalized = await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
+        return NextResponse.json({
+          ok: true,
+          status: finalized?.status || 'SUBMITTED',
+          remaining_seconds: 0,
+          section_remaining_seconds: 0,
+          notifications: [],
+        });
+      }
+      if (synced.advanced) {
+        await cbtDb
+          .from('cbt_attempts')
+          .update({
+            section_state_json: synced.state,
+            last_heartbeat_at: new Date(nowMs).toISOString(),
+          })
+          .eq('id', attempt.id as string);
+        activeAttempt = { ...attempt, section_state_json: synced.state };
+      } else {
+        await cbtDb
+          .from('cbt_attempts')
+          .update({ last_heartbeat_at: new Date(nowMs).toISOString() })
+          .eq('id', attempt.id as string);
+      }
+    } else {
+      await cbtDb
+        .from('cbt_attempts')
+        .update({ last_heartbeat_at: new Date(nowMs).toISOString() })
+        .eq('id', attempt.id as string);
+    }
 
     const { data: notifs } = await cbtDb
       .from('cbt_notifications')
       .select('id, message, sender_name, target_scope, target_student_ids, created_at')
-      .gt('expires_at', new Date().toISOString())
+      .gt('expires_at', new Date(nowMs).toISOString())
       .or(`exam_id.is.null,exam_id.eq.${attempt.exam_id}`)
       .order('created_at', { ascending: false })
       .limit(10);
@@ -439,8 +780,8 @@ export async function PATCH(request: NextRequest) {
       return ids.includes(student.studentId);
     });
 
-    const remainingSeconds = Math.max(0, Math.floor((endsMs - Date.now()) / 1000));
-    if (remainingSeconds <= 0) {
+    const remainingSeconds = Math.max(0, Math.floor((endsMs - nowMs) / 1000));
+    if (remainingSeconds <= 0 && exam?.timing_mode !== 'PER_TYPE') {
       const finalized = await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
       return NextResponse.json({
         ok: true,
@@ -450,10 +791,13 @@ export async function PATCH(request: NextRequest) {
       });
     }
 
+    const timingMeta = buildTimingMetadata(exam || {}, activeAttempt, nowMs);
+
     return NextResponse.json({
       ok: true,
-      status: attempt.status,
+      status: activeAttempt.status,
       remaining_seconds: remainingSeconds,
+      ...timingMeta,
       notifications: relevantNotifs,
     });
   } catch (err) {
@@ -478,32 +822,108 @@ export async function PUT(request: NextRequest) {
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
-    const { data: attempt } = await cbtDb
+    const { data: attemptRaw } = await cbtDb
       .from('cbt_attempts')
-      .select('id, student_id, status, ends_at')
+      .select(
+        'id, exam_id, student_id, status, ends_at, section_state_json, unlocked_at, resumed_at, paused_total_seconds'
+      )
       .eq('id', parsed.data.attempt_id)
       .eq('student_id', student.studentId)
       .maybeSingle();
 
-    if (!attempt) {
+    if (!attemptRaw) {
       return NextResponse.json({ error: 'Sesi ujian tidak ditemukan.' }, { status: 404 });
     }
 
-    // Validasi ketat server: pengumpulan manual hanya diizinkan saat sisa waktu <= 5 menit (300 detik)
-    if (attempt.status === 'IN_PROGRESS' && attempt.ends_at) {
-      const remainingSeconds = Math.floor(
-        (new Date(attempt.ends_at as string).getTime() - Date.now()) / 1000
+    if (attemptRaw.status === 'DISQUALIFIED') {
+      return NextResponse.json(
+        {
+          error:
+            'Anda telah didiskualifikasi karena melebihi batas maksimal buka kunci (Unlock 3x). Jawaban tidak dapat dikumpulkan.',
+          locked: true,
+          disqualified: true,
+        },
+        { status: 403 }
       );
-      if (remainingSeconds > 300) {
-        return NextResponse.json(
-          {
-            error:
-              'Pengumpulan ujian baru dapat dilakukan ketika sisa waktu pengerjaan 5 menit terakhir atau kurang.',
-            code: 'SUBMIT_TOO_EARLY',
-            remainingSeconds,
-          },
-          { status: 400 }
+    }
+
+    if (attemptRaw.status === 'LOCKED') {
+      return NextResponse.json(
+        {
+          error:
+            'Sesi ujian Anda sedang terkunci. Hubungi Pengawas Ruang untuk membuka kunci (Unlock) terlebih dahulu.',
+          locked: true,
+        },
+        { status: 403 }
+      );
+    }
+
+    const { data: exam } = await cbtDb
+      .from('cbt_exams')
+      .select('timing_mode, duration_minutes')
+      .eq('id', attemptRaw.exam_id)
+      .maybeSingle();
+
+    const nowMs = Date.now();
+    const attempt =
+      attemptRaw.status === 'IN_PROGRESS'
+        ? await applyPendingUnlockResumeIfNeeded(cbtDb, attemptRaw, nowMs)
+        : attemptRaw;
+
+    if (attempt.status === 'IN_PROGRESS') {
+      if (exam?.timing_mode === 'PER_TYPE' && attempt.section_state_json) {
+        const synced = syncSectionStateWithWallClock(
+          attempt.section_state_json as CbtAttemptSectionState,
+          nowMs
         );
+        if (!synced.allFinished) {
+          if (synced.state.current_index < synced.state.sections.length - 1) {
+            return NextResponse.json(
+              {
+                error:
+                  'Anda harus menyelesaikan seluruh bagian soal hingga bagian terakhir sebelum mengumpulkan ujian.',
+                code: 'SUBMIT_TOO_EARLY',
+              },
+              { status: 400 }
+            );
+          }
+          const lastSec = synced.state.sections[synced.state.current_index];
+          const secEndsMs = lastSec?.ends_at ? new Date(lastSec.ends_at).getTime() : nowMs;
+          const secRem = Math.max(0, Math.floor((secEndsMs - nowMs) / 1000));
+          const baseMins = lastSec.base_duration_seconds / 60;
+          if (!canPerformEarlyAction(secRem, baseMins)) {
+            const threshSec = getEarlyActionThresholdSeconds(baseMins);
+            const minStr = (threshSec / 60).toFixed(1).replace(/\.0$/, '');
+            return NextResponse.json(
+              {
+                error: `Pengumpulan ujian baru dapat dilakukan ketika sisa waktu bagian terakhir kurang dari ${minStr} menit.`,
+                code: 'SUBMIT_TOO_EARLY',
+                remainingSeconds: secRem,
+                thresholdSeconds: threshSec,
+              },
+              { status: 400 }
+            );
+          }
+        }
+      } else if (attempt.ends_at) {
+        const remainingSeconds = Math.max(
+          0,
+          Math.floor((new Date(attempt.ends_at as string).getTime() - nowMs) / 1000)
+        );
+        const baseMins = Number(exam?.duration_minutes || 60);
+        if (!canPerformEarlyAction(remainingSeconds, baseMins)) {
+          const threshSec = getEarlyActionThresholdSeconds(baseMins);
+          const minStr = (threshSec / 60).toFixed(1).replace(/\.0$/, '');
+          return NextResponse.json(
+            {
+              error: `Pengumpulan ujian baru dapat dilakukan ketika sisa waktu pengerjaan kurang dari ${minStr} menit.`,
+              code: 'SUBMIT_TOO_EARLY',
+              remainingSeconds,
+              thresholdSeconds: threshSec,
+            },
+            { status: 400 }
+          );
+        }
       }
     }
 

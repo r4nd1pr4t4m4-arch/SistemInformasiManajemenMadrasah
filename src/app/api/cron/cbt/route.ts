@@ -6,20 +6,14 @@ import {
   diagnoseCbtSupabaseKey,
 } from '@/lib/supabase/cbt-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
-import {
-  formatWibDateTime,
-  isGmailSmtpConfigured,
-  sendInstitutionalEmail,
-} from '@/lib/email/mailer';
 import { finalizeAndGradeAttempt } from '@/lib/cbt/grading';
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import {
+  CBT_CRON_TIMEOUT_GRACE_SECONDS,
+  CBT_UNLOCK_WAIT_GRACE_SECONDS,
+  evaluateExamQuotaCompleteness,
+} from '@/lib/domain/cbt';
+import { notifyTeachersForIncompleteExam } from '@/lib/cbt/teacher-reminder';
+import type { CbtQuestionType } from '@/lib/cbt/types';
 
 function isAuthorizedCron(request: NextRequest): boolean {
   const expected = process.env.CBT_CRON_SECRET?.trim() || process.env.CRON_SECRET?.trim();
@@ -36,7 +30,11 @@ function isAuthorizedCron(request: NextRequest): boolean {
 
 /**
  * GET /api/cron/cbt
- * Otomatisasi: Auto-Activate jadwal ujian, Auto-Close ujian berakhir, & Auto-Timeout sesi siswa.
+ * Otomatisasi:
+ * - Auto-Activate jadwal ujian (hanya jika seluruh kuota tipe soal aktif sudah lengkap; bila belum -> kirim notif In-App & Email ke guru).
+ * - Auto-Close ujian saat jendela masuk `end_at` terlewati.
+ * - Auto-Timeout sesi siswa `IN_PROGRESS` (dengan grace period 2 menit setelah `ends_at`, dan mengabaikan attempt terkunci / dalam masa tunggu unlock 2 menit).
+ * - Pengingat berkala H-72 jam & H-24 jam sebelum `start_at` untuk soal yang belum memenuhi kuota.
  */
 export async function GET(request: NextRequest) {
   if (!isAuthorizedCron(request)) {
@@ -50,7 +48,9 @@ export async function GET(request: NextRequest) {
 
   try {
     const cbtDb = createCbtSupabaseAdminClient();
-    const nowIso = new Date().toISOString();
+    const mainDb = isSupabaseAdminConfigured() ? createSupabaseAdminClient() : null;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
     const { data: config } = await cbtDb
       .from('cbt_config')
@@ -59,38 +59,125 @@ export async function GET(request: NextRequest) {
       .maybeSingle();
 
     let activatedCount = 0;
+    let blockedActivationCount = 0;
     let closedCount = 0;
     let timedOutCount = 0;
     let remindedTeachersCount = 0;
 
+    // Cache nama mapel dari DB-1 jika dibutuhkan untuk notifikasi
+    let subjectMap: Map<string, string> | null = null;
+    const getSubjectMap = async () => {
+      if (subjectMap) return subjectMap;
+      subjectMap = new Map<string, string>();
+      if (mainDb) {
+        const { data: subjects } = await mainDb.from('subjects').select('id, name');
+        for (const s of subjects || []) {
+          if (s.id && s.name) subjectMap.set(String(s.id), String(s.name));
+        }
+      }
+      return subjectMap;
+    };
+
     if (config?.auto_activate_exams !== false) {
-      const { data: activated } = await cbtDb
+      const { data: dueDrafts } = await cbtDb
         .from('cbt_exams')
-        .update({ status: 'ACTIVE' })
+        .select('id, title, subject_id, academic_year_id, classroom_ids, start_at, type_quotas, created_by')
         .eq('status', 'DRAFT')
         .lte('start_at', nowIso)
         .gte('end_at', nowIso)
-        .select('id');
-      activatedCount = activated?.length ?? 0;
+        .limit(100);
 
-      const { data: closed } = await cbtDb
-        .from('cbt_exams')
-        .update({ status: 'CLOSED' })
-        .eq('status', 'ACTIVE')
-        .lt('end_at', nowIso)
-        .select('id');
-      closedCount = closed?.length ?? 0;
+      if (dueDrafts && dueDrafts.length > 0) {
+        const dueIds = dueDrafts.map((e) => e.id as string);
+        const { data: qRows } = await cbtDb
+          .from('cbt_questions')
+          .select('exam_id, question_type')
+          .in('exam_id', dueIds);
+
+        const qByExam = new Map<string, Array<{ question_type: CbtQuestionType }>>();
+        for (const q of qRows || []) {
+          const eid = q.exam_id as string;
+          const list = qByExam.get(eid) || [];
+          list.push({ question_type: q.question_type as CbtQuestionType });
+          qByExam.set(eid, list);
+        }
+
+        const readyToActivateIds: string[] = [];
+        const sMap = await getSubjectMap();
+
+        for (const ex of dueDrafts) {
+          const check = evaluateExamQuotaCompleteness({
+            questions: qByExam.get(ex.id as string) || [],
+            typeQuotas: ex.type_quotas,
+          });
+          if (check.isComplete) {
+            readyToActivateIds.push(ex.id as string);
+          } else {
+            blockedActivationCount += 1;
+            if (mainDb) {
+              const res = await notifyTeachersForIncompleteExam({
+                cbtDb,
+                mainDb,
+                exam: {
+                  id: ex.id as string,
+                  title: String(ex.title || 'Ujian CBT'),
+                  subject_id: String(ex.subject_id || ''),
+                  academic_year_id: (ex.academic_year_id as string | null) ?? null,
+                  classroom_ids: Array.isArray(ex.classroom_ids)
+                    ? (ex.classroom_ids as string[])
+                    : [],
+                  start_at: (ex.start_at as string | null) ?? null,
+                  created_by: (ex.created_by as string | null) ?? null,
+                },
+                shortages: check.shortages,
+                stage: 'ACTIVATION_BLOCKED',
+                subjectName: sMap.get(String(ex.subject_id || '')) ?? null,
+              });
+              remindedTeachersCount += res.notifiedCount;
+            }
+          }
+        }
+
+        if (readyToActivateIds.length > 0) {
+          const { data: activated } = await cbtDb
+            .from('cbt_exams')
+            .update({ status: 'ACTIVE' })
+            .in('id', readyToActivateIds)
+            .eq('status', 'DRAFT')
+            .select('id');
+          activatedCount = activated?.length ?? 0;
+        }
+      }
     }
 
+    const { data: closed } = await cbtDb
+      .from('cbt_exams')
+      .update({ status: 'CLOSED' })
+      .eq('status', 'ACTIVE')
+      .lt('end_at', nowIso)
+      .select('id');
+    closedCount = closed?.length ?? 0;
+
     if (config?.auto_timeout_attempts !== false) {
+      const graceCutoffIso = new Date(
+        nowMs - CBT_CRON_TIMEOUT_GRACE_SECONDS * 1000
+      ).toISOString();
       const { data: expiredAttempts } = await cbtDb
         .from('cbt_attempts')
-        .select('id')
+        .select('id, unlocked_at, resumed_at')
         .eq('status', 'IN_PROGRESS')
-        .lt('ends_at', nowIso)
+        .lt('ends_at', graceCutoffIso)
         .limit(100);
 
       for (const att of expiredAttempts || []) {
+        // Jangan auto-timeout jika masih dalam masa tunggu 2 menit setelah di-unlock pengawas
+        if (att.unlocked_at && !att.resumed_at) {
+          const unlockDeadlineMs =
+            new Date(att.unlocked_at as string).getTime() +
+            CBT_UNLOCK_WAIT_GRACE_SECONDS * 1000;
+          if (nowMs < unlockDeadlineMs) continue;
+        }
+
         const res = await finalizeAndGradeAttempt(cbtDb, att.id as string, 'FORCE_SUBMIT', {
           name: 'Sistem (Auto-Timeout)',
         });
@@ -100,17 +187,13 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    if (
-      (config as Record<string, unknown> | null)?.enable_teacher_reminder === true &&
-      isGmailSmtpConfigured() &&
-      isSupabaseAdminConfigured()
-    ) {
-      const in72hIso = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+    if ((config as Record<string, unknown> | null)?.enable_teacher_reminder === true && mainDb) {
+      const in72hIso = new Date(nowMs + 72 * 60 * 60 * 1000).toISOString();
       const { data: upcomingExams } = await cbtDb
         .from('cbt_exams')
-        .select('id, title, subject_name, start_at, created_by')
-        .in('status', ['DRAFT', 'ACTIVE'])
-        .gte('start_at', nowIso)
+        .select('id, title, subject_id, academic_year_id, classroom_ids, start_at, type_quotas, created_by')
+        .eq('status', 'DRAFT')
+        .gt('start_at', nowIso)
         .lte('start_at', in72hIso)
         .limit(100);
 
@@ -118,77 +201,49 @@ export async function GET(request: NextRequest) {
         const examIds = upcomingExams.map((e) => e.id as string);
         const { data: questionRows } = await cbtDb
           .from('cbt_questions')
-          .select('exam_id')
+          .select('exam_id, question_type')
           .in('exam_id', examIds);
 
-        const countByExam = new Map<string, number>();
+        const qByExam = new Map<string, Array<{ question_type: CbtQuestionType }>>();
         for (const q of questionRows || []) {
           const eid = q.exam_id as string;
-          countByExam.set(eid, (countByExam.get(eid) || 0) + 1);
+          const list = qByExam.get(eid) || [];
+          list.push({ question_type: q.question_type as CbtQuestionType });
+          qByExam.set(eid, list);
         }
 
-        const emptyByTeacher = new Map<
-          string,
-          Array<{ title: string; subject_name: string | null; start_at: string | null }>
-        >();
+        const sMap = await getSubjectMap();
+
         for (const ex of upcomingExams) {
-          const teacherId = typeof ex.created_by === 'string' ? ex.created_by.trim() : '';
-          if (!teacherId) continue;
-          if ((countByExam.get(ex.id as string) || 0) > 0) continue;
-          const list = emptyByTeacher.get(teacherId) || [];
-          list.push({
-            title: String(ex.title || 'Ujian CBT'),
-            subject_name: (ex.subject_name as string | null) ?? null,
-            start_at: (ex.start_at as string | null) ?? null,
+          const check = evaluateExamQuotaCompleteness({
+            questions: qByExam.get(ex.id as string) || [],
+            typeQuotas: ex.type_quotas,
           });
-          emptyByTeacher.set(teacherId, list);
-        }
+          if (check.isComplete) continue;
 
-        const teacherIds = [...emptyByTeacher.keys()];
-        if (teacherIds.length > 0) {
-          const mainDb = createSupabaseAdminClient();
-          const { data: profiles } = await mainDb
-            .from('profiles')
-            .select('id, email, full_name')
-            .in('id', teacherIds);
+          const startMs = ex.start_at ? new Date(ex.start_at as string).getTime() : nowMs;
+          const hoursLeft = (startMs - nowMs) / (60 * 60 * 1000);
+          const stage = hoursLeft <= 24 ? 'H24' : 'H72';
 
-          for (const prof of profiles || []) {
-            const email = typeof prof.email === 'string' ? prof.email.trim() : '';
-            if (!email) continue;
-            const teacherExams = emptyByTeacher.get(prof.id as string);
-            if (!teacherExams || teacherExams.length === 0) continue;
-
-            const teacherName = (prof.full_name as string | null) || 'Bapak/Ibu Guru';
-            const listHtml = teacherExams
-              .map((ex) => {
-                const startText = ex.start_at
-                  ? formatWibDateTime(new Date(ex.start_at))
-                  : 'Jadwal belum ditentukan';
-                return `<li><strong>${escapeHtml(ex.title)}</strong>${ex.subject_name ? ` (${escapeHtml(ex.subject_name)})` : ''} — Mulai: ${escapeHtml(startText)}</li>`;
-              })
-              .join('');
-            const listText = teacherExams
-              .map((ex) => {
-                const startText = ex.start_at
-                  ? formatWibDateTime(new Date(ex.start_at))
-                  : 'Jadwal belum ditentukan';
-                return `- ${ex.title}${ex.subject_name ? ` (${ex.subject_name})` : ''} — Mulai: ${startText}`;
-              })
-              .join('\n');
-
-            try {
-              await sendInstitutionalEmail({
-                senderLabel: 'SiM-M CBT — Pengingat Soal',
-                to: email,
-                subject: `[Pengingat CBT] ${teacherExams.length} Jadwal Ujian Belum Memiliki Butir Soal`,
-                html: `<p>Assalamu'alaikum ${escapeHtml(teacherName)},</p><p>Jadwal ujian CBT berikut akan dimulai dalam kurang dari 72 jam namun saat ini belum memiliki butir soal:</p><ul>${listHtml}</ul><p>Silakan lengkapi butir soal melalui menu <strong>Portal → CBT → Bank Soal</strong> sebelum jadwal ujian dimulai.</p>`,
-                text: `Assalamu'alaikum ${teacherName},\n\nJadwal ujian CBT berikut akan dimulai dalam kurang dari 72 jam namun belum memiliki butir soal:\n${listText}\n\nSilakan lengkapi butir soal melalui Portal -> CBT -> Bank Soal.`,
-              });
-              remindedTeachersCount += 1;
-            } catch (mailErr) {
-              console.error('[GET /api/cron/cbt] Gagal kirim email pengingat guru:', mailErr);
-            }
-          }
+          const res = await notifyTeachersForIncompleteExam({
+            cbtDb,
+            mainDb,
+            exam: {
+              id: ex.id as string,
+              title: String(ex.title || 'Ujian CBT'),
+              subject_id: String(ex.subject_id || ''),
+              academic_year_id: (ex.academic_year_id as string | null) ?? null,
+              classroom_ids: Array.isArray(ex.classroom_ids)
+                ? (ex.classroom_ids as string[])
+                : [],
+              start_at: (ex.start_at as string | null) ?? null,
+              created_by: (ex.created_by as string | null) ?? null,
+            },
+            shortages: check.shortages,
+            stage,
+            subjectName: sMap.get(String(ex.subject_id || '')) ?? null,
+          });
+          remindedTeachersCount += res.notifiedCount;
         }
       }
     }
@@ -197,6 +252,7 @@ export async function GET(request: NextRequest) {
       ok: true,
       ranAt: nowIso,
       activatedCount,
+      blockedActivationCount,
       closedCount,
       timedOutCount,
       remindedTeachersCount,

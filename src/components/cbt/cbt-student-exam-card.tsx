@@ -1,0 +1,287 @@
+'use client';
+
+import { useState } from 'react';
+import {
+  Check,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  IdCard,
+  Loader2,
+  Lock,
+  MapPin,
+  School,
+} from 'lucide-react';
+import type {
+  CbtStudentExamCardPayload,
+  ResolveStudentExamCardResult,
+} from '@/lib/cbt/exam-card-access';
+import { generateCbtExamCardsPdf } from '@/lib/cbt/exam-card-pdf';
+
+interface CbtStudentExamCardProps {
+  result: ResolveStudentExamCardResult;
+  compact?: boolean;
+}
+
+export function CbtStudentExamCard({
+  result,
+  compact = false,
+}: CbtStudentExamCardProps) {
+  const [showPassword, setShowPassword] = useState(false);
+  const [copiedField, setCopiedField] = useState<'username' | 'password' | null>(
+    null
+  );
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
+  if (!result.allowed || !result.card) {
+    return (
+      <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 sm:p-5">
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+            <Lock className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-amber-950">
+              Kartu Ujian CBT Belum Tersedia
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-amber-900">
+              {result.reason ||
+                'Akses lihat kartu ujian belum dibuka oleh admin atau akun CBT semester aktif belum diterbitkan.'}
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const card: CbtStudentExamCardPayload = result.card;
+
+  async function handleCopy(field: 'username' | 'password', value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      setTimeout(() => {
+        setCopiedField((prev) => (prev === field ? null : prev));
+      }, 1800);
+    } catch {
+      // Ignore clipboard failures in restricted environments
+    }
+  }
+
+  async function handleDownloadPdf() {
+    setDownloadingPdf(true);
+    setPdfError(null);
+    try {
+      const origin =
+        typeof window !== 'undefined' ? window.location.origin : '';
+      const semesterLabel = card.semester === 'GANJIL' ? 'Ganjil' : 'Genap';
+      await generateCbtExamCardsPdf(
+        [
+          {
+            full_name: card.full_name,
+            nis: card.nis || card.nisn || '-',
+            classroom_name: card.classroom_name,
+            participant_number: card.participant_number || '-',
+            username: card.username,
+            plain_password: card.plain_password,
+            exam_room_name: card.exam_room_name,
+            seat_number: card.seat_number,
+          },
+        ],
+        {
+          institutionName: card.institution.name,
+          institutionAddress: card.institution.address || undefined,
+          examTitle: card.exam_period_name || 'KARTU PESERTA UJIAN CBT',
+          academicYear: `${card.academic_year_name} (${semesterLabel})`,
+          headTitleLabel: card.institution.head_title_label || undefined,
+          principalName: card.institution.headmaster_name || undefined,
+          loginBaseUrl: origin,
+        }
+      );
+    } catch (err) {
+      setPdfError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membuat file PDF kartu ujian.'
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
+
+  const semesterText =
+    card.semester === 'GANJIL' ? 'Semester Ganjil' : 'Semester Genap';
+
+  return (
+    <div className="overflow-hidden rounded-2xl border border-indigo-200/80 bg-white shadow-sm">
+      <div className="bg-gradient-to-r from-indigo-900 via-indigo-800 to-slate-900 px-4 py-3.5 text-white sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15">
+              <IdCard className="h-5 w-5 text-amber-300" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold uppercase tracking-wider text-indigo-200">
+                {card.exam_period_name || 'Kartu Peserta Ujian CBT'}
+              </p>
+              <h3 className="truncate text-sm font-bold text-white sm:text-base">
+                {card.institution.name}
+              </h3>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-200 border border-amber-300/30">
+            <School className="h-3 w-3" />
+            {card.academic_year_name} · {semesterText}
+          </span>
+        </div>
+      </div>
+
+      <div className={compact ? 'space-y-3 p-4' : 'space-y-4 p-4 sm:p-5'}>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="rounded-xl bg-slate-50 p-3 border border-slate-100">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Identitas Peserta
+            </p>
+            <p className="mt-1 text-sm font-bold text-slate-900">
+              {card.full_name}
+            </p>
+            <div className="mt-1.5 space-y-0.5 text-xs text-slate-600">
+              <p>
+                Kelas: <span className="font-semibold text-slate-800">{card.classroom_name}</span>
+              </p>
+              <p>
+                NIS / NISN:{' '}
+                <span className="font-mono font-semibold text-slate-800">
+                  {card.nis || '-'} / {card.nisn || '-'}
+                </span>
+              </p>
+              <p>
+                No. Peserta:{' '}
+                <span className="font-mono font-bold text-indigo-700">
+                  {card.participant_number || '-'}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-slate-50 p-3 border border-slate-100">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Ruang & Tempat Duduk
+            </p>
+            <div className="mt-1.5 flex items-start gap-2 text-xs text-slate-700">
+              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+              <div className="space-y-0.5">
+                <p>
+                  Ruang Ujian:{' '}
+                  <span className="font-bold text-slate-900">
+                    {card.exam_room_name || 'Menunggu penempatan ruang'}
+                  </span>
+                </p>
+                <p>
+                  Nomor Kursi:{' '}
+                  <span className="font-bold text-slate-900">
+                    {card.seat_number || '-'}
+                  </span>
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 p-3 sm:p-3.5">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">
+            Kredensial Login CBT (Berlaku Hanya Semester Aktif)
+          </p>
+          <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200/70 bg-white px-3 py-2">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">
+                  Username
+                </p>
+                <p className="truncate font-mono text-sm font-bold text-slate-900">
+                  {card.username}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopy('username', card.username)}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                title="Salin username"
+              >
+                {copiedField === 'username' ? (
+                  <Check className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <Copy className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200/70 bg-white px-3 py-2">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">
+                  Password
+                </p>
+                <p className="truncate font-mono text-sm font-bold text-slate-900">
+                  {showPassword ? card.plain_password : '••••••••••'}
+                </p>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  title={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('password', card.plain_password)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  title="Salin password"
+                >
+                  {copiedField === 'password' ? (
+                    <Check className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {pdfError && (
+          <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {pdfError}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <p className="text-[11px] text-slate-500">
+            Simpan kartu ini dan jangan bagikan kredensial ke pihak lain.
+          </p>
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={downloadingPdf}
+            className="inline-flex items-center gap-2 rounded-xl bg-indigo-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-800 disabled:opacity-60"
+          >
+            {downloadingPdf ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            Unduh Kartu Ujian PDF
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

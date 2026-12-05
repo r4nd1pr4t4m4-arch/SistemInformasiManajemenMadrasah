@@ -56,7 +56,6 @@ export function CbtClozeRenderer({
   const safeHtml = prepareRichTextHtmlForRender(contentHtml, 'block', {
     proxyExternalMedia: true,
   });
-  const renderedBlankIds = new Set<string>();
 
   const parts = safeHtml.split(/(\{\{\s*[1-9]\d*\s*\}\})/g);
   const inlinePresent = parts.length > 1;
@@ -67,7 +66,6 @@ export function CbtClozeRenderer({
   });
 
   const renderInputBox = (blank: ClozeBlankDef, idx: number, inline: boolean) => {
-    renderedBlankIds.add(blank.id);
     const val = values[blank.id] || '';
     const isActiveMobile = isMobileViewport && activeMobileBlankId === blank.id;
 

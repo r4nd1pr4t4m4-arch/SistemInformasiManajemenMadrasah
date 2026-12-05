@@ -98,7 +98,7 @@ export async function getCurrentCbtStudent(): Promise<AuthenticatedCbtStudent | 
   const cbtDb = createCbtSupabaseAdminClient();
   const { data: account } = await cbtDb
     .from('cbt_student_accounts')
-    .select('id, student_id, username, participant_number, is_active, is_blocked, active_session_token')
+    .select('id, student_id, username, participant_number, is_active, is_blocked, active_session_token, academic_year_id, semester')
     .eq('id', payload.accountId)
     .maybeSingle();
 
@@ -121,13 +121,21 @@ export async function getCurrentCbtStudent(): Promise<AuthenticatedCbtStudent | 
       .maybeSingle(),
     mainDb
       .from('academic_years')
-      .select('id')
+      .select('id, semester')
       .eq('is_active', true)
       .limit(1)
       .maybeSingle(),
   ]);
 
   if (!studentRow) return null;
+
+  if (activeYear?.id) {
+    const activeSemester = String(activeYear.semester || 'GANJIL').toUpperCase();
+    const accSemester = String(account.semester || '').toUpperCase();
+    if (account.academic_year_id !== activeYear.id || accSemester !== activeSemester) {
+      return null;
+    }
+  }
 
   let enrollmentQuery = mainDb
     .from('student_enrollments')

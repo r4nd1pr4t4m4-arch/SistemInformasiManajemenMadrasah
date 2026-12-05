@@ -1,19 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  advanceSectionEarly,
   buildAttemptSnapshot,
+  buildInitialSectionState,
+  calculatePerTypeTotalDurationMinutes,
+  canPerformEarlyAction,
+  computeResumeTrimMs,
+  computeUnlockExtensionMs,
+  evaluateExamQuotaCompleteness,
+  getEarlyActionThresholdSeconds,
   gradeQuestionAnswer,
   isSameScopeParallelExamCopy,
   normalizeCbtTypeQuotas,
   parseBatchQuestionsText,
+  shiftSectionStateDeadlines,
+  syncSectionStateWithWallClock,
   validateMasterBankImportQuota,
+  validatePerTypeDurations,
   validateQuestionAgainstQuotas,
 } from '../cbt';
 import {
   decryptCbtSecret,
   encryptCbtSecret,
+  formatCbtUsernameFromNisn,
+  generateCbtPassword10,
   generateExamPin,
-  generateReadablePassword,
   hashCbtPassword,
   verifyCbtPassword,
 } from '../../cbt/crypto';
@@ -161,8 +173,8 @@ test('CBT password hashing, AES-256-GCM encryption, and snapshot shuffle work re
   process.env.CBT_CREDENTIAL_ENCRYPTION_KEY =
     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-  const pwd = generateReadablePassword(8);
-  assert.equal(pwd.length, 8);
+  const pwd = generateCbtPassword10();
+  assert.equal(pwd.length, 10);
   const pin = generateExamPin(6);
   assert.match(pin, /^\d{6}$/);
 
@@ -744,4 +756,214 @@ test('detectTrueMimeFromBytes & isMimeAllowedForProfile accurately detect real f
     extractFilenameFromContentDisposition("attachment; filename*=UTF-8''Soal%20Audio%201.mp3"),
     'Soal Audio 1.mp3'
   );
+});
+
+test('generateCbtPassword10 and formatCbtUsernameFromNisn enforce strict credential rules', () => {
+  const allowedLetters = new Set('ABCDEFGHJKLMNPQRTUVWXYZ'.split(''));
+  const allowedDigits = new Set('2346789'.split(''));
+  const allowedSymbols = new Set('?!@#$*'.split(''));
+
+  for (let i = 0; i < 100; i += 1) {
+    const pwd = generateCbtPassword10();
+    assert.equal(pwd.length, 10);
+    let hasLetter = false;
+    let hasDigit = false;
+    for (let idx = 0; idx < 9; idx += 1) {
+      const ch = pwd[idx];
+      assert.equal(allowedSymbols.has(ch), false, `Symbol must not appear at index ${idx}: ${pwd}`);
+      assert.equal(
+        allowedLetters.has(ch) || allowedDigits.has(ch),
+        true,
+        `Unexpected char ${ch} at index ${idx}: ${pwd}`
+      );
+      if (allowedLetters.has(ch)) hasLetter = true;
+      if (allowedDigits.has(ch)) hasDigit = true;
+    }
+    assert.equal(hasLetter, true, `Password missing uppercase letter: ${pwd}`);
+    assert.equal(hasDigit, true, `Password missing digit: ${pwd}`);
+    assert.equal(allowedSymbols.has(pwd[9]), true, `Index 9 must be symbol: ${pwd}`);
+  }
+
+  assert.equal(formatCbtUsernameFromNisn('0081234567'), 'S-0081234567');
+  assert.equal(formatCbtUsernameFromNisn('  0081-234 567  '), 'S-0081234567');
+  assert.equal(formatCbtUsernameFromNisn(''), null);
+  assert.equal(formatCbtUsernameFromNisn(null), null);
+});
+
+test('normalizeCbtTypeQuotas enforces max >= 1 for enabled types, validates PER_TYPE durations, and checks quota completeness', () => {
+  const quotas = normalizeCbtTypeQuotas({
+    PG: { enabled: true, max: 0, durationMinutes: 15, defaultWeight: 2 },
+    PG_KOMPLEKS: { enabled: false, max: 0, durationMinutes: 10, defaultWeight: 3 },
+    BENAR_SALAH: { enabled: true, max: 3, durationMinutes: 10, defaultWeight: 2 },
+    MENJODOHKAN: { enabled: false, max: 0, defaultWeight: 3 },
+    ISIAN_SINGKAT: { enabled: false, max: 0, defaultWeight: 2 },
+    ESAI: { enabled: false, max: 0, defaultWeight: 5 },
+  });
+
+  // PG enabled with raw max 0 falls back to default >= 1
+  assert.ok(quotas.PG.max >= 1);
+  assert.equal(quotas.PG_KOMPLEKS.enabled, false);
+  assert.equal(quotas.PG_KOMPLEKS.max, 0);
+  assert.equal(calculatePerTypeTotalDurationMinutes(quotas), 25);
+  assert.equal(validatePerTypeDurations(quotas), null);
+
+  // Duration < 2 minutes rejected
+  assert.ok(
+    validatePerTypeDurations({
+      PG: { enabled: true, max: 5, durationMinutes: 1, defaultWeight: 2 },
+      PG_KOMPLEKS: { enabled: false, max: 0, defaultWeight: 3 },
+      BENAR_SALAH: { enabled: false, max: 0, defaultWeight: 2 },
+      MENJODOHKAN: { enabled: false, max: 0, defaultWeight: 3 },
+      ISIAN_SINGKAT: { enabled: false, max: 0, defaultWeight: 2 },
+      ESAI: { enabled: false, max: 0, defaultWeight: 5 },
+    })
+  );
+
+  // Completeness check
+  const checkQuotas = normalizeCbtTypeQuotas({
+    PG: { enabled: true, max: 2, durationMinutes: 10, defaultWeight: 2 },
+    PG_KOMPLEKS: { enabled: false, max: 0, defaultWeight: 3 },
+    BENAR_SALAH: { enabled: true, max: 1, durationMinutes: 10, defaultWeight: 2 },
+    MENJODOHKAN: { enabled: false, max: 0, defaultWeight: 3 },
+    ISIAN_SINGKAT: { enabled: false, max: 0, defaultWeight: 2 },
+    ESAI: { enabled: false, max: 0, defaultWeight: 5 },
+  });
+
+  const incomplete = evaluateExamQuotaCompleteness({
+    questions: [{ question_type: 'PG' }, { question_type: 'PG' }],
+    typeQuotas: checkQuotas,
+  });
+  assert.equal(incomplete.isComplete, false);
+  assert.equal(incomplete.shortages.length, 1);
+  assert.equal(incomplete.shortages[0].type, 'BENAR_SALAH');
+
+  const complete = evaluateExamQuotaCompleteness({
+    questions: [
+      { question_type: 'PG' },
+      { question_type: 'PG' },
+      { question_type: 'BENAR_SALAH' },
+    ],
+    typeQuotas: checkQuotas,
+  });
+  assert.equal(complete.isComplete, true);
+  assert.equal(complete.shortages.length, 0);
+});
+
+test('PER_TYPE section timer state machine handles 1+10% threshold, exact carry-over, wall-clock expiry, and LOCKED/UNLOCK grace', () => {
+  // Threshold verification: 10m -> 120s (2m), 15m -> 150s (2.5m), 20m -> 180s (3m)
+  assert.equal(getEarlyActionThresholdSeconds(10), 120);
+  assert.equal(getEarlyActionThresholdSeconds(15), 150);
+  assert.equal(getEarlyActionThresholdSeconds(20), 180);
+  assert.equal(canPerformEarlyAction(120, 10), false);
+  assert.equal(canPerformEarlyAction(119, 10), true);
+
+  const quotas = normalizeCbtTypeQuotas({
+    PG: { enabled: true, max: 2, durationMinutes: 10, defaultWeight: 2 },
+    PG_KOMPLEKS: { enabled: false, max: 0, defaultWeight: 3 },
+    BENAR_SALAH: { enabled: true, max: 2, durationMinutes: 20, defaultWeight: 2 },
+    MENJODOHKAN: { enabled: false, max: 0, defaultWeight: 3 },
+    ISIAN_SINGKAT: { enabled: false, max: 0, defaultWeight: 2 },
+    ESAI: { enabled: true, max: 1, durationMinutes: 15, defaultWeight: 5 },
+  });
+
+  const startMs = Date.UTC(2026, 11, 5, 1, 0, 0);
+  // PG & BENAR_SALAH & ESAI present (PG_KOMPLEKS 0 -> skipped)
+  const init = buildInitialSectionState({
+    questions: [
+      { question_type: 'PG' },
+      { question_type: 'BENAR_SALAH' },
+      { question_type: 'ESAI' },
+    ],
+    typeQuotas: quotas,
+    startedAtMs: startMs,
+  });
+  assert.equal(init.state.sections.length, 3);
+  assert.equal(init.totalDurationSeconds, (10 + 20 + 15) * 60);
+
+  // Attempt early advance at 8m remaining (480s) -> rejected for 10m base (< 120s required)
+  const tooEarly = advanceSectionEarly(init.state, startMs + 2 * 60 * 1000);
+  assert.equal(tooEarly.ok, false);
+
+  // Advance with 90s (1.5m) remaining on 10m PG -> carried over to 20m BENAR_SALAH => 21.5m effective
+  const adv1 = advanceSectionEarly(init.state, startMs + (10 * 60 - 90) * 1000);
+  assert.equal(adv1.ok, true);
+  if (adv1.ok) {
+    assert.equal(adv1.carryOverSeconds, 90);
+    assert.equal(adv1.state.current_index, 1);
+    assert.equal(adv1.state.sections[0].locked, true);
+    const sec2 = adv1.state.sections[1];
+    assert.equal(sec2.base_duration_seconds, 20 * 60);
+    assert.equal(sec2.carry_over_seconds, 90);
+    assert.equal(sec2.effective_duration_seconds, 20 * 60 + 90);
+
+    // Threshold on sec2 MUST still use base_duration_seconds (20m -> 180s), NOT 21.5m (189s)!
+    const sec2StartMs = new Date(sec2.started_at as string).getTime();
+    const at185sLeft = sec2StartMs + (sec2.effective_duration_seconds - 185) * 1000;
+    assert.equal(advanceSectionEarly(adv1.state, at185sLeft).ok, false);
+
+    const at179sLeft = sec2StartMs + (sec2.effective_duration_seconds - 179) * 1000;
+    const adv2 = advanceSectionEarly(adv1.state, at179sLeft);
+    assert.equal(adv2.ok, true);
+    if (adv2.ok) {
+      assert.equal(adv2.carryOverSeconds, 179);
+      assert.equal(adv2.state.current_index, 2);
+      assert.equal(adv2.state.sections[2].effective_duration_seconds, 15 * 60 + 179);
+    }
+  }
+
+  // Wall-clock multi-section expiry: jump 35 minutes past start (10m PG + 20m BS expired -> lands on ESAI with 10m left)
+  const wallSync = syncSectionStateWithWallClock(init.state, startMs + 35 * 60 * 1000);
+  assert.equal(wallSync.advanced, true);
+  assert.equal(wallSync.allFinished, false);
+  assert.equal(wallSync.state.current_index, 2);
+  assert.equal(wallSync.state.sections[0].locked, true);
+  assert.equal(wallSync.state.sections[1].locked, true);
+  assert.equal(wallSync.state.sections[1].carry_over_seconds, 0);
+
+  // Unlock extension + early resume trim
+  const lockedIso = new Date(startMs + 120_000).toISOString();
+  const unlockedMs = startMs + 300_000; // locked 3 minutes
+  const extMs = computeUnlockExtensionMs({ lockedAtIso: lockedIso, unlockedAtMs: unlockedMs });
+  assert.equal(extMs, 180_000 + 120_000); // 3m locked + 2m grace
+
+  const shifted = shiftSectionStateDeadlines(init.state, extMs);
+  assert.equal(
+    new Date(shifted.sections[0].ends_at as string).getTime() -
+      new Date(init.state.sections[0].ends_at as string).getTime(),
+    extMs
+  );
+
+  // Student resumes 40s after unlock -> 80s unused grace trimmed back
+  const trimMs = computeResumeTrimMs({
+    unlockedAtIso: new Date(unlockedMs).toISOString(),
+    resumedAtMs: unlockedMs + 40_000,
+  });
+  assert.equal(trimMs, 80_000);
+
+  // Regression: IEEE-754 threshold precision (13 min -> 60 + 78 = 138s, not 137s)
+  assert.equal(getEarlyActionThresholdSeconds(13), 138);
+  assert.equal(getEarlyActionThresholdSeconds(33), 258);
+
+  // Regression: null / empty values in type_quotas must fall back to defaults instead of clamping 0 -> min
+  const nullQuotas = normalizeCbtTypeQuotas({
+    PG: { enabled: true, max: 10, durationMinutes: null, optionCount: '' },
+  });
+  assert.equal(nullQuotas.PG.durationMinutes, 30);
+  assert.equal(nullQuotas.PG.optionCount, 5);
+
+  // Regression: advanceSectionEarly succeeds cleanly when current section has already expired
+  const expiredAdvance = advanceSectionEarly(init.state, startMs + 10 * 60 * 1000 + 2000);
+  assert.equal(expiredAdvance.ok, true);
+  if (expiredAdvance.ok) {
+    assert.equal(expiredAdvance.carryOverSeconds, 0);
+    assert.equal(expiredAdvance.state.current_index, 1);
+    assert.equal(expiredAdvance.state.sections[0].locked, true);
+  }
+
+  // Regression: computeResumeTrimMs caps trim at graceSeconds * 1000 under minor clock skew
+  const skewedTrimMs = computeResumeTrimMs({
+    unlockedAtIso: new Date(unlockedMs).toISOString(),
+    resumedAtMs: unlockedMs - 5_000,
+  });
+  assert.equal(skewedTrimMs, 120_000);
 });

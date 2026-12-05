@@ -31,6 +31,13 @@ export async function finalizeAndGradeAttempt(
 
   if (!attempt) return null;
 
+  if (attempt.status === 'DISQUALIFIED') {
+    return null;
+  }
+  if (attempt.status === 'LOCKED' && eventType === 'SUBMIT') {
+    return null;
+  }
+
   if (attempt.status === 'SUBMITTED' || attempt.status === 'GRADED') {
     return {
       ok: true,

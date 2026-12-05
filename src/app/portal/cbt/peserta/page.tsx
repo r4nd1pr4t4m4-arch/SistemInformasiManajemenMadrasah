@@ -35,9 +35,12 @@ interface ParticipantRow {
   has_account: boolean;
   account_id: string | null;
   username: string | null;
+  expected_username?: string | null;
   participant_number: string | null;
   plain_password: string | null;
   is_active: boolean;
+  is_expired?: boolean;
+  can_view_exam_card?: boolean;
   is_blocked: boolean;
   block_reason: string | null;
   is_logged_in: boolean;
@@ -75,11 +78,15 @@ export default function CbtParticipantsPage() {
   const [examPeriods, setExamPeriods] = useState<ExamPeriodOpt[]>([]);
   const [institution, setInstitution] = useState<InstitutionMeta | null>(null);
   const [activeYearName, setActiveYearName] = useState<string | null>(null);
+  const [allowStudentExamCard, setAllowStudentExamCard] = useState(false);
+  const [skippedNoNisn, setSkippedNoNisn] = useState<
+    Array<{ student_id: string; full_name: string; classroom_name: string }>
+  >([]);
 
   // Filters
   const [classroomId, setClassroomId] = useState('');
   const [examPeriodId, setExamPeriodId] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'HAS_ACCOUNT' | 'NO_ACCOUNT' | 'BLOCKED' | 'LOGGED_IN'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'HAS_ACCOUNT' | 'NO_ACCOUNT' | 'EXPIRED' | 'BLOCKED' | 'LOGGED_IN'>('ALL');
   const [search, setSearch] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -111,6 +118,7 @@ export default function CbtParticipantsPage() {
         message?: string;
         error?: string;
         activeYear?: { name?: string; semester?: string } | null;
+        allowStudentExamCard?: boolean;
         institution?: InstitutionMeta | null;
         classrooms?: ClassroomOpt[];
         examPeriods?: ExamPeriodOpt[];
@@ -128,6 +136,7 @@ export default function CbtParticipantsPage() {
         setClassrooms(json.classrooms || []);
         setExamPeriods(json.examPeriods || []);
         setInstitution(json.institution || null);
+        setAllowStudentExamCard(Boolean(json.allowStudentExamCard));
         setActiveYearName(
           json.activeYear?.name
             ? `${json.activeYear.name}${json.activeYear.semester ? ` (${json.activeYear.semester})` : ''}`
@@ -152,13 +161,15 @@ export default function CbtParticipantsPage() {
     const q = search.trim().toLowerCase();
     return participants.filter((p) => {
       if (statusFilter === 'HAS_ACCOUNT' && !p.has_account) return false;
-      if (statusFilter === 'NO_ACCOUNT' && p.has_account) return false;
+      if (statusFilter === 'NO_ACCOUNT' && (p.has_account || p.is_expired)) return false;
+      if (statusFilter === 'EXPIRED' && !p.is_expired) return false;
       if (statusFilter === 'BLOCKED' && !p.is_blocked) return false;
       if (statusFilter === 'LOGGED_IN' && !p.is_logged_in) return false;
       if (!q) return true;
       return (
         p.full_name.toLowerCase().includes(q) ||
         (p.nis || '').toLowerCase().includes(q) ||
+        (p.nisn || '').toLowerCase().includes(q) ||
         (p.username || '').toLowerCase().includes(q) ||
         (p.participant_number || '').toLowerCase().includes(q) ||
         p.classroom_name.toLowerCase().includes(q)
@@ -234,11 +245,19 @@ export default function CbtParticipantsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const json = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        skippedNoNisn?: Array<{ student_id: string; full_name: string; classroom_name: string }>;
+      };
       if (!res.ok) {
         setToast({ type: 'err', text: json.error || 'Aksi gagal diproses.' });
       } else {
         setToast({ type: 'ok', text: json.message || 'Berhasil diperbarui.' });
+        if (Array.isArray(json.skippedNoNisn)) {
+          setSkippedNoNisn(json.skippedNoNisn);
+        }
         setSelectedIds(new Set());
         await loadData(showPasswords);
       }
@@ -249,7 +268,7 @@ export default function CbtParticipantsPage() {
     }
   }
 
-  async function handleGenerateBulk(overwrite: boolean) {
+  async function handleGenerateBulk() {
     const ids = Array.from(selectedIds);
     const label =
       ids.length > 0
@@ -257,17 +276,14 @@ export default function CbtParticipantsPage() {
         : classroomId
         ? `seluruh siswa di kelas terpilih`
         : `seluruh siswa aktif`;
-    const confirmMsg = overwrite
-      ? `Generate ulang (timpa password lama) untuk ${label}?`
-      : `Generate akun CBT baru untuk ${label} yang belum memiliki akun?`;
+    const confirmMsg = `Generate akun CBT baru untuk ${label} yang belum memiliki akun (atau kedaluwarsa)?`;
     if (!window.confirm(confirmMsg)) return;
 
     await runAction({
       action: 'GENERATE_BULK',
       classroom_id: classroomId || null,
       student_ids: ids.length > 0 ? ids : undefined,
-      overwrite_existing: overwrite,
-      password_length: 6,
+      overwrite_existing: false,
     });
   }
 
@@ -355,7 +371,7 @@ export default function CbtParticipantsPage() {
 
   function openEditModal(row: ParticipantRow) {
     setEditTarget(row);
-    setEditUsername(row.username || row.nis || row.nisn || '');
+    setEditUsername(row.expected_username || row.username || '');
     setEditParticipantNo(row.participant_number || row.nis || '');
     setEditPassword('');
   }
@@ -394,7 +410,7 @@ export default function CbtParticipantsPage() {
           <button
             type="button"
             disabled={busy || !configured}
-            onClick={() => void handleGenerateBulk(false)}
+            onClick={() => void handleGenerateBulk()}
             className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-50"
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -440,6 +456,64 @@ export default function CbtParticipantsPage() {
           <span>{toast.text}</span>
         </div>
       )}
+
+      {skippedNoNisn.length > 0 && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              {skippedNoNisn.length} siswa dilewati saat generate akun karena NISN belum diisi di data induk:
+            </span>
+            <button
+              type="button"
+              onClick={() => setSkippedNoNisn([])}
+              className="p-1 rounded hover:bg-amber-100 text-amber-800"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {skippedNoNisn.map((s) => (
+              <span
+                key={s.student_id}
+                className="px-2 py-0.5 rounded bg-white border border-amber-200 text-[11px] font-medium"
+              >
+                {s.full_name} ({s.classroom_name})
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Sakelar Global Akses Lihat Kartu Ujian Peserta */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-extrabold text-slate-900">
+            Akses Lihat Kartu Ujian Peserta {activeYearName ? `(${activeYearName})` : ''}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Izin utama untuk membuka tampilan kartu ujian di portal siswa (/portal/siswa/ujian) dan /cbt. Kartu per siswa tetap bisa dibuka/kunci secara individu. Otomatis tertutup saat berganti semester.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={busy || !configured}
+          onClick={() =>
+            void runAction({
+              action: 'TOGGLE_CARD_ACCESS',
+              scope: 'GLOBAL',
+              allow: !allowStudentExamCard,
+            })
+          }
+          className={`min-h-[38px] shrink-0 px-4 py-2 rounded-xl text-xs font-bold border transition ${
+            allowStudentExamCard
+              ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white'
+              : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
+          }`}
+        >
+          {allowStudentExamCard ? 'Akses Global: TERBUKA (Klik Tutup)' : 'Akses Global: TERTUTUP (Klik Buka)'}
+        </button>
+      </div>
 
       {/* Ringkasan Statistik */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
@@ -502,6 +576,7 @@ export default function CbtParticipantsPage() {
             <option value="ALL">Semua Status</option>
             <option value="HAS_ACCOUNT">Sudah Ada Akun</option>
             <option value="NO_ACCOUNT">Belum Ada Akun</option>
+            <option value="EXPIRED">Perlu Generate Ulang</option>
             <option value="LOGGED_IN">Sedang Login</option>
             <option value="BLOCKED">Diblokir</option>
           </select>
@@ -546,6 +621,36 @@ export default function CbtParticipantsPage() {
                 className="px-2.5 py-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 font-semibold inline-flex items-center gap-1"
               >
                 <LogOut className="w-3.5 h-3.5" /> Reset Login
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction({
+                    action: 'TOGGLE_CARD_ACCESS',
+                    scope: 'STUDENTS',
+                    student_ids: Array.from(selectedIds),
+                    allow: true,
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1"
+              >
+                <IdCard className="w-3.5 h-3.5" /> Buka Kartu
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction({
+                    action: 'TOGGLE_CARD_ACCESS',
+                    scope: 'STUDENTS',
+                    student_ids: Array.from(selectedIds),
+                    allow: false,
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold inline-flex items-center gap-1"
+              >
+                <IdCard className="w-3.5 h-3.5" /> Tutup Kartu
               </button>
               <button
                 type="button"
@@ -626,7 +731,7 @@ export default function CbtParticipantsPage() {
                     <td className="px-3 py-2.5">
                       <div className="font-bold text-slate-900">{p.full_name}</div>
                       <div className="text-[11px] text-slate-500">
-                        {p.classroom_name} {p.nis ? `· NIS ${p.nis}` : ''}
+                        {p.classroom_name} {p.nis ? `· NIS ${p.nis}` : ''} {p.nisn ? `· NISN ${p.nisn}` : '· NISN kosong'}
                       </div>
                     </td>
                     <td className="px-3 py-2.5">
@@ -637,6 +742,10 @@ export default function CbtParticipantsPage() {
                             {p.participant_number || '—'}
                           </div>
                         </div>
+                      ) : p.is_expired ? (
+                        <span className="text-amber-700 font-semibold text-[11px]">
+                          Kedaluwarsa (Semester Lama)
+                        </span>
                       ) : (
                         <span className="text-slate-400 italic">Belum dibuat</span>
                       )}
@@ -663,7 +772,11 @@ export default function CbtParticipantsPage() {
                       )}
                     </td>
                     <td className="px-3 py-2.5">
-                      {!p.has_account ? (
+                      {p.is_expired ? (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                          Perlu Generate Ulang
+                        </span>
+                      ) : !p.has_account ? (
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold">
                           Belum Akun
                         </span>
@@ -671,14 +784,27 @@ export default function CbtParticipantsPage() {
                         <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-semibold">
                           Diblokir
                         </span>
-                      ) : p.is_logged_in ? (
-                        <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-semibold">
-                          Aktif Login
-                        </span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
-                          Siap Ujian
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {p.is_logged_in ? (
+                            <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-semibold">
+                              Aktif Login
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                              Siap Ujian
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                              p.can_view_exam_card
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : 'bg-slate-50 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {p.can_view_exam_card ? 'Kartu Terbuka' : 'Kartu Tertutup'}
+                          </span>
+                        </div>
                       )}
                     </td>
                     <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
@@ -692,6 +818,30 @@ export default function CbtParticipantsPage() {
                       </button>
                       {p.has_account && (
                         <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction({
+                                action: 'TOGGLE_CARD_ACCESS',
+                                scope: 'STUDENTS',
+                                student_ids: [p.student_id],
+                                allow: !p.can_view_exam_card,
+                              })
+                            }
+                            className={`p-1.5 rounded-lg border ${
+                              p.can_view_exam_card
+                                ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                                : 'border-slate-200 text-slate-500 hover:bg-slate-100'
+                            }`}
+                            title={
+                              p.can_view_exam_card
+                                ? 'Tutup Akses Lihat Kartu Siswa'
+                                : 'Buka Akses Lihat Kartu Siswa'
+                            }
+                          >
+                            <IdCard className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             type="button"
                             disabled={busy}
@@ -857,15 +1007,13 @@ export default function CbtParticipantsPage() {
             <form onSubmit={handleSaveEdit} className="p-5 space-y-3.5">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Username CBT <span className="text-rose-600">*</span>
+                  Username CBT (Terkunci Format S-[NISN])
                 </label>
                 <input
                   type="text"
-                  required
-                  minLength={3}
-                  value={editUsername}
-                  onChange={(e) => setEditUsername(e.target.value)}
-                  className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-mono"
+                  readOnly
+                  value={editUsername || 'NISN siswa belum diisi'}
+                  className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-slate-100 text-slate-700 px-3 py-1.5 text-xs font-mono cursor-not-allowed"
                 />
               </div>
               <div>
@@ -881,13 +1029,13 @@ export default function CbtParticipantsPage() {
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Password Baru {editTarget.has_account ? '(Kosongkan jika tidak diubah)' : '(Opsional — otomatis jika kosong)'}
+                  Password Baru {editTarget.has_account ? '(Kosongkan jika tidak diubah)' : '(Otomatis 10 karakter jika kosong)'}
                 </label>
                 <input
                   type="text"
                   value={editPassword}
                   onChange={(e) => setEditPassword(e.target.value)}
-                  placeholder="Contoh: A7K9M2"
+                  placeholder="Contoh otomatis: A7K9M2P4R*"
                   className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-mono"
                 />
               </div>

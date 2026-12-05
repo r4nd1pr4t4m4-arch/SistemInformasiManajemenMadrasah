@@ -9,7 +9,7 @@ import {
 } from '@/lib/supabase/cbt-admin';
 import { isCbtCryptoConfigured } from '@/lib/cbt/crypto';
 
-function getWibTodayBounds(): { startOfDayIso: string; endOfDayIso: string; dateLabel: string } {
+function getWibTodayBounds(): { startOfDayIso: string; endOfDayIso: string } {
   const wibNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
   const yyyy = wibNow.getUTCFullYear();
   const mm = String(wibNow.getUTCMonth() + 1).padStart(2, '0');
@@ -18,7 +18,6 @@ function getWibTodayBounds(): { startOfDayIso: string; endOfDayIso: string; date
   return {
     startOfDayIso: `${dateLabel}T00:00:00.000+07:00`,
     endOfDayIso: `${dateLabel}T23:59:59.999+07:00`,
-    dateLabel,
   };
 }
 

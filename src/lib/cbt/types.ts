@@ -34,6 +34,44 @@ export type CbtAttemptStatus =
 
 export type CbtAiProvider = 'NONE' | 'ANTHROPIC' | 'GEMINI';
 
+export type CbtTimingMode = 'GLOBAL' | 'PER_TYPE';
+export type CbtSemester = 'GANJIL' | 'GENAP';
+export type CbtRemedialMode = 'SUSULAN' | 'REMEDIAL' | 'BOTH';
+
+export interface CbtExamScheduleRow {
+  id: string;
+  name: string;
+  category: CbtExamCategory;
+  academic_year_id: string;
+  academic_year_name: string;
+  semester: CbtSemester;
+  start_date: string;
+  end_date: string;
+  exam_period_id: string | null;
+  parent_schedule_id: string | null;
+  remedial_mode: CbtRemedialMode | null;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CbtAttemptSectionEntry {
+  type: CbtQuestionType;
+  base_duration_seconds: number;
+  carry_over_seconds: number;
+  effective_duration_seconds: number;
+  started_at: string | null;
+  ends_at: string | null;
+  completed_at: string | null;
+  locked: boolean;
+}
+
+export interface CbtAttemptSectionState {
+  sections: CbtAttemptSectionEntry[];
+  current_index: number;
+}
+
 export interface CbtConfigRow {
   id: string;
   app_title: string;
@@ -52,6 +90,9 @@ export interface CbtConfigRow {
   ai_model: string | null;
   ai_api_key_encrypted?: string | null;
   has_ai_api_key?: boolean;
+  allow_student_exam_card?: boolean;
+  exam_card_academic_year_id?: string | null;
+  exam_card_semester?: CbtSemester | null;
   updated_by: string | null;
   created_at: string;
   updated_at: string;
@@ -59,8 +100,10 @@ export interface CbtConfigRow {
 
 export interface CbtTypeQuotaRule {
   enabled: boolean;
-  /** Maksimal jumlah soal untuk tipe ini (0 = tidak dibatasi jika enabled). */
+  /** Maksimal jumlah soal untuk tipe ini (wajib >= 1 jika enabled). */
   max: number;
+  /** Durasi pengerjaan per tipe soal dalam menit (minimal 2 menit pada mode PER_TYPE). */
+  durationMinutes?: number;
   /** Maksimal jumlah opsi jawaban untuk PG & PG_KOMPLEKS (2..6). */
   optionCount?: number;
   /** Minimal pernyataan untuk BENAR_SALAH (default 2). */
@@ -113,6 +156,9 @@ export interface CbtStudentAccountRow {
   block_reason: string | null;
   active_session_token: string | null;
   last_login_at: string | null;
+  academic_year_id?: string | null;
+  semester?: CbtSemester | null;
+  can_view_exam_card?: boolean;
   created_at: string;
   updated_at: string;
 }

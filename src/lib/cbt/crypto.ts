@@ -80,17 +80,43 @@ export function decryptCbtSecret(cipherText: string): string {
   return decrypted.toString('utf8');
 }
 
+const CBT_PWD_UPPER_LETTERS = 'ABCDEFGHJKLMNPQRTUVWXYZ'; // A-Z tanpa I, O, S
+const CBT_PWD_DIGITS = '2346789'; // 0-9 tanpa 0, 1, 5
+const CBT_PWD_COMBINED = `${CBT_PWD_UPPER_LETTERS}${CBT_PWD_DIGITS}`;
+const CBT_PWD_SYMBOLS = '?!@#$*';
+
 /**
- * Menghasilkan password CBT yang mudah dibaca pada Kartu Peserta (tanpa 0/O/1/I/L).
+ * Menghasilkan password CBT 10 karakter sesuai aturan:
+ * - Karakter 1..9: gabungan huruf kapital (kecuali I, O, S) dan angka (kecuali 0, 1, 5),
+ *   dijamin minimal memuat 1 huruf dan 1 angka.
+ * - Karakter ke-10 (terakhir): tepat 1 simbol unik dari ?!@#$* dan hanya muncul sekali di akhir.
  */
-export function generateReadablePassword(length = 6): string {
-  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  const bytes = crypto.randomBytes(length);
-  let out = '';
-  for (let i = 0; i < length; i += 1) {
-    out += alphabet[bytes[i] % alphabet.length];
+export function generateCbtPassword10(): string {
+  const chars: string[] = [
+    CBT_PWD_UPPER_LETTERS[crypto.randomInt(0, CBT_PWD_UPPER_LETTERS.length)],
+    CBT_PWD_DIGITS[crypto.randomInt(0, CBT_PWD_DIGITS.length)],
+  ];
+  for (let i = 2; i < 9; i += 1) {
+    chars.push(CBT_PWD_COMBINED[crypto.randomInt(0, CBT_PWD_COMBINED.length)]);
   }
-  return out;
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(0, i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  const symbol = CBT_PWD_SYMBOLS[crypto.randomInt(0, CBT_PWD_SYMBOLS.length)];
+  return `${chars.join('')}${symbol}`;
+}
+
+/**
+ * Membentuk username CBT standar `S-[NISN Siswa]`.
+ * Mengembalikan `null` jika NISN kosong/tidak valid.
+ */
+export function formatCbtUsernameFromNisn(nisn: string | null | undefined): string | null {
+  const clean = String(nisn || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]/g, '');
+  if (!clean) return null;
+  return `S-${clean}`;
 }
 
 /**

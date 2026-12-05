@@ -9,6 +9,7 @@ import {
 } from '@/lib/supabase/cbt-admin';
 import { encryptCbtSecret, isCbtCryptoConfigured } from '@/lib/cbt/crypto';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
+import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 
 const UpdateConfigSchema = z.object({
   app_title: z.string().trim().min(2).max(100),
@@ -27,6 +28,7 @@ const UpdateConfigSchema = z.object({
   ai_model: z.string().trim().max(100).nullable().optional(),
   ai_api_key: z.string().trim().max(300).optional(),
   clear_ai_api_key: z.boolean().optional(),
+  allow_student_exam_card: z.boolean().optional(),
 });
 
 export async function GET() {
@@ -44,19 +46,40 @@ export async function GET() {
 
   try {
     const cbtDb = createCbtSupabaseAdminClient();
-    const { data, error } = await cbtDb
-      .from('cbt_config')
-      .select('*')
-      .eq('id', 'default')
-      .maybeSingle();
+    const [{ data, error }, activeYearRes] = await Promise.all([
+      cbtDb.from('cbt_config').select('*').eq('id', 'default').maybeSingle(),
+      isSupabaseAdminConfigured()
+        ? createSupabaseAdminClient()
+            .from('academic_years')
+            .select('id, semester')
+            .eq('is_active', true)
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
 
     if (error) {
       return apiErrorResponse(error, 'Gagal memuat konfigurasi CBT.', 500, 'GET /api/cbt/config');
     }
 
+    const activeYear = activeYearRes?.data as { id?: string; semester?: string } | null;
+    const activeSem = activeYear?.id
+      ? String(activeYear.semester || 'GANJIL').toUpperCase() === 'GENAP'
+        ? 'GENAP'
+        : 'GANJIL'
+      : null;
+
+    const effectiveCardAllowed = Boolean(
+      data?.allow_student_exam_card &&
+        activeYear?.id &&
+        data?.exam_card_academic_year_id === activeYear.id &&
+        String(data?.exam_card_semester || '').toUpperCase() === activeSem
+    );
+
     const safeConfig = data
       ? {
           ...data,
+          allow_student_exam_card: effectiveCardAllowed,
           has_ai_api_key: Boolean(data.ai_api_key_encrypted),
           ai_api_key_encrypted: undefined,
         }
@@ -117,6 +140,27 @@ export async function PUT(request: NextRequest) {
       updatePayload.ai_api_key_encrypted = null;
     } else if (v.ai_api_key && v.ai_api_key.length > 0) {
       updatePayload.ai_api_key_encrypted = encryptCbtSecret(v.ai_api_key);
+    }
+
+    if (v.allow_student_exam_card !== undefined) {
+      let activeYearId: string | null = null;
+      let activeSem: 'GANJIL' | 'GENAP' | null = null;
+      if (isSupabaseAdminConfigured()) {
+        const { data: ay } = await createSupabaseAdminClient()
+          .from('academic_years')
+          .select('id, semester')
+          .eq('is_active', true)
+          .limit(1)
+          .maybeSingle();
+        if (ay?.id) {
+          activeYearId = ay.id as string;
+          activeSem =
+            String(ay.semester || 'GANJIL').toUpperCase() === 'GENAP' ? 'GENAP' : 'GANJIL';
+        }
+      }
+      updatePayload.allow_student_exam_card = v.allow_student_exam_card;
+      updatePayload.exam_card_academic_year_id = activeYearId;
+      updatePayload.exam_card_semester = activeSem;
     }
 
     const cbtDb = createCbtSupabaseAdminClient();

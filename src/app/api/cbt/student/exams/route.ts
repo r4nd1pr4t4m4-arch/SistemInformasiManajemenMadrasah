@@ -4,6 +4,12 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { createCbtSupabaseAdminClient } from '@/lib/supabase/cbt-admin';
 import { getCurrentCbtStudent } from '@/lib/cbt/session';
 import { loadCbtKkmContext, resolveKkmFromContext } from '@/lib/cbt/kkm';
+import {
+  CBT_QUESTION_TYPE_LABELS,
+  CBT_QUESTION_TYPE_ORDER,
+  type CbtQuestionType,
+} from '@/lib/cbt/types';
+import { CBT_MIN_DURATION_MINUTES, normalizeCbtTypeQuotas } from '@/lib/domain/cbt';
 
 export async function GET() {
   const student = await getCurrentCbtStudent();
@@ -51,6 +57,40 @@ export async function GET() {
       return true;
     });
 
+    const scheduleIds = Array.from(
+      new Set(
+        eligibleExams
+          .map((e) => (typeof e.schedule_id === 'string' ? e.schedule_id : ''))
+          .filter(Boolean)
+      )
+    );
+    const examIds = eligibleExams.map((e) => e.id as string);
+
+    const [{ data: schedules }, { data: questionRows }] = await Promise.all([
+      scheduleIds.length > 0
+        ? cbtDb
+            .from('cbt_exam_schedules')
+            .select('id, name, category, start_date, end_date, academic_year_name, semester')
+            .in('id', scheduleIds)
+        : Promise.resolve({ data: [] }),
+      examIds.length > 0
+        ? cbtDb
+            .from('cbt_questions')
+            .select('exam_id, question_type')
+            .in('exam_id', examIds)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const scheduleMap = new Map((schedules || []).map((s) => [s.id as string, s]));
+    const qCountsByExam = new Map<string, Map<CbtQuestionType, number>>();
+    for (const q of questionRows || []) {
+      const eid = q.exam_id as string;
+      const m = qCountsByExam.get(eid) || new Map<CbtQuestionType, number>();
+      const qt = q.question_type as CbtQuestionType;
+      m.set(qt, (m.get(qt) || 0) + 1);
+      qCountsByExam.set(eid, m);
+    }
+
     const enriched = eligibleExams.map((ex) => {
       const att = attemptByExam.get(ex.id as string) || null;
       const startMs = new Date(ex.start_at as string).getTime();
@@ -78,8 +118,30 @@ export async function GET() {
         fallback: Number(ex.passing_grade ?? 75),
       });
 
+      const timingMode = (ex.timing_mode as string | null) === 'PER_TYPE' ? 'PER_TYPE' : 'GLOBAL';
+      const typeCounts = qCountsByExam.get(ex.id as string) || new Map<CbtQuestionType, number>();
+      const quotas = normalizeCbtTypeQuotas(ex.type_quotas);
+      const sectionDurations =
+        timingMode === 'PER_TYPE'
+          ? CBT_QUESTION_TYPE_ORDER.filter((t) => (typeCounts.get(t) || 0) > 0).map((t) => ({
+              type: t,
+              label: CBT_QUESTION_TYPE_LABELS[t],
+              duration_minutes: Math.max(CBT_MIN_DURATION_MINUTES, quotas[t]?.durationMinutes ?? 10),
+              question_count: typeCounts.get(t) || 0,
+            }))
+          : [];
+
+      const scheduleObj = ex.schedule_id ? scheduleMap.get(ex.schedule_id as string) || null : null;
+      // Jangan expose exam_pin ke siswa
+      const safeExam = { ...ex } as Record<string, unknown>;
+      delete safeExam.exam_pin;
+
       return {
-        ...ex,
+        ...safeExam,
+        timing_mode: timingMode,
+        grade_level: (ex.grade_level as string | null) ?? null,
+        schedule: scheduleObj,
+        section_durations: sectionDurations,
         passing_grade: effectiveKkm,
         subject_name: subjectMap.get(ex.subject_id as string) || 'Mata Pelajaran',
         student_status: studentStatus,

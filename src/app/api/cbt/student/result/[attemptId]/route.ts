@@ -33,16 +33,24 @@ export async function GET(
       return NextResponse.json({ error: 'Hasil ujian tidak ditemukan.' }, { status: 404 });
     }
 
-    const { data: exam } = await cbtDb
-      .from('cbt_exams')
-      .select('*')
-      .eq('id', attempt.exam_id)
-      .maybeSingle();
+    const [{ data: exam }, { count: activeOthersCount }] = await Promise.all([
+      cbtDb
+        .from('cbt_exams')
+        .select('*')
+        .eq('id', attempt.exam_id)
+        .maybeSingle(),
+      cbtDb
+        .from('cbt_attempts')
+        .select('id', { count: 'exact', head: true })
+        .eq('exam_id', attempt.exam_id)
+        .in('status', ['IN_PROGRESS', 'LOCKED']),
+    ]);
 
     const allowed = Boolean(config?.show_exam_result ?? true) && Boolean(exam?.show_result_to_student ?? true);
     const canShowReview =
       Boolean((exam as Record<string, unknown> | null)?.show_review_after_closed) &&
-      exam?.status === 'CLOSED';
+      exam?.status === 'CLOSED' &&
+      (activeOthersCount ?? 0) === 0;
     if (!allowed) {
       return NextResponse.json({
         ok: true,

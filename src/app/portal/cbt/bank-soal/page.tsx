@@ -58,10 +58,13 @@ import {
   resolveCbtMediaUrl,
   validateMediaUrlLive,
 } from '@/lib/cbt/media-url';
+import { groupExamsBySchedule } from '@/lib/cbt/exam-grouping';
 
 interface ExamOption {
   id: string;
   title: string;
+  schedule_name?: string | null;
+  grade_level?: string | null;
   subject_name?: string;
   classroom_names?: string[];
   question_count?: number;
@@ -1103,6 +1106,9 @@ export default function CbtBankSoalPage() {
       if (res.ok) {
         setToast({ type: 'ok', text: `${ids.length} soal dihapus.` });
         await Promise.all([loadQuestions(selectedExamId), loadExams()]);
+      } else {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setToast({ type: 'err', text: json.error || 'Gagal menghapus soal.' });
       }
     } finally {
       setBusy(false);
@@ -1611,10 +1617,14 @@ export default function CbtBankSoalPage() {
                   className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white"
                 >
                   {exams.length === 0 && <option value="">Belum ada jadwal ujian</option>}
-                  {exams.map((ex) => (
-                    <option key={ex.id} value={ex.id}>
-                      {ex.title} ({ex.subject_name}) — {ex.question_count ?? 0} soal
-                    </option>
+                  {groupExamsBySchedule(exams).map((grp) => (
+                    <optgroup key={grp.groupLabel} label={grp.groupLabel}>
+                      {grp.items.map((ex) => (
+                        <option key={ex.id} value={ex.id}>
+                          {ex.title} ({ex.subject_name}) — {ex.question_count ?? 0} soal
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
@@ -1672,16 +1682,21 @@ export default function CbtBankSoalPage() {
                 Total: {questions.length} soal
               </span>
               {CBT_QUESTION_TYPE_ORDER.map((t) => {
+                const rule = activeQuotas[t];
                 const count = countsByType[t] || 0;
-                const max = activeQuotas[t]?.max ?? 0;
-                const over = max > 0 && count >= max;
+                const max = rule?.max ?? 0;
+                const isEnabled = rule?.enabled !== false;
+                const fulfilled = isEnabled && max > 0 && count >= max;
+                if (!isEnabled && count === 0) return null;
                 return (
                   <span
                     key={t}
                     className={`px-2 py-1 rounded-lg font-medium ${
-                      over
-                        ? 'bg-amber-50 border border-amber-200 text-amber-800'
-                        : 'bg-slate-100 text-slate-700'
+                      !isEnabled
+                        ? 'bg-rose-50 border border-rose-200 text-rose-700'
+                        : fulfilled
+                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border border-amber-200 text-amber-800'
                     }`}
                   >
                     {CBT_QUESTION_TYPE_LABELS[t]}:{' '}
@@ -1689,6 +1704,7 @@ export default function CbtBankSoalPage() {
                       {count}
                       {max > 0 ? `/${max}` : ''}
                     </strong>
+                    {isEnabled ? (fulfilled ? ' ✓' : ' (kurang)') : ' (nonaktif)'}
                   </span>
                 );
               })}

@@ -46,6 +46,7 @@ export default function CbtSettingsAndLogsPage() {
   const [enableTeacherReminder, setEnableTeacherReminder] = useState(false);
   const [autoActivateExams, setAutoActivateExams] = useState(true);
   const [autoTimeoutAttempts, setAutoTimeoutAttempts] = useState(true);
+  const [allowStudentExamCard, setAllowStudentExamCard] = useState(false);
   const [aiProvider, setAiProvider] = useState<CbtAiProvider>('NONE');
   const [aiModel, setAiModel] = useState('');
   const [aiApiKey, setAiApiKey] = useState('');
@@ -90,6 +91,7 @@ export default function CbtSettingsAndLogsPage() {
         setEnableTeacherReminder(c.enable_teacher_reminder);
         setAutoActivateExams(c.auto_activate_exams);
         setAutoTimeoutAttempts(c.auto_timeout_attempts);
+        setAllowStudentExamCard(Boolean(c.allow_student_exam_card));
         setAiProvider(c.ai_provider);
         setAiModel(c.ai_model || '');
         setHasAiApiKey(Boolean(c.has_ai_api_key));
@@ -169,6 +171,7 @@ export default function CbtSettingsAndLogsPage() {
           enable_teacher_reminder: enableTeacherReminder,
           auto_activate_exams: autoActivateExams,
           auto_timeout_attempts: autoTimeoutAttempts,
+          allow_student_exam_card: allowStudentExamCard,
           ai_provider: aiProvider,
           ai_model: aiModel.trim() || null,
           ai_api_key: aiApiKey.trim() || undefined,
@@ -433,8 +436,20 @@ export default function CbtSettingsAndLogsPage() {
                     className="mt-0.5 rounded text-emerald-600"
                   />
                   <span className="text-xs text-slate-700">
-                    <strong className="block text-slate-900">Pengingat Email Guru</strong>
-                    Kirim pengingat berkala jika kuota soal belum lengkap.
+                    <strong className="block text-slate-900">Pengingat Email &amp; In-App</strong>
+                    Kirim pengingat berkala H-72/H-24 ke guru &amp; admin jika soal belum lengkap.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer sm:col-span-3">
+                  <input
+                    type="checkbox"
+                    checked={allowStudentExamCard}
+                    onChange={(e) => setAllowStudentExamCard(e.target.checked)}
+                    className="mt-0.5 rounded text-emerald-600"
+                  />
+                  <span className="text-xs text-slate-700">
+                    <strong className="block text-slate-900">Izinkan Peserta Lihat Kartu Ujian (Semester Aktif)</strong>
+                    Membuka akses global kartu ujian CBT bagi siswa di portal siswa dan /cbt (tetap dikombinasikan dengan izin per siswa &amp; otomatis tertutup saat berganti semester).
                   </span>
                 </label>
               </div>

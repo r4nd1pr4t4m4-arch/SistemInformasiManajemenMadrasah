@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
 
     const { data: account } = await cbtDb
       .from('cbt_student_accounts')
-      .select('id, student_id, username, password_hash, is_active, is_blocked, block_reason, active_session_token')
+      .select('id, student_id, username, password_hash, is_active, is_blocked, block_reason, active_session_token, academic_year_id, semester')
       .ilike('username', username)
       .maybeSingle();
 
@@ -109,6 +109,29 @@ export async function POST(request: NextRequest) {
         },
         { status: 403 }
       );
+    }
+
+    if (isSupabaseAdminConfigured()) {
+      const { data: activeYear } = await createSupabaseAdminClient()
+        .from('academic_years')
+        .select('id, semester')
+        .eq('is_active', true)
+        .limit(1)
+        .maybeSingle();
+
+      if (activeYear?.id) {
+        const activeSemester = String(activeYear.semester || 'GANJIL').toUpperCase();
+        const accSemester = String(account.semester || '').toUpperCase();
+        if (account.academic_year_id !== activeYear.id || accSemester !== activeSemester) {
+          return NextResponse.json(
+            {
+              error:
+                'Kartu/akun ujian CBT Anda dari semester sebelumnya sudah tidak berlaku. Hubungi operator untuk generate kartu ujian semester aktif.',
+            },
+            { status: 403 }
+          );
+        }
+      }
     }
 
     // Single-Session Lock: tolak jika sedang login DAN ada ujian IN_PROGRESS

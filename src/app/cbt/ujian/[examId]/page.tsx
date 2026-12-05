@@ -13,6 +13,7 @@ import {
   Flag,
   LayoutGrid,
   Loader2,
+  Lock,
   Maximize2,
   PenTool,
   Send,
@@ -25,7 +26,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { CBT_QUESTION_TYPE_LABELS, type CbtQuestionType } from '@/lib/cbt/types';
+import {
+  CBT_QUESTION_TYPE_LABELS,
+  type CbtAttemptSectionState,
+  type CbtQuestionType,
+  type CbtTimingMode,
+} from '@/lib/cbt/types';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
 import {
   CbtMobileKeyboardButton,
@@ -82,6 +88,7 @@ type OfflineQueueItem = {
   answer_json: Record<string, unknown>;
   is_flagged: boolean;
   essay_canvas_url: string | null;
+  client_answered_at?: string;
 };
 
 function readOfflineQueue(attemptId: string): Record<string, OfflineQueueItem> {
@@ -133,6 +140,11 @@ export default function CbtExamRunnerPage() {
   const [canvasDataUrls, setCanvasDataUrls] = useState<Record<string, string>>({});
   const [audioPlayCounts, setAudioPlayCounts] = useState<Record<string, number>>({});
   const [remainingSec, setRemainingSec] = useState(3600);
+  const [timingMode, setTimingMode] = useState<CbtTimingMode>('GLOBAL');
+  const [sectionState, setSectionState] = useState<CbtAttemptSectionState | null>(null);
+  const [sectionRemainingSec, setSectionRemainingSec] = useState<number | null>(null);
+  const [earlyActionThresholdSec, setEarlyActionThresholdSec] = useState<number>(300);
+  const [advancingSection, setAdvancingSection] = useState(false);
   const [savingState, setSavingState] = useState<'IDLE' | 'SAVING' | 'SAVED'>('IDLE');
   const [submitting, setSubmitting] = useState(false);
 
@@ -169,9 +181,20 @@ export default function CbtExamRunnerPage() {
   const [examDialog, setExamDialog] = useState<
     | null
     | { kind: 'SUBMIT_TOO_EARLY' }
+    | { kind: 'ADVANCE_TOO_EARLY' }
     | { kind: 'PGK_INVALID'; items: Array<{ idx: number; no: number; reason: string }> }
     | { kind: 'TEXT_INVALID'; items: Array<{ idx: number; no: number; reason: string }> }
-    | { kind: 'SHORT_ESSAY_CONFIRM'; items: Array<{ idx: number; no: number }> }
+    | {
+        kind: 'PARTIAL_ANSWER_CONFIRM';
+        items: Array<{ idx: number; no: number; reason: string }>;
+        nextAction: 'ADVANCE_SECTION' | 'SUBMIT';
+      }
+    | {
+        kind: 'SHORT_ESSAY_CONFIRM';
+        items: Array<{ idx: number; no: number }>;
+        nextAction: 'ADVANCE_SECTION' | 'SUBMIT';
+      }
+    | { kind: 'ADVANCE_SECTION_CONFIRM'; nextSectionType: CbtQuestionType | null }
     | { kind: 'SUBMIT_CONFIRM' }
   >(null);
   const [studentWatermark, setStudentWatermark] = useState<string>('');
@@ -247,8 +270,30 @@ export default function CbtExamRunnerPage() {
   const drawingRef = useRef(false);
   const debounceTimersRef = useRef<Record<string, number>>({});
   const pendingPayloadsRef = useRef<
-    Record<string, { answerJson: Record<string, unknown>; isFlagged?: boolean; canvasUrl?: string | null }>
+    Record<
+      string,
+      {
+        answerJson: Record<string, unknown>;
+        isFlagged?: boolean;
+        canvasUrl?: string | null;
+        clientAnsweredAt?: string;
+      }
+    >
   >({});
+  const sectionSyncInFlightRef = useRef(false);
+  const activeSectionTypeRef = useRef<CbtQuestionType | null>(null);
+  const flagsRef = useRef<Record<string, boolean>>({});
+  const canvasDataUrlsRef = useRef<Record<string, string>>({});
+  const autoSubmitTriggeredRef = useRef(false);
+  const sectionExpiryTriggeredForRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    flagsRef.current = flags;
+  }, [flags]);
+
+  useEffect(() => {
+    canvasDataUrlsRef.current = canvasDataUrls;
+  }, [canvasDataUrls]);
 
   // Init / Resume Attempt
   useEffect(() => {
@@ -276,10 +321,20 @@ export default function CbtExamRunnerPage() {
             username?: string | null;
             participant_number?: string | null;
           };
-          attempt?: { id: string; remaining_seconds: number; violation_count: number };
+          attempt?: {
+            id: string;
+            remaining_seconds: number;
+            violation_count: number;
+            timing_mode?: CbtTimingMode;
+            section_state?: CbtAttemptSectionState | null;
+            active_section_type?: CbtQuestionType | null;
+            section_remaining_seconds?: number | null;
+            early_action_threshold_seconds?: number;
+          };
           exam?: {
             title: string;
             subject_name?: string | null;
+            timing_mode?: CbtTimingMode;
             anti_cheat_config?: { detectTabSwitch?: boolean };
           };
           config?: {
@@ -324,8 +379,39 @@ export default function CbtExamRunnerPage() {
           ].filter(Boolean);
           setStudentWatermark(wmParts.join(' · '));
         }
-        setQuestions(json.questions || []);
+        const loadedQuestions = json.questions || [];
+        const nextTimingMode: CbtTimingMode =
+          json.attempt.timing_mode === 'PER_TYPE' || json.exam?.timing_mode === 'PER_TYPE'
+            ? 'PER_TYPE'
+            : 'GLOBAL';
+        const nextSectionState = json.attempt.section_state ?? null;
+        const nextActiveSection =
+          nextTimingMode === 'PER_TYPE' && nextSectionState
+            ? nextSectionState.sections[nextSectionState.current_index] || null
+            : null;
+        activeSectionTypeRef.current = nextActiveSection?.type ?? null;
+
+        setQuestions(loadedQuestions);
         setRemainingSec(json.attempt.remaining_seconds);
+        setTimingMode(nextTimingMode);
+        setSectionState(nextSectionState);
+        setSectionRemainingSec(
+          typeof json.attempt.section_remaining_seconds === 'number'
+            ? json.attempt.section_remaining_seconds
+            : null
+        );
+        if (
+          typeof json.attempt.early_action_threshold_seconds === 'number' &&
+          json.attempt.early_action_threshold_seconds > 0
+        ) {
+          setEarlyActionThresholdSec(json.attempt.early_action_threshold_seconds);
+        }
+        if (nextTimingMode === 'PER_TYPE' && nextActiveSection) {
+          const firstIdx = loadedQuestions.findIndex(
+            (q) => q.question_type === nextActiveSection.type
+          );
+          if (firstIdx >= 0) setCurrentIdx(firstIdx);
+        }
         setViolationCount(json.attempt.violation_count || 0);
         setMaxViolations(json.config?.max_violations ?? 3);
         setDetectTabSwitch(json.exam?.anti_cheat_config?.detectTabSwitch !== false);
@@ -362,126 +448,216 @@ export default function CbtExamRunnerPage() {
     };
   }, [examId, router]);
 
-  // Countdown timer
+  // Flush debounced + offlineQueue payloads cleanly sebelum section advance / final submit
+  const flushPendingAndOfflineAnswers = useCallback(async () => {
+    if (!attemptId) return;
+
+    const pendingEntries = Object.entries(pendingPayloadsRef.current);
+    for (const [qid, pending] of pendingEntries) {
+      if (debounceTimersRef.current[qid]) {
+        window.clearTimeout(debounceTimersRef.current[qid]);
+        delete debounceTimersRef.current[qid];
+      }
+      delete pendingPayloadsRef.current[qid];
+      await fetch('/api/cbt/student/attempt', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'SAVE_ANSWER',
+          attempt_id: attemptId,
+          question_id: qid,
+          answer_json: pending.answerJson,
+          is_flagged: pending.isFlagged ?? Boolean(flagsRef.current[qid]),
+          essay_canvas_url: pending.canvasUrl ?? canvasDataUrlsRef.current[qid] ?? null,
+          client_answered_at: pending.clientAnsweredAt || new Date().toISOString(),
+        }),
+      }).catch(() => {});
+    }
+
+    const offlineEntries = Object.entries(readOfflineQueue(attemptId));
+    if (offlineEntries.length > 0) {
+      const remainingQueue: Record<string, OfflineQueueItem> = { ...readOfflineQueue(attemptId) };
+      for (const [qid, queued] of offlineEntries) {
+        try {
+          const r = await fetch('/api/cbt/student/attempt', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'SAVE_ANSWER',
+              attempt_id: attemptId,
+              question_id: qid,
+              answer_json: queued.answer_json,
+              is_flagged: queued.is_flagged,
+              essay_canvas_url: queued.essay_canvas_url,
+              client_answered_at: queued.client_answered_at || new Date().toISOString(),
+            }),
+          });
+          if (r.ok || (r.status >= 400 && r.status < 500)) {
+            delete remainingQueue[qid];
+          }
+        } catch {
+          // retain in offline queue
+        }
+      }
+      writeOfflineQueue(attemptId, remainingQueue);
+      setOfflineQueueCount(Object.keys(remainingQueue).length);
+    }
+  }, [attemptId]);
+
+  // Sinkronisasi heartbeat langsung (saat pergantian bagian otomatis atau interval 20 detik)
+  const syncHeartbeatNow = useCallback(async () => {
+    if (!attemptId || lockedOut || sectionSyncInFlightRef.current) return;
+    sectionSyncInFlightRef.current = true;
+    try {
+      await flushPendingAndOfflineAnswers();
+      const res = await fetch('/api/cbt/student/attempt', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'HEARTBEAT', attempt_id: attemptId }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        status?: string;
+        remaining_seconds?: number;
+        timing_mode?: CbtTimingMode;
+        section_state?: CbtAttemptSectionState | null;
+        active_section_type?: CbtQuestionType | null;
+        section_remaining_seconds?: number | null;
+        early_action_threshold_seconds?: number;
+        notifications?: BroadcastNotif[];
+      };
+      if (json.status === 'DISQUALIFIED') {
+        setFatalError(
+          'Anda telah didiskualifikasi karena melebihi batas maksimal buka kunci (Unlock 3x). Hubungi Pengawas.'
+        );
+        setLockedOut(true);
+        return;
+      }
+      if (json.status === 'LOCKED') {
+        setLockedOut(true);
+        return;
+      }
+      if (json.status === 'SUBMITTED' || json.status === 'GRADED') {
+        router.replace(`/cbt/hasil/${attemptId}`);
+        return;
+      }
+      if (typeof json.remaining_seconds === 'number') {
+        setRemainingSec(json.remaining_seconds);
+      }
+      if (json.timing_mode === 'PER_TYPE' && json.section_state) {
+        setTimingMode('PER_TYPE');
+        setSectionState(json.section_state);
+        if (typeof json.section_remaining_seconds === 'number') {
+          setSectionRemainingSec(json.section_remaining_seconds);
+        }
+        if (
+          typeof json.early_action_threshold_seconds === 'number' &&
+          json.early_action_threshold_seconds > 0
+        ) {
+          setEarlyActionThresholdSec(json.early_action_threshold_seconds);
+        }
+        const nextType = json.active_section_type ?? null;
+        if (nextType && activeSectionTypeRef.current && nextType !== activeSectionTypeRef.current) {
+          activeSectionTypeRef.current = nextType;
+          warned5mRef.current = false;
+          warned1mRef.current = false;
+          setTimeWarningBanner(
+            `Waktu bagian sebelumnya berakhir. Anda berpindah otomatis ke tipe soal: ${CBT_QUESTION_TYPE_LABELS[nextType]}.`
+          );
+          const firstIdx = questions.findIndex((q) => q.question_type === nextType);
+          if (firstIdx >= 0) setCurrentIdx(firstIdx);
+        } else if (nextType) {
+          activeSectionTypeRef.current = nextType;
+        }
+      } else if (
+        typeof json.early_action_threshold_seconds === 'number' &&
+        json.early_action_threshold_seconds > 0
+      ) {
+        setEarlyActionThresholdSec(json.early_action_threshold_seconds);
+      }
+      if (Array.isArray(json.notifications)) {
+        setNotifs(json.notifications);
+      }
+    } catch {
+      // abaikan gangguan jaringan sementara
+    } finally {
+      sectionSyncInFlightRef.current = false;
+    }
+  }, [attemptId, lockedOut, router, flushPendingAndOfflineAnswers, questions]);
+
+  // Countdown timer & final submit
   const handleAutoSubmit = useCallback(async () => {
     if (!attemptId || submitting) return;
     setSubmitting(true);
     try {
-      // Flush seluruh antrean autosave teks sebelum submit agar jawaban terakhir tidak hilang
-      const pendingEntries = Object.entries(pendingPayloadsRef.current);
-      for (const [qid, pending] of pendingEntries) {
-        if (debounceTimersRef.current[qid]) {
-          window.clearTimeout(debounceTimersRef.current[qid]);
-          delete debounceTimersRef.current[qid];
-        }
-        delete pendingPayloadsRef.current[qid];
-        await fetch('/api/cbt/student/attempt', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'SAVE_ANSWER',
-            attempt_id: attemptId,
-            question_id: qid,
-            answer_json: pending.answerJson,
-            is_flagged: pending.isFlagged ?? Boolean(flags[qid]),
-            essay_canvas_url: pending.canvasUrl ?? canvasDataUrls[qid] ?? null,
-          }),
-        }).catch(() => {});
-      }
-
-      // Flush seluruh antrean offline lokal sebelum submit akhir
-      const offlineEntries = Object.entries(readOfflineQueue(attemptId));
-      for (const [qid, queued] of offlineEntries) {
-        await fetch('/api/cbt/student/attempt', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'SAVE_ANSWER',
-            attempt_id: attemptId,
-            question_id: qid,
-            answer_json: queued.answer_json,
-            is_flagged: queued.is_flagged,
-            essay_canvas_url: queued.essay_canvas_url,
-          }),
-        }).catch(() => {});
-      }
-      writeOfflineQueue(attemptId, {});
+      await flushPendingAndOfflineAnswers();
 
       const res = await fetch('/api/cbt/student/attempt', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ attempt_id: attemptId }),
       });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (res.ok) {
-        // Bersihkan cadangan localStorage untuk sesi ini
-        try {
-          const prefix = `simms_cbt_backup_${attemptId}_`;
-          for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
-            const k = window.localStorage.key(i);
-            if (k && k.startsWith(prefix)) window.localStorage.removeItem(k);
-          }
-        } catch {
-          // ignore
-        }
         router.replace(`/cbt/hasil/${attemptId}`);
+      } else if (json.error) {
+        setTimeWarningBanner(json.error);
       }
     } finally {
       setSubmitting(false);
     }
-  }, [attemptId, submitting, router, flags, canvasDataUrls]);
+  }, [attemptId, submitting, router, flushPendingAndOfflineAnswers]);
 
   useEffect(() => {
     if (!attemptId || lockedOut || loading) return;
     const t = window.setInterval(() => {
-      setRemainingSec((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(t);
-          void handleAutoSubmit();
-          return 0;
-        }
-        return prev - 1;
-      });
+      setRemainingSec((prev) => (prev <= 1 ? 0 : prev - 1));
+      if (timingMode === 'PER_TYPE') {
+        setSectionRemainingSec((prev) => {
+          if (prev === null) return null;
+          return prev <= 1 ? 0 : prev - 1;
+        });
+      }
     }, 1000);
     return () => window.clearInterval(t);
-  }, [attemptId, lockedOut, loading, handleAutoSubmit]);
+  }, [attemptId, lockedOut, loading, timingMode]);
+
+  // Auto-submit saat timer GLOBAL mencapai 0
+  useEffect(() => {
+    if (!attemptId || lockedOut || loading || timingMode === 'PER_TYPE') return;
+    if (remainingSec > 0) {
+      autoSubmitTriggeredRef.current = false;
+      return;
+    }
+    if (!autoSubmitTriggeredRef.current) {
+      autoSubmitTriggeredRef.current = true;
+      void handleAutoSubmit();
+    }
+  }, [attemptId, lockedOut, loading, timingMode, remainingSec, handleAutoSubmit]);
+
+  // Sinkronisasi perpindahan bagian otomatis tepat sekali per bagian saat timer PER_TYPE mencapai 0
+  useEffect(() => {
+    if (!attemptId || lockedOut || loading || timingMode !== 'PER_TYPE') return;
+    const curKey = sectionState
+      ? `${sectionState.current_index}:${sectionState.sections[sectionState.current_index]?.type ?? ''}`
+      : null;
+    if (!curKey || sectionRemainingSec === null || sectionRemainingSec > 0) {
+      return;
+    }
+    if (sectionExpiryTriggeredForRef.current !== curKey) {
+      sectionExpiryTriggeredForRef.current = curKey;
+      void syncHeartbeatNow();
+    }
+  }, [attemptId, lockedOut, loading, timingMode, sectionState, sectionRemainingSec, syncHeartbeatNow]);
 
   // Heartbeat & Broadcast Notifications Polling (20s)
   useEffect(() => {
     if (!attemptId || lockedOut) return;
-    const poll = async () => {
-      try {
-        const res = await fetch('/api/cbt/student/attempt', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'HEARTBEAT', attempt_id: attemptId }),
-        });
-        const json = (await res.json()) as {
-          ok?: boolean;
-          status?: string;
-          remaining_seconds?: number;
-          notifications?: BroadcastNotif[];
-        };
-        if (json.status === 'LOCKED' || json.status === 'DISQUALIFIED') {
-          setLockedOut(true);
-          return;
-        }
-        if (json.status === 'SUBMITTED' || json.status === 'GRADED') {
-          router.replace(`/cbt/hasil/${attemptId}`);
-          return;
-        }
-        if (typeof json.remaining_seconds === 'number') {
-          setRemainingSec(json.remaining_seconds);
-        }
-        if (Array.isArray(json.notifications)) {
-          setNotifs(json.notifications);
-        }
-      } catch {
-        // abaikan gangguan jaringan sementara
-      }
-    };
-    const interval = window.setInterval(poll, 20000);
+    const interval = window.setInterval(() => {
+      void syncHeartbeatNow();
+    }, 20000);
     return () => window.clearInterval(interval);
-  }, [attemptId, lockedOut, router]);
+  }, [attemptId, lockedOut, syncHeartbeatNow]);
 
   const showAntiCheatNotice = useCallback((msg: string) => {
     setAntiCheatNotice(msg);
@@ -518,10 +694,16 @@ export default function CbtExamRunnerPage() {
           violation_count?: number;
           max_violations?: number;
           locked?: boolean;
+          disqualified?: boolean;
         };
         const count = json.violation_count ?? violationCount + 1;
         setViolationCount(count);
-        if (json.locked) {
+        if (json.disqualified) {
+          setFatalError(
+            'Anda telah didiskualifikasi karena melebihi batas maksimal buka kunci (Unlock 3x). Hubungi Pengawas.'
+          );
+          setLockedOut(true);
+        } else if (json.locked) {
           setLockedOut(true);
         } else {
           setWarningOverlay(
@@ -750,28 +932,57 @@ export default function CbtExamRunnerPage() {
     };
   }, [enablePortraitLock]);
 
+  const activeSection =
+    timingMode === 'PER_TYPE' && sectionState
+      ? sectionState.sections[sectionState.current_index] || null
+      : null;
+  const isLastSection =
+    timingMode !== 'PER_TYPE' ||
+    !sectionState ||
+    sectionState.current_index >= sectionState.sections.length - 1;
+  const effectiveRemainingSec =
+    timingMode === 'PER_TYPE' && sectionRemainingSec !== null
+      ? sectionRemainingSec
+      : remainingSec;
+
+  const activeSectionIndices = useMemo(() => {
+    if (timingMode !== 'PER_TYPE' || !activeSection) {
+      return questions.map((_, idx) => idx);
+    }
+    return questions
+      .map((q, idx) => (q.question_type === activeSection.type ? idx : -1))
+      .filter((idx) => idx >= 0);
+  }, [questions, timingMode, activeSection]);
+
+  const posInActiveSection = activeSectionIndices.indexOf(currentIdx);
+
   // Fase A3: Peringatan otomatis saat sisa waktu 5 menit dan 1 menit terakhir
   useEffect(() => {
     if (!attemptId || lockedOut || loading) return;
-    if (remainingSec <= 60 && remainingSec > 0 && !warned1mRef.current) {
+    const labelTarget = timingMode === 'PER_TYPE' ? 'bagian tipe soal ini' : 'ujian';
+    if (effectiveRemainingSec <= 60 && effectiveRemainingSec > 0 && !warned1mRef.current) {
       warned1mRef.current = true;
       const id = window.setTimeout(() => {
         setTimeWarningBanner(
-          'Perhatian: Waktu ujian tersisa kurang dari 1 MENIT! Pastikan seluruh jawaban sudah lengkap sebelum dikumpulkan otomatis.'
+          `Perhatian: Waktu ${labelTarget} tersisa kurang dari 1 MENIT! Pastikan seluruh jawaban sudah lengkap sebelum waktu berakhir otomatis.`
         );
       }, 0);
       return () => window.clearTimeout(id);
     }
-    if (remainingSec <= 300 && remainingSec > 60 && !warned5mRef.current) {
-      warned5mRef.current = true;
-      const id = window.setTimeout(() => {
-        setTimeWarningBanner(
-          'Pengingat: Waktu ujian tersisa 5 menit lagi. Periksa kembali jawaban dan soal yang ditandai Ragu-ragu.'
-        );
-      }, 0);
-      return () => window.clearTimeout(id);
+    if (effectiveRemainingSec <= 300 && effectiveRemainingSec > 60 && !warned5mRef.current) {
+      const activeBaseSec =
+        timingMode === 'PER_TYPE' && activeSection ? activeSection.base_duration_seconds : 3600;
+      if (activeBaseSec > 360) {
+        warned5mRef.current = true;
+        const id = window.setTimeout(() => {
+          setTimeWarningBanner(
+            `Pengingat: Waktu ${labelTarget} tersisa 5 menit lagi. Periksa kembali jawaban dan soal yang ditandai Ragu-ragu.`
+          );
+        }, 0);
+        return () => window.clearTimeout(id);
+      }
     }
-  }, [attemptId, lockedOut, loading, remainingSec]);
+  }, [attemptId, lockedOut, loading, timingMode, activeSection, effectiveRemainingSec]);
 
   // Fase A1: Flush Offline Queue otomatis saat kembali Online
   const flushOfflineQueue = useCallback(async () => {
@@ -796,6 +1007,7 @@ export default function CbtExamRunnerPage() {
             answer_json: payload.answer_json,
             is_flagged: payload.is_flagged,
             essay_canvas_url: payload.essay_canvas_url,
+            client_answered_at: payload.client_answered_at || new Date().toISOString(),
           }),
         });
         if (res.ok || (res.status >= 400 && res.status < 500)) {
@@ -848,20 +1060,19 @@ export default function CbtExamRunnerPage() {
       canvasUrl?: string | null,
       debounceMs = 0
     ) => {
+      if (timingMode === 'PER_TYPE' && activeSection) {
+        const targetQ = questions.find((item) => item.id === questionId);
+        if (targetQ && targetQ.question_type !== activeSection.type) {
+          return;
+        }
+      }
       setAnswers((prev) => ({ ...prev, [questionId]: answerJson }));
       if (typeof isFlagged === 'boolean') {
         setFlags((prev) => ({ ...prev, [questionId]: isFlagged }));
       }
       if (!attemptId) return;
 
-      try {
-        window.localStorage.setItem(
-          `simms_cbt_backup_${attemptId}_${questionId}`,
-          JSON.stringify(answerJson)
-        );
-      } catch {
-        // ignore quota
-      }
+      const clientAnsweredAt = new Date().toISOString();
 
       const executePatch = async () => {
         delete pendingPayloadsRef.current[questionId];
@@ -870,6 +1081,7 @@ export default function CbtExamRunnerPage() {
           is_flagged: isFlagged ?? Boolean(flags[questionId]),
           essay_canvas_url:
             canvasUrl !== undefined ? canvasUrl : canvasDataUrls[questionId] ?? null,
+          client_answered_at: clientAnsweredAt,
         };
 
         const enqueueOffline = () => {
@@ -898,6 +1110,7 @@ export default function CbtExamRunnerPage() {
               answer_json: payload.answer_json,
               is_flagged: payload.is_flagged,
               essay_canvas_url: payload.essay_canvas_url,
+              client_answered_at: payload.client_answered_at,
             }),
           });
           if (!res.ok && res.status >= 500) {
@@ -923,7 +1136,12 @@ export default function CbtExamRunnerPage() {
       }
 
       if (debounceMs > 0) {
-        pendingPayloadsRef.current[questionId] = { answerJson, isFlagged, canvasUrl };
+        pendingPayloadsRef.current[questionId] = {
+          answerJson,
+          isFlagged,
+          canvasUrl,
+          clientAnsweredAt,
+        };
         debounceTimersRef.current[questionId] = window.setTimeout(() => {
           delete debounceTimersRef.current[questionId];
           void executePatch();
@@ -932,7 +1150,7 @@ export default function CbtExamRunnerPage() {
         await executePatch();
       }
     },
-    [attemptId, flags, canvasDataUrls]
+    [attemptId, flags, canvasDataUrls, timingMode, activeSection, questions]
   );
 
   const currentQ = questions[currentIdx] || null;
@@ -1020,45 +1238,62 @@ export default function CbtExamRunnerPage() {
     return res.valid ? null : res.reason;
   }
 
-  async function handleFinishClick() {
-    // 0. Hanya izinkan pengumpulan ketika sisa waktu <= 5 menit (300 detik)
-    if (remainingSec > 300) {
-      setExamDialog({ kind: 'SUBMIT_TOO_EARLY' });
-      return;
+  function getPartialAnswerIssue(q: ExamQuestion): string | null {
+    const a = answers[q.id];
+    if (!a) return null;
+
+    if (q.question_type === 'BENAR_SALAH' && Array.isArray(q.options_json)) {
+      const statements = q.options_json as Array<{ id: string }>;
+      const total = statements.length;
+      if (total <= 1) return null;
+      const stmts = (a.statements || {}) as Record<string, unknown>;
+      const filled = statements.filter((s) => typeof stmts[s.id] === 'boolean').length;
+      if (filled > 0 && filled < total) {
+        return `Baru ${filled} dari ${total} pernyataan diisi.`;
+      }
+      return null;
     }
 
-    // 1. Blokir pengumpulan jika ada soal PGK dengan hanya 1 opsi atau semua opsi dipilih
-    const invalidPgkAnswers = questions
-      .map((q, idx) => ({ idx, no: idx + 1, reason: getQuestionPgkIssue(q) }))
-      .filter((item): item is { idx: number; no: number; reason: string } => Boolean(item.reason));
-
-    if (invalidPgkAnswers.length > 0) {
-      const nums = invalidPgkAnswers.map((x) => `#${x.no}`).join(', ');
-      setCurrentIdx(invalidPgkAnswers[0].idx);
-      showAntiCheatNotice(
-        `Perbaiki pilihan Pilihan Ganda Kompleks pada soal ${nums} sebelum mengumpulkan ujian.`
+    if (q.question_type === 'MENJODOHKAN' && Array.isArray(q.options_json)) {
+      const leftItems = (q.options_json as Array<{ id: string; isDistractor?: boolean }>).filter(
+        (item) => !item.isDistractor
       );
-      setExamDialog({ kind: 'PGK_INVALID', items: invalidPgkAnswers });
-      return;
+      const total = leftItems.length;
+      if (total <= 1) return null;
+      const pairs = (a.pairs || {}) as Record<string, string>;
+      const matched = leftItems.filter((item) => Boolean(pairs[item.id])).length;
+      if (matched > 0 && matched < total) {
+        return `Baru ${matched} dari ${total} pasangan dijodohkan.`;
+      }
+      return null;
     }
 
-    // 2. Blokir pengumpulan jika ada jawaban Isian Singkat / Esai yang terdeteksi asal-asalan
-    const invalidAnswers = questions
-      .map((q, idx) => ({ idx, no: idx + 1, reason: getQuestionTextQualityIssue(q) }))
-      .filter((item): item is { idx: number; no: number; reason: string } => Boolean(item.reason));
-
-    if (invalidAnswers.length > 0) {
-      const nums = invalidAnswers.map((x) => `#${x.no}`).join(', ');
-      setCurrentIdx(invalidAnswers[0].idx);
-      showAntiCheatNotice(
-        `Perbaiki jawaban asal-asalan pada soal ${nums} sebelum mengumpulkan ujian.`
-      );
-      setExamDialog({ kind: 'TEXT_INVALID', items: invalidAnswers });
-      return;
+    if (q.question_type === 'ISIAN_SINGKAT') {
+      const blanks = extractClozeBlanksFromOptions(q.options_json);
+      if (blanks.length > 1) {
+        const bMap = (a.blanks || {}) as Record<string, string>;
+        const filled = blanks.filter((b) => Boolean(String(bMap[b.id] || '').trim())).length;
+        if (filled > 0 && filled < blanks.length) {
+          return `Baru ${filled} dari ${blanks.length} kotak isian diisi.`;
+        }
+      }
     }
 
-    const shortEssays = questions
+    return null;
+  }
+
+  function getScopedQuestionsWithIndices() {
+    return questions
       .map((q, idx) => ({ q, idx, no: idx + 1 }))
+      .filter(({ q }) =>
+        timingMode === 'PER_TYPE' && activeSection
+          ? q.question_type === activeSection.type
+          : true
+      );
+  }
+
+  function getShortEssaysForScope() {
+    return getScopedQuestionsWithIndices()
       .filter(({ q }) => {
         if (q.question_type !== 'ESAI' || q.essay_min_chars <= 0) return false;
         if (canvasDataUrls[q.id]) return false;
@@ -1066,13 +1301,151 @@ export default function CbtExamRunnerPage() {
         return len < q.essay_min_chars;
       })
       .map(({ idx, no }) => ({ idx, no }));
+  }
 
+  function openFinalStepForAction(action: 'ADVANCE_SECTION' | 'SUBMIT') {
+    if (action === 'ADVANCE_SECTION') {
+      const nextSec =
+        sectionState && sectionState.current_index + 1 < sectionState.sections.length
+          ? sectionState.sections[sectionState.current_index + 1]
+          : null;
+      setExamDialog({
+        kind: 'ADVANCE_SECTION_CONFIRM',
+        nextSectionType: nextSec?.type ?? null,
+      });
+    } else {
+      setExamDialog({ kind: 'SUBMIT_CONFIRM' });
+    }
+  }
+
+  function proceedAfterPartialConfirm(action: 'ADVANCE_SECTION' | 'SUBMIT') {
+    const shortEssays = getShortEssaysForScope();
     if (shortEssays.length > 0) {
-      setExamDialog({ kind: 'SHORT_ESSAY_CONFIRM', items: shortEssays });
+      setExamDialog({ kind: 'SHORT_ESSAY_CONFIRM', items: shortEssays, nextAction: action });
+      return;
+    }
+    openFinalStepForAction(action);
+  }
+
+  function runSectionValidation(action: 'ADVANCE_SECTION' | 'SUBMIT') {
+    // 0. Enforce aturan sisa waktu < (1 + 10% * durasi) untuk Submit ataupun Lanjut Tipe Soal
+    if (effectiveRemainingSec >= earlyActionThresholdSec) {
+      setExamDialog({
+        kind: action === 'ADVANCE_SECTION' ? 'ADVANCE_TOO_EARLY' : 'SUBMIT_TOO_EARLY',
+      });
       return;
     }
 
-    setExamDialog({ kind: 'SUBMIT_CONFIRM' });
+    const scoped = getScopedQuestionsWithIndices();
+
+    // 1. Blokir jika ada PGK tidak valid (hanya 1 opsi atau semua opsi dipilih)
+    const invalidPgkAnswers = scoped
+      .map(({ q, idx, no }) => ({ idx, no, reason: getQuestionPgkIssue(q) }))
+      .filter((item): item is { idx: number; no: number; reason: string } => Boolean(item.reason));
+
+    if (invalidPgkAnswers.length > 0) {
+      const nums = invalidPgkAnswers.map((x) => `#${x.no}`).join(', ');
+      setCurrentIdx(invalidPgkAnswers[0].idx);
+      showAntiCheatNotice(
+        `Perbaiki pilihan Pilihan Ganda Kompleks pada soal ${nums} sebelum melanjutkan.`
+      );
+      setExamDialog({ kind: 'PGK_INVALID', items: invalidPgkAnswers });
+      return;
+    }
+
+    // 2. Blokir jika ada jawaban Isian Singkat / Esai terdeteksi asal-asalan
+    const invalidAnswers = scoped
+      .map(({ q, idx, no }) => ({ idx, no, reason: getQuestionTextQualityIssue(q) }))
+      .filter((item): item is { idx: number; no: number; reason: string } => Boolean(item.reason));
+
+    if (invalidAnswers.length > 0) {
+      const nums = invalidAnswers.map((x) => `#${x.no}`).join(', ');
+      setCurrentIdx(invalidAnswers[0].idx);
+      showAntiCheatNotice(
+        `Perbaiki jawaban asal-asalan pada soal ${nums} sebelum melanjutkan.`
+      );
+      setExamDialog({ kind: 'TEXT_INVALID', items: invalidAnswers });
+      return;
+    }
+
+    // 3. Soft-confirm jika ada jawaban parsial (BENAR_SALAH, MENJODOHKAN, atau Cloze multi-blank)
+    const partialIssues = scoped
+      .map(({ q, idx, no }) => ({ idx, no, reason: getPartialAnswerIssue(q) }))
+      .filter((item): item is { idx: number; no: number; reason: string } => Boolean(item.reason));
+
+    if (partialIssues.length > 0) {
+      setExamDialog({
+        kind: 'PARTIAL_ANSWER_CONFIRM',
+        items: partialIssues,
+        nextAction: action,
+      });
+      return;
+    }
+
+    proceedAfterPartialConfirm(action);
+  }
+
+  async function executeAdvanceSection() {
+    if (!attemptId || advancingSection) return;
+    setAdvancingSection(true);
+    try {
+      await flushPendingAndOfflineAnswers();
+      const res = await fetch('/api/cbt/student/attempt', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'ADVANCE_SECTION', attempt_id: attemptId }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        remaining_seconds?: number;
+        section_state?: CbtAttemptSectionState;
+        active_section_type?: CbtQuestionType | null;
+        section_remaining_seconds?: number;
+        early_action_threshold_seconds?: number;
+      };
+      if (!res.ok || !json.section_state) {
+        showAntiCheatNotice(json.error || 'Gagal berpindah ke tipe soal berikutnya.');
+        return;
+      }
+      setSectionState(json.section_state);
+      if (typeof json.remaining_seconds === 'number') {
+        setRemainingSec(json.remaining_seconds);
+      }
+      if (typeof json.section_remaining_seconds === 'number') {
+        setSectionRemainingSec(json.section_remaining_seconds);
+      }
+      if (
+        typeof json.early_action_threshold_seconds === 'number' &&
+        json.early_action_threshold_seconds > 0
+      ) {
+        setEarlyActionThresholdSec(json.early_action_threshold_seconds);
+      }
+      const nextType = json.active_section_type ?? null;
+      activeSectionTypeRef.current = nextType;
+      warned5mRef.current = false;
+      warned1mRef.current = false;
+      setTimeWarningBanner(null);
+      if (nextType) {
+        const firstIdx = questions.findIndex((q) => q.question_type === nextType);
+        if (firstIdx >= 0) setCurrentIdx(firstIdx);
+        showAntiCheatNotice(
+          `Berpindah ke bagian ${CBT_QUESTION_TYPE_LABELS[nextType]}. Sisa waktu sebelumnya otomatis ditambahkan ke sisa waktu ujian.`
+        );
+      }
+    } catch {
+      showAntiCheatNotice('Gagal terhubung ke server saat berpindah tipe soal.');
+    } finally {
+      setAdvancingSection(false);
+    }
+  }
+
+  async function handleFinishClick() {
+    if (timingMode === 'PER_TYPE' && !isLastSection) {
+      runSectionValidation('ADVANCE_SECTION');
+      return;
+    }
+    runSectionValidation('SUBMIT');
   }
 
   // Essay Canvas drawing handlers
@@ -1284,11 +1657,24 @@ export default function CbtExamRunnerPage() {
             </button>
             <div
               className={`px-3 py-1.5 rounded-xl font-mono text-sm font-extrabold inline-flex items-center gap-1.5 ${
-                remainingSec < 300 ? 'bg-rose-600 animate-pulse' : 'bg-white/15'
+                effectiveRemainingSec < Math.min(300, earlyActionThresholdSec)
+                  ? 'bg-rose-600 animate-pulse'
+                  : 'bg-white/15'
               }`}
+              title={
+                timingMode === 'PER_TYPE' && activeSection
+                  ? `Sisa waktu bagian ${CBT_QUESTION_TYPE_LABELS[activeSection.type]}`
+                  : 'Sisa waktu ujian'
+              }
             >
               <Clock className="w-4 h-4" />
-              {formatTimer(remainingSec)}
+              {timingMode === 'PER_TYPE' && activeSection && (
+                <span className="hidden sm:inline font-sans text-[11px] font-bold opacity-90">
+                  Bagian {sectionState ? sectionState.current_index + 1 : 1}/
+                  {sectionState ? sectionState.sections.length : 1}:
+                </span>
+              )}
+              {formatTimer(effectiveRemainingSec)}
             </div>
             <button
               type="button"
@@ -1304,29 +1690,67 @@ export default function CbtExamRunnerPage() {
             </button>
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || advancingSection}
               onClick={() => void handleFinishClick()}
-              className="px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
+              className="px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50"
             >
-              {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-              Selesai
+              {submitting || advancingSection ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : timingMode === 'PER_TYPE' && !isLastSection ? (
+                <ChevronRight className="w-3.5 h-3.5" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              {timingMode === 'PER_TYPE' && !isLastSection ? 'Lanjut Bagian' : 'Selesai'}
             </button>
           </div>
         </div>
       </header>
+
+      {/* Strip Progres Bagian Tipe Soal (Mode Durasi Per Tipe) */}
+      {timingMode === 'PER_TYPE' && sectionState && (
+        <div className="bg-indigo-950 text-indigo-100 border-b border-indigo-800/80 px-3 sm:px-4 py-2">
+          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {sectionState.sections.map((sec, sIdx) => {
+                const isActive = sIdx === sectionState.current_index;
+                const isDone = sIdx < sectionState.current_index;
+                return (
+                  <span
+                    key={sec.type}
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold ${
+                      isActive
+                        ? 'bg-amber-400 text-slate-950 font-bold'
+                        : isDone
+                        ? 'bg-indigo-900/70 text-indigo-300 line-through'
+                        : 'bg-indigo-900/40 text-indigo-300'
+                    }`}
+                  >
+                    {!isActive && <Lock className="w-3 h-3" />}
+                    {sIdx + 1}. {CBT_QUESTION_TYPE_LABELS[sec.type]}
+                  </span>
+                );
+              })}
+            </div>
+            <span className="text-indigo-200 font-medium">
+              Total sisa waktu sesi: <strong className="font-mono">{formatTimer(remainingSec)}</strong>
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Banner Peringatan Waktu 5 Menit & 1 Menit Terakhir */}
       {timeWarningBanner && (
         <div className="max-w-6xl w-full mx-auto px-4 pt-3">
           <div
             className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 shadow-xs ${
-              remainingSec <= 60
+              effectiveRemainingSec <= 60
                 ? 'border-rose-300 bg-rose-50 text-rose-900 font-semibold'
                 : 'border-amber-300 bg-amber-50 text-amber-950 font-medium'
             }`}
           >
             <div className="flex items-center gap-2">
-              <Clock className={`w-4 h-4 shrink-0 ${remainingSec <= 60 ? 'text-rose-600 animate-pulse' : 'text-amber-600'}`} />
+              <Clock className={`w-4 h-4 shrink-0 ${effectiveRemainingSec <= 60 ? 'text-rose-600 animate-pulse' : 'text-amber-600'}`} />
               <span>{timeWarningBanner}</span>
             </div>
             <button
@@ -1899,19 +2323,37 @@ export default function CbtExamRunnerPage() {
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-2">
             <button
               type="button"
-              disabled={currentIdx <= 0}
-              onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+              disabled={posInActiveSection <= 0}
+              onClick={() => {
+                if (posInActiveSection > 0) {
+                  setCurrentIdx(activeSectionIndices[posInActiveSection - 1]);
+                }
+              }}
               className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 disabled:opacity-40"
             >
               <ChevronLeft className="w-4 h-4" /> Sebelumnya
             </button>
-            {currentIdx < questions.length - 1 ? (
+            {posInActiveSection >= 0 && posInActiveSection < activeSectionIndices.length - 1 ? (
               <button
                 type="button"
-                onClick={() => setCurrentIdx((i) => Math.min(questions.length - 1, i + 1))}
+                onClick={() => setCurrentIdx(activeSectionIndices[posInActiveSection + 1])}
                 className={`min-h-[40px] px-4 py-2 rounded-xl ${examTheme.primaryBtn} text-xs font-bold inline-flex items-center gap-1.5`}
               >
                 Berikutnya <ChevronRight className="w-4 h-4" />
+              </button>
+            ) : timingMode === 'PER_TYPE' && !isLastSection ? (
+              <button
+                type="button"
+                disabled={advancingSection || submitting}
+                onClick={() => void handleFinishClick()}
+                className="min-h-[40px] px-5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {advancingSection ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ChevronRight className="w-4 h-4" />
+                )}
+                Lanjut ke Tipe Berikutnya
               </button>
             ) : (
               <button
@@ -1943,34 +2385,105 @@ export default function CbtExamRunnerPage() {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="grid grid-cols-5 gap-1.5">
-                {questions.map((q, idx) => {
-                  const isCur = idx === currentIdx;
-                  const answered = isQuestionAnswered(q);
-                  const flagged = Boolean(flags[q.id]);
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => {
-                        setCurrentIdx(idx);
-                        if (window.innerWidth < 1024) setNavOpen(false);
-                      }}
-                      className={`h-9 rounded-lg text-xs font-bold transition border ${
-                        isCur
-                          ? 'bg-blue-600 border-blue-700 text-white ring-2 ring-blue-300'
-                          : flagged
-                          ? 'bg-amber-400 border-amber-500 text-slate-950'
-                          : answered
-                          ? 'bg-emerald-500 border-emerald-600 text-white'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {idx + 1}
-                    </button>
-                  );
-                })}
-              </div>
+              {timingMode === 'PER_TYPE' && sectionState ? (
+                <div className="space-y-3">
+                  {sectionState.sections.map((sec, sIdx) => {
+                    const isSecActive = sIdx === sectionState.current_index;
+                    const isSecDone = sIdx < sectionState.current_index;
+                    const secItems = questions
+                      .map((q, idx) => ({ q, idx }))
+                      .filter(({ q }) => q.question_type === sec.type);
+
+                    return (
+                      <div
+                        key={sec.type}
+                        className={`rounded-xl border p-2.5 space-y-2 ${
+                          isSecActive
+                            ? 'border-indigo-300 bg-indigo-50/40'
+                            : 'border-slate-200 bg-slate-50/70 opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[11px] font-bold text-slate-800 truncate">
+                            {sIdx + 1}. {CBT_QUESTION_TYPE_LABELS[sec.type]}
+                          </span>
+                          {isSecActive ? (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-700 text-white text-[9px] font-bold shrink-0">
+                              Aktif
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-500 shrink-0">
+                              <Lock className="w-3 h-3" />
+                              {isSecDone ? 'Selesai' : 'Terkunci'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {secItems.map(({ q, idx }) => {
+                            const isCur = idx === currentIdx;
+                            const answered = isQuestionAnswered(q);
+                            const flagged = Boolean(flags[q.id]);
+                            return (
+                              <button
+                                key={q.id}
+                                type="button"
+                                disabled={!isSecActive}
+                                onClick={() => {
+                                  if (!isSecActive) return;
+                                  setCurrentIdx(idx);
+                                  if (window.innerWidth < 1024) setNavOpen(false);
+                                }}
+                                className={`h-9 rounded-lg text-xs font-bold transition border ${
+                                  !isSecActive
+                                    ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                                    : isCur
+                                    ? 'bg-blue-600 border-blue-700 text-white ring-2 ring-blue-300'
+                                    : flagged
+                                    ? 'bg-amber-400 border-amber-500 text-slate-950'
+                                    : answered
+                                    ? 'bg-emerald-500 border-emerald-600 text-white'
+                                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                {idx + 1}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="grid grid-cols-5 gap-1.5">
+                  {questions.map((q, idx) => {
+                    const isCur = idx === currentIdx;
+                    const answered = isQuestionAnswered(q);
+                    const flagged = Boolean(flags[q.id]);
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => {
+                          setCurrentIdx(idx);
+                          if (window.innerWidth < 1024) setNavOpen(false);
+                        }}
+                        className={`h-9 rounded-lg text-xs font-bold transition border ${
+                          isCur
+                            ? 'bg-blue-600 border-blue-700 text-white ring-2 ring-blue-300'
+                            : flagged
+                            ? 'bg-amber-400 border-amber-500 text-slate-950'
+                            : answered
+                            ? 'bg-emerald-500 border-emerald-600 text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {idx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <div className="pt-2 border-t border-slate-100 text-[10px] text-slate-600 space-y-1.5">
                 <div className="flex items-center gap-2">
                   <span className="w-3 h-3 rounded bg-blue-600 ring-1 ring-blue-300 shrink-0" /> Sedang dibuka
@@ -2179,38 +2692,72 @@ export default function CbtExamRunnerPage() {
         )}
 
       {/* Modal Modern Pengganti Native Alert/Confirm */}
-      {examDialog?.kind === 'SUBMIT_TOO_EARLY' && (
+      {(examDialog?.kind === 'SUBMIT_TOO_EARLY' || examDialog?.kind === 'ADVANCE_TOO_EARLY') && (
         <CbtDialogModal
           open
           variant="info"
-          title="Belum Dapat Mengumpulkan Ujian"
-          description="Sesuai ketentuan ujian, pengumpulan jawaban hanya dapat dilakukan ketika sisa waktu pengerjaan 5 menit terakhir atau kurang. Manfaatkan waktu yang tersedia untuk memeriksa kembali seluruh jawaban Anda."
+          title={
+            examDialog.kind === 'ADVANCE_TOO_EARLY'
+              ? 'Belum Dapat Berpindah Bagian Soal'
+              : 'Belum Dapat Mengumpulkan Ujian'
+          }
+          description={`Sesuai ketentuan ujian, aksi ${
+            examDialog.kind === 'ADVANCE_TOO_EARLY'
+              ? 'berpindah ke tipe soal berikutnya'
+              : 'pengumpulan jawaban'
+          } hanya dapat dilakukan ketika sisa waktu kurang dari ${formatTimer(
+            earlyActionThresholdSec
+          )}. Manfaatkan waktu yang tersedia untuk memeriksa kembali jawaban Anda.`}
           stats={[
             {
-              label: 'Sisa Waktu Ujian',
-              value: formatTimer(remainingSec),
+              label: timingMode === 'PER_TYPE' ? 'Sisa Waktu Bagian Ini' : 'Sisa Waktu Ujian',
+              value: formatTimer(effectiveRemainingSec),
               tone: 'slate',
             },
             {
-              label: 'Dapat Kumpulkan Dalam',
-              value: formatTimer(Math.max(0, remainingSec - 300)),
+              label: 'Dapat Dilakukan Dalam',
+              value: formatTimer(
+                Math.max(0, effectiveRemainingSec - earlyActionThresholdSec + 1)
+              ),
               tone: 'amber',
             },
           ]}
           detailText={
-            remainingSec <= 300
-              ? 'Sisa waktu sudah memasuki 5 menit terakhir. Anda kini sudah dapat mengumpulkan ujian.'
-              : 'Tombol kumpulkan akan otomatis terbuka begitu sisa waktu mencapai 05:00.'
+            effectiveRemainingSec < earlyActionThresholdSec
+              ? 'Ambang batas waktu sudah terpenuhi. Anda sekarang dapat melanjutkan.'
+              : `Tombol akan aktif begitu sisa waktu berada di bawah ${formatTimer(
+                  earlyActionThresholdSec
+                )}.`
           }
           confirmLabel={
-            remainingSec <= 300 ? 'Lanjut Kumpulkan Ujian' : 'Mengerti, Lanjutkan Ujian'
+            effectiveRemainingSec < earlyActionThresholdSec
+              ? examDialog.kind === 'ADVANCE_TOO_EARLY'
+                ? 'Lanjut ke Bagian Berikutnya'
+                : 'Lanjut Kumpulkan Ujian'
+              : 'Mengerti, Lanjutkan Ujian'
           }
           onConfirm={() => {
             setExamDialog(null);
-            if (remainingSec <= 300) {
+            if (effectiveRemainingSec < earlyActionThresholdSec) {
               void handleFinishClick();
             }
           }}
+          onClose={() => setExamDialog(null)}
+        />
+      )}
+
+      {examDialog?.kind === 'PARTIAL_ANSWER_CONFIRM' && (
+        <CbtDialogModal
+          open
+          variant="warning"
+          title="Ada Jawaban Belum Lengkap"
+          description="Beberapa soal Benar/Salah, Menjodohkan, atau Isian Multi-Kosong baru terisi sebagian. Pastikan semua sub-poin sudah diisi, atau tetap lanjutkan jika sudah yakin."
+          detailText={`Soal #${examDialog.items[0].no}: ${examDialog.items[0].reason}`}
+          issueItems={examDialog.items}
+          onSelectIssue={(idx) => setCurrentIdx(idx)}
+          cancelLabel="Periksa & Lengkapi"
+          confirmLabel="Tetap Lanjutkan"
+          onConfirm={() => proceedAfterPartialConfirm(examDialog.nextAction)}
           onClose={() => setExamDialog(null)}
         />
       )}
@@ -2256,15 +2803,60 @@ export default function CbtExamRunnerPage() {
           open
           variant="warning"
           title="Jawaban Esai Masih Terlalu Singkat"
-          description="Beberapa soal esai belum memenuhi batas minimal karakter yang disarankan. Anda dapat melengkapi jawaban terlebih dahulu atau tetap melanjutkan ke konfirmasi pengumpulan."
+          description="Beberapa soal esai belum memenuhi batas minimal karakter yang disarankan. Anda dapat melengkapi jawaban terlebih dahulu atau tetap melanjutkan ke konfirmasi."
           issueItems={examDialog.items}
           onSelectIssue={(idx) => setCurrentIdx(idx)}
           cancelLabel="Periksa Kembali"
           confirmLabel="Lanjut ke Konfirmasi"
-          onConfirm={() => setExamDialog({ kind: 'SUBMIT_CONFIRM' })}
+          onConfirm={() => openFinalStepForAction(examDialog.nextAction)}
           onClose={() => setExamDialog(null)}
         />
       )}
+
+      {examDialog?.kind === 'ADVANCE_SECTION_CONFIRM' && (() => {
+        const secQuestions = activeSectionIndices
+          .map((idx) => questions[idx])
+          .filter((q): q is ExamQuestion => Boolean(q));
+        const secAnswered = secQuestions.filter((q) => isQuestionAnswered(q)).length;
+        const secUnanswered = Math.max(0, secQuestions.length - secAnswered);
+        const secFlagged = secQuestions.filter((q) => Boolean(flags[q.id])).length;
+        return (
+          <CbtDialogModal
+            open
+            variant="warning"
+            title="Pindah ke Tipe Soal Berikutnya?"
+            description={`Setelah pindah${
+              examDialog.nextSectionType
+                ? ` ke bagian ${CBT_QUESTION_TYPE_LABELS[examDialog.nextSectionType]}`
+                : ' ke bagian berikutnya'
+            }, Anda TIDAK dapat kembali ke bagian soal ini. Sisa waktu bagian ini (${formatTimer(
+              effectiveRemainingSec
+            )}) akan ditambahkan ke bagian berikutnya.`}
+            stats={[
+              { label: 'Total Bagian Ini', value: secQuestions.length, tone: 'slate' },
+              { label: 'Dijawab', value: secAnswered, tone: 'emerald' },
+              {
+                label: 'Belum Dijawab',
+                value: secUnanswered,
+                tone: secUnanswered > 0 ? 'rose' : 'slate',
+              },
+              {
+                label: 'Ragu-ragu',
+                value: secFlagged,
+                tone: secFlagged > 0 ? 'amber' : 'slate',
+              },
+            ]}
+            cancelLabel="Periksa Kembali"
+            confirmLabel="Ya, Pindah Sekarang"
+            loading={advancingSection}
+            onConfirm={() => {
+              setExamDialog(null);
+              void executeAdvanceSection();
+            }}
+            onClose={() => setExamDialog(null)}
+          />
+        );
+      })()}
 
       {examDialog?.kind === 'SUBMIT_CONFIRM' && (
         <CbtDialogModal

@@ -1,6 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
+import type { ResolveStudentExamCardResult } from '@/lib/cbt/exam-card-access';
 
 export type PersonalScope = 'siswa' | 'orang-tua' | 'gtk' | 'umum';
 export type PersonalSection =
@@ -191,6 +192,7 @@ export interface PersonalPayload {
       period?: { name?: string | null; start_date?: string | null; end_date?: string | null } | null;
     } | null;
   }>;
+  cbtExamCard?: ResolveStudentExamCardResult | null;
   guruWaliTeacher?: { full_name?: string | null } | null;
   guruWaliLogs?: Array<{
     id: string;

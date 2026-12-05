@@ -10,10 +10,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { groupExamsBySchedule } from '@/lib/cbt/exam-grouping';
 
 interface ExamOpt {
   id: string;
   title: string;
+  schedule_name?: string | null;
+  grade_level?: string | null;
   subject_name?: string;
 }
 
@@ -111,7 +114,14 @@ export default function CbtItemAnalysisPage() {
       .then((json: { exams?: ExamOpt[] }) => {
         const list = json.exams || [];
         setExams(list);
-        if (list.length > 0) setSelectedExamId(list[0].id);
+        if (list.length > 0) {
+          const urlExamId =
+            typeof window !== 'undefined'
+              ? new URLSearchParams(window.location.search).get('exam_id')
+              : null;
+          const matched = urlExamId ? list.find((e) => e.id === urlExamId) : null;
+          setSelectedExamId(matched ? matched.id : list[0].id);
+        }
       })
       .finally(() => setLoading(false));
   }, []);
@@ -219,10 +229,14 @@ export default function CbtItemAnalysisPage() {
           className="flex-1 max-w-xl min-h-[40px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white"
         >
           {exams.length === 0 && <option value="">Belum ada jadwal ujian</option>}
-          {exams.map((ex) => (
-            <option key={ex.id} value={ex.id}>
-              {ex.title} ({ex.subject_name})
-            </option>
+          {groupExamsBySchedule(exams).map((grp) => (
+            <optgroup key={grp.groupLabel} label={grp.groupLabel}>
+              {grp.items.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.title} ({ex.subject_name})
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
         <div className="flex items-center gap-2 text-xs text-slate-600">

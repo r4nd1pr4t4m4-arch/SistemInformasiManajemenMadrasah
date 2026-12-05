@@ -174,8 +174,6 @@ export async function GET(request: NextRequest) {
       query = query.in('grade_level', targetGradeLevels);
     } else if (filterGrade) {
       query = query.eq('grade_level', filterGrade);
-    } else if (targetGradeLevels.length > 0) {
-      query = query.in('grade_level', targetGradeLevels);
     }
 
     const { data, error } = await query;

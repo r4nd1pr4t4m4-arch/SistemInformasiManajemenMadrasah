@@ -10,6 +10,12 @@ import {
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
 import { assertCanAccessCbtExam } from '@/lib/cbt/access';
 import { finalizeAndGradeAttempt } from '@/lib/cbt/grading';
+import {
+  CBT_MAX_UNLOCK_COUNT,
+  computeUnlockExtensionMs,
+  shiftSectionStateDeadlines,
+} from '@/lib/domain/cbt';
+import type { CbtAttemptSectionState } from '@/lib/cbt/types';
 
 const MonitoringActionSchema = z.discriminatedUnion('action', [
   z.object({
@@ -21,12 +27,6 @@ const MonitoringActionSchema = z.discriminatedUnion('action', [
     action: z.literal('RESET_ATTEMPT'),
     exam_id: z.string().uuid(),
     student_ids: z.array(z.string().uuid()).min(1),
-  }),
-  z.object({
-    action: z.literal('ADD_TIME'),
-    exam_id: z.string().uuid(),
-    student_ids: z.array(z.string().uuid()).min(1),
-    extra_minutes: z.number().int().min(1).max(120),
   }),
   z.object({
     action: z.literal('FORCE_SUBMIT'),
@@ -79,7 +79,7 @@ export async function GET(request: NextRequest) {
 
     const { data: exam } = await cbtDb
       .from('cbt_exams')
-      .select('id, title, subject_id, classroom_ids, exam_period_id, exam_pin, require_pin, duration_minutes, status')
+      .select('id, title, subject_id, classroom_ids, exam_period_id, exam_pin, require_pin, timing_mode, duration_minutes, status')
       .eq('id', examId)
       .maybeSingle();
 
@@ -202,6 +202,11 @@ export async function GET(request: NextRequest) {
         answered_count: att ? answeredByAttempt.get(att.id as string) || 0 : 0,
         total_questions: totalQuestions ?? 0,
         violation_count: att?.violation_count ?? 0,
+        unlock_count: Number(att?.unlock_count ?? 0),
+        locked_at: att?.locked_at ?? null,
+        unlocked_at: att?.unlocked_at ?? null,
+        resumed_at: att?.resumed_at ?? null,
+        section_state_json: att?.section_state_json ?? null,
         final_score: att?.final_score ?? null,
         ends_at: att?.ends_at ?? null,
         logs: (logsByStudent.get(st.id as string) || []).slice(0, 20),
@@ -252,14 +257,73 @@ export async function POST(request: NextRequest) {
     }
 
     if (v.action === 'UNLOCK_ATTEMPT') {
-      await cbtDb
+      const { data: lockedAttempts } = await cbtDb
         .from('cbt_attempts')
-        .update({ status: 'IN_PROGRESS', violation_count: 0 })
+        .select('id, student_id, status, ends_at, locked_at, unlock_count, section_state_json, paused_total_seconds')
         .eq('exam_id', v.exam_id)
         .in('student_id', v.student_ids);
 
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const unlockedStudentIds: string[] = [];
+      let skippedLimitCount = 0;
+
+      for (const att of lockedAttempts || []) {
+        if (att.status !== 'LOCKED') continue;
+        const currentUnlocks = Number(att.unlock_count || 0);
+        if (currentUnlocks >= CBT_MAX_UNLOCK_COUNT) {
+          skippedLimitCount += 1;
+          continue;
+        }
+
+        const extMs = computeUnlockExtensionMs({
+          lockedAtIso: (att.locked_at as string | null) ?? null,
+          unlockedAtMs: nowMs,
+        });
+        const nextEndsAt = new Date(
+          new Date(att.ends_at as string).getTime() + extMs
+        ).toISOString();
+        const nextSectionState = att.section_state_json
+          ? shiftSectionStateDeadlines(
+              att.section_state_json as CbtAttemptSectionState,
+              extMs
+            )
+          : null;
+        const nextPausedTotal =
+          Number(att.paused_total_seconds || 0) + Math.round(extMs / 1000);
+
+        await cbtDb
+          .from('cbt_attempts')
+          .update({
+            status: 'IN_PROGRESS',
+            violation_count: 0,
+            unlock_count: currentUnlocks + 1,
+            locked_at: null,
+            unlocked_at: nowIso,
+            resumed_at: null,
+            ends_at: nextEndsAt,
+            paused_total_seconds: nextPausedTotal,
+            ...(nextSectionState ? { section_state_json: nextSectionState } : {}),
+          })
+          .eq('id', att.id as string);
+
+        unlockedStudentIds.push(att.student_id as string);
+      }
+
+      if (unlockedStudentIds.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              skippedLimitCount > 0
+                ? `Peserta yang dipilih telah mencapai batas maksimal ${CBT_MAX_UNLOCK_COUNT}x buka kunci (Unlock).`
+                : 'Tidak ada peserta berstatus terkunci (LOCKED) pada pilihan ini.',
+          },
+          { status: 400 }
+        );
+      }
+
       await cbtDb.from('cbt_proctoring_logs').insert(
-        v.student_ids.map((sid) => ({
+        unlockedStudentIds.map((sid) => ({
           exam_id: v.exam_id,
           student_id: sid,
           event_type: 'UNLOCKED',
@@ -273,10 +337,18 @@ export async function POST(request: NextRequest) {
         action: 'UNLOCK_ATTEMPT',
         targetType: 'cbt_exams',
         targetId: v.exam_id,
-        summary: `Membuka kunci (Unlock) ${v.student_ids.length} peserta ujian`,
+        summary: `Membuka kunci (Unlock) ${unlockedStudentIds.length} peserta ujian (timer dijeda maks 2 menit hingga login kembali)`,
       });
 
-      return NextResponse.json({ ok: true, message: `${v.student_ids.length} peserta berhasil dibuka kuncinya.` });
+      return NextResponse.json({
+        ok: true,
+        unlockedCount: unlockedStudentIds.length,
+        skippedLimitCount,
+        message:
+          skippedLimitCount > 0
+            ? `${unlockedStudentIds.length} peserta dibuka kuncinya; ${skippedLimitCount} peserta dilewati karena sudah mencapai batas ${CBT_MAX_UNLOCK_COUNT}x unlock.`
+            : `${unlockedStudentIds.length} peserta berhasil dibuka kuncinya (timer dijeda hingga siswa login kembali, maks 2 menit).`,
+      });
     }
 
     if (v.action === 'RESET_ATTEMPT') {
@@ -311,39 +383,6 @@ export async function POST(request: NextRequest) {
       });
 
       return NextResponse.json({ ok: true, message: `Ujian ${v.student_ids.length} peserta berhasil direset.` });
-    }
-
-    if (v.action === 'ADD_TIME') {
-      const { data: attempts } = await cbtDb
-        .from('cbt_attempts')
-        .select('id, student_id, ends_at, extra_minutes')
-        .eq('exam_id', v.exam_id)
-        .in('student_id', v.student_ids);
-
-      for (const att of attempts || []) {
-        const baseMs = Math.max(Date.now(), new Date(att.ends_at as string).getTime());
-        const nextEnds = new Date(baseMs + v.extra_minutes * 60 * 1000).toISOString();
-        await cbtDb
-          .from('cbt_attempts')
-          .update({
-            ends_at: nextEnds,
-            extra_minutes: Number(att.extra_minutes || 0) + v.extra_minutes,
-          })
-          .eq('id', att.id);
-      }
-
-      await logCbtAdminActivity(cbtDb, {
-        session,
-        action: 'ADD_TIME',
-        targetType: 'cbt_exams',
-        targetId: v.exam_id,
-        summary: `Menambah waktu +${v.extra_minutes} menit untuk ${v.student_ids.length} peserta`,
-      });
-
-      return NextResponse.json({
-        ok: true,
-        message: `Waktu tambahan +${v.extra_minutes} menit berhasil diberikan.`,
-      });
     }
 
     if (v.action === 'FORCE_SUBMIT') {

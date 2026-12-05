@@ -45,7 +45,7 @@ export async function GET(
           .eq('exam_id', examId)
           .order('order_no', { ascending: true })
           .order('created_at', { ascending: true }),
-        cbtDb.from('cbt_config').select('enable_essay_canvas').eq('id', 1).maybeSingle(),
+        cbtDb.from('cbt_config').select('enable_essay_canvas').eq('id', 'default').maybeSingle(),
       ]);
 
     if (examErr) {

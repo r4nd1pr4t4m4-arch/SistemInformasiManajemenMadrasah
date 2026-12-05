@@ -329,6 +329,9 @@ export async function POST(request: NextRequest) {
         essay_min_chars: q.essay_min_chars ?? 0,
         weight: q.weight ?? 2,
         is_required: q.is_required ?? true,
+        kd_tp: q.kd_tp || null,
+        cognitive_level: q.cognitive_level || null,
+        max_audio_plays: q.max_audio_plays ?? 0,
         created_by: session.userId,
       }));
 
@@ -430,9 +433,23 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: access.reason }, { status: 403 });
     }
     const [{ data: examRow }, { data: existingRows }] = await Promise.all([
-      cbtDb.from('cbt_exams').select('type_quotas').eq('id', q.exam_id).maybeSingle(),
+      cbtDb.from('cbt_exams').select('status, type_quotas').eq('id', q.exam_id).maybeSingle(),
       cbtDb.from('cbt_questions').select('id, question_type').eq('exam_id', q.exam_id),
     ]);
+    const prevQuestion = (existingRows || []).find((r) => r.id === q.id);
+    if (
+      examRow?.status === 'ACTIVE' &&
+      prevQuestion &&
+      prevQuestion.question_type !== q.question_type
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            'Ujian sedang berstatus ACTIVE; tipe soal tidak dapat diubah karena akan memengaruhi kelengkapan kuota. Ubah status ujian ke DRAFT terlebih dahulu.',
+        },
+        { status: 400 }
+      );
+    }
     const existingOtherSameType = (existingRows || []).filter(
       (r) => r.id !== q.id && r.question_type === q.question_type
     ).length;
@@ -498,6 +515,21 @@ export async function DELETE(request: NextRequest) {
       const access = await assertCanAccessCbtExam(cbtDb, session, eid, 'MANAGE');
       if (!access.allowed) {
         return NextResponse.json({ error: access.reason }, { status: 403 });
+      }
+    }
+    if (uniqueExamIds.length > 0) {
+      const { data: examStatuses } = await cbtDb
+        .from('cbt_exams')
+        .select('id, title, status')
+        .in('id', uniqueExamIds);
+      const activeExam = (examStatuses || []).find((e) => e.status === 'ACTIVE');
+      if (activeExam) {
+        return NextResponse.json(
+          {
+            error: `Soal pada ujian "${activeExam.title}" yang berstatus ACTIVE tidak dapat dihapus. Ubah status ujian ke DRAFT terlebih dahulu.`,
+          },
+          { status: 400 }
+        );
       }
     }
     const { error } = await cbtDb.from('cbt_questions').delete().in('id', ids);
