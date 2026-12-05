@@ -11,6 +11,7 @@ import {
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { recordAuditLog } from '@/lib/security/audit-log';
 import { notifyStudentFamilyEvent, notifyUserDirect } from '@/lib/notifications/event-hooks';
+import { enqueueFinancePosting } from '@/lib/domain/finance-posting-queue';
 
 const OpenAccountSchema = z.object({
   action: z.literal('OPEN_ACCOUNT'),
@@ -468,6 +469,21 @@ export async function POST(request: Request) {
           referenceNumber: trx?.reference_number ?? null,
         },
       });
+
+      if (feeAmount > 0 && trx?.id) {
+        await enqueueFinancePosting({
+          sourceModule: 'TABUNGAN_FEE',
+          sourceRefId: trx.id,
+          entryType: 'MASUK',
+          suggestedFundingSource: 'LAINNYA',
+          suggestedCategory: 'Pendapatan Fee Penarikan Tabungan',
+          description: `Fee penarikan tabungan (${feePercentage}%) — Rek. ${account.account_number} (${trx.reference_number})`,
+          amount: feeAmount,
+          paymentChannel: 'TUNAI',
+          referenceNo: trx.reference_number,
+          createdBy: guard.session.userId,
+        });
+      }
 
       return NextResponse.json({
         transaction: trx,

@@ -598,6 +598,87 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // 8. BERITA ACARA TUTUP KAS BKU (BKU-YYYYMM-XXXXXX)
+  if (docType === 'BA_TUTUP_KAS_BKU' || ref.toUpperCase().startsWith('BKU-')) {
+    const upperRef = ref.toUpperCase();
+    const { data: closingRow } = await supabase
+      .from('cashbook_monthly_closings')
+      .select('*')
+      .eq('verification_code', upperRef)
+      .maybeSingle();
+
+    if (closingRow) {
+      const monthNames = [
+        'Januari',
+        'Februari',
+        'Maret',
+        'April',
+        'Mei',
+        'Juni',
+        'Juli',
+        'Agustus',
+        'September',
+        'Oktober',
+        'November',
+        'Desember',
+      ];
+      const monthLabel = monthNames[(Number(closingRow.month) || 1) - 1] || String(closingRow.month);
+      const isClosed = closingRow.status === 'CLOSED';
+      return NextResponse.json({
+        valid: isClosed,
+        documentType: 'BA_TUTUP_KAS_BKU',
+        reference: closingRow.verification_code,
+        title: `Berita Acara Tutup Kas BKU — ${monthLabel} ${closingRow.fiscal_year}`,
+        statusLabel: isClosed
+          ? 'TERVERIFIKASI SAH (TUTUP BUKU TERKUNCI)'
+          : 'STATUS DIBUKA KEMBALI (REOPENED)',
+        issuedAt: closingRow.closed_at,
+        details: [
+          { label: 'Periode Buku Kas', value: `${monthLabel} ${closingRow.fiscal_year}` },
+          { label: 'Sumber Dana', value: closingRow.funding_source === 'ALL' ? 'Semua Sumber Dana' : closingRow.funding_source },
+          { label: 'Saldo Awal Periode', value: formatRupiah(Number(closingRow.opening_balance) || 0) },
+          { label: 'Total Penerimaan', value: formatRupiah(Number(closingRow.total_in) || 0) },
+          { label: 'Total Pengeluaran', value: formatRupiah(Number(closingRow.total_out) || 0) },
+          { label: 'Saldo Akhir Buku', value: formatRupiah(Number(closingRow.closing_balance) || 0) },
+          { label: 'Kas Tunai / Bank', value: `Tunai ${formatRupiah(Number(closingRow.cash_on_hand) || 0)} • Bank ${formatRupiah(Number(closingRow.bank_balance) || 0)}` },
+          { label: 'Disahkan Oleh', value: closingRow.closed_by_name || '-' },
+          { label: 'Waktu Penutupan', value: formatSafeDateTime(closingRow.closed_at) },
+        ],
+      });
+    }
+  }
+
+  // 9. SURAT KETERANGAN BEBAS TUNGGAKAN SPP (SBT-YYYYMM-XXXXXX)
+  if (docType === 'SURAT_BEBAS_TUNGGAKAN' || ref.toUpperCase().startsWith('SBT-')) {
+    const upperRef = ref.toUpperCase();
+    const { data: ledgerRow } = await supabase
+      .from('document_verification_ledger')
+      .select('reference_code, title, issued_at, metadata, is_revoked')
+      .eq('reference_code', upperRef)
+      .maybeSingle();
+
+    if (ledgerRow) {
+      const meta = (ledgerRow.metadata || {}) as Record<string, unknown>;
+      return NextResponse.json({
+        valid: !ledgerRow.is_revoked,
+        documentType: 'SURAT_BEBAS_TUNGGAKAN',
+        reference: ledgerRow.reference_code,
+        title: ledgerRow.title || 'Surat Keterangan Bebas Tunggakan SPP',
+        statusLabel: ledgerRow.is_revoked
+          ? 'DOKUMEN DICABUT / TIDAK BERLAKU'
+          : 'TERVERIFIKASI SAH (BEBAS TUNGGAKAN)',
+        issuedAt: ledgerRow.issued_at,
+        details: [
+          { label: 'Nama Siswa', value: String(meta.studentName || '-') },
+          { label: 'NIS / NISN', value: `${String(meta.nis || '-')} / ${String(meta.nisn || '-')}` },
+          { label: 'Kelas', value: String(meta.classroomName || '-') },
+          { label: 'Tanggal Penerbitan', value: String(meta.issuedDate || '-') },
+          { label: 'Status Administrasi', value: 'Lunas / Tidak Memiliki Tunggakan Jatuh Tempo' },
+        ],
+      });
+    }
+  }
+
   return NextResponse.json(
     {
       valid: false,

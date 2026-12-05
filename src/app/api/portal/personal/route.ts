@@ -415,6 +415,29 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // Kanal pembayaran resmi (HANYA dikirim ke Portal Personal terautentikasi, bukan publik) & dispensasi siswa
+  let financePaymentChannels: unknown[] = [];
+  let sppDispensations: unknown[] = [];
+  if (scope === 'siswa' || scope === 'orang-tua') {
+    const [instPayRes, dispRes] = await Promise.all([
+      supabase.from('institution_settings').select('finance_payment_channels').limit(1).maybeSingle(),
+      activeStudent?.id
+        ? supabase
+            .from('spp_dispensation_requests')
+            .select('id, bill_id, request_type, requested_due_date, proposed_installment_count, reason, status, reviewer_notes, created_at')
+            .eq('student_id', activeStudent.id)
+            .order('created_at', { ascending: false })
+            .limit(30)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+    if (!instPayRes.error && Array.isArray(instPayRes.data?.finance_payment_channels)) {
+      financePaymentChannels = instPayRes.data.finance_payment_channels;
+    }
+    if (!dispRes.error && Array.isArray(dispRes.data)) {
+      sppDispensations = dispRes.data;
+    }
+  }
+
   return NextResponse.json({
     scope,
     profile: {
@@ -434,6 +457,8 @@ export async function GET(request: NextRequest) {
     attendances,
     bills,
     payments,
+    financePaymentChannels,
+    sppDispensations,
     honorariums,
     bkRecords,
     examRooms,

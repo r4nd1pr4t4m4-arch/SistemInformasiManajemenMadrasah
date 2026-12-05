@@ -9,6 +9,10 @@ import {
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { recordAuditLog } from '@/lib/security/audit-log';
 import { notifyStudentFamilyEvent } from '@/lib/notifications/event-hooks';
+import {
+  enqueueFinancePosting,
+  mapPaymentMethodToChannel,
+} from '@/lib/domain/finance-posting-queue';
 
 const CreateFeeTypeSchema = z.object({
   action: z.literal('CREATE_FEE_TYPE'),
@@ -578,6 +582,28 @@ export async function POST(request: Request) {
           createdBy: guard.session.userId,
         });
       }
+
+      // Masukkan ke Antrean Posting Semi-Otomatis BKU
+      const { data: billMeta } = await supabase
+        .from('student_bills')
+        .select('student:students(full_name), fee_type:fee_types(name, category)')
+        .eq('id', bill.id)
+        .maybeSingle();
+      const feeObj = Array.isArray(billMeta?.fee_type) ? billMeta.fee_type[0] : billMeta?.fee_type;
+      const stuObj = Array.isArray(billMeta?.student) ? billMeta.student[0] : billMeta?.student;
+      const isKomite = feeObj?.category === 'KOMITE';
+      await enqueueFinancePosting({
+        sourceModule: isKomite ? 'KOMITE_PAYMENT' : 'SPP_PAYMENT',
+        sourceRefId: payment.id,
+        entryType: 'MASUK',
+        suggestedFundingSource: isKomite ? 'KOMITE' : 'LAINNYA',
+        suggestedCategory: feeObj?.name || (isKomite ? 'Iuran Komite' : 'SPP Siswa'),
+        description: `Pembayaran ${feeObj?.name || 'SPP'} — ${stuObj?.full_name || 'Siswa'} (${receiptNumber})`,
+        amount: parsed.data.amount_paid,
+        paymentChannel: mapPaymentMethodToChannel(parsed.data.payment_method),
+        referenceNo: receiptNumber,
+        createdBy: guard.session.userId,
+      });
 
       await recordAuditLog({
         session: guard.session,

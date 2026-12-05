@@ -4,7 +4,12 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { notifyStudentFamilyEvent } from '@/lib/notifications/event-hooks';
+import { canUserAccessStudentFinance } from '@/lib/auth/finance-ownership';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import {
+  enqueueFinancePosting,
+  mapPaymentMethodToChannel,
+} from '@/lib/domain/finance-posting-queue';
 
 const SubmitProofSchema = z.object({
   bill_id: z.string().uuid(),
@@ -95,6 +100,18 @@ export async function POST(request: Request) {
     if (billErr || !bill) {
       return NextResponse.json({ error: 'Tagihan SPP tidak ditemukan.' }, { status: 404 });
     }
+    const canSubmitForStudent = await canUserAccessStudentFinance(
+      supabase,
+      session,
+      bill.student_id as string,
+      hasAnyRole(session, PERMISSIONS.SPP_MANAGE)
+    );
+    if (!canSubmitForStudent) {
+      return NextResponse.json(
+        { error: 'Akses ditolak. Anda hanya dapat mengirim bukti transfer untuk tagihan milik sendiri/putra-putri Anda.' },
+        { status: 403 }
+      );
+    }
     if (bill.status === 'LUNAS') {
       return NextResponse.json({ error: 'Tagihan ini sudah berstatus LUNAS.' }, { status: 400 });
     }
@@ -164,7 +181,7 @@ export async function PATCH(request: Request) {
       if (bill) {
         const nextPaid = Number(bill.paid_amount || 0) + Number(proof.amount_claimed || 0);
         const billAmount = Number(bill.amount || 0);
-        const nextStatus = nextPaid >= billAmount ? 'LUNAS' : 'SEBAGIAN';
+        const nextStatus = nextPaid >= billAmount ? 'LUNAS' : 'CICILAN';
         const receiptNumber = `TRF-${Date.now().toString().slice(-8)}`;
 
         await supabase.from('bill_payments').insert({
@@ -173,7 +190,7 @@ export async function PATCH(request: Request) {
           payment_method: proof.payment_method,
           payment_date: proof.transfer_date || nowIso.slice(0, 10),
           receipt_number: receiptNumber,
-          received_by: session.userId,
+          recorded_by: session.userId,
           notes: `Verifikasi bukti transfer mandiri (${proof.id.slice(0, 8)})`,
         });
 
@@ -182,9 +199,31 @@ export async function PATCH(request: Request) {
           .update({
             paid_amount: nextPaid,
             status: nextStatus,
-            updated_at: nowIso,
           })
           .eq('id', bill.id);
+
+        const { data: billMeta } = await supabase
+          .from('student_bills')
+          .select('student:students(full_name), fee_type:fee_types(name, category)')
+          .eq('id', bill.id)
+          .maybeSingle();
+        const feeObj = Array.isArray(billMeta?.fee_type) ? billMeta.fee_type[0] : billMeta?.fee_type;
+        const stuObj = Array.isArray(billMeta?.student) ? billMeta.student[0] : billMeta?.student;
+        const isKomite = feeObj?.category === 'KOMITE';
+        await enqueueFinancePosting({
+          sourceModule: isKomite ? 'KOMITE_PAYMENT' : 'SPP_PAYMENT',
+          sourceRefId: `proof-${proof.id}`,
+          entryDate: proof.transfer_date || nowIso.slice(0, 10),
+          entryType: 'MASUK',
+          suggestedFundingSource: isKomite ? 'KOMITE' : 'LAINNYA',
+          suggestedCategory: feeObj?.name || (isKomite ? 'Iuran Komite' : 'SPP Siswa'),
+          description: `Verifikasi Bukti Transfer ${feeObj?.name || 'SPP'} — ${stuObj?.full_name || 'Siswa'} (${receiptNumber})`,
+          amount: Number(proof.amount_claimed),
+          paymentChannel: mapPaymentMethodToChannel(proof.payment_method),
+          referenceNo: receiptNumber,
+          receiptUrl: proof.proof_file_url || null,
+          createdBy: session.userId,
+        });
       }
     }
 

@@ -2,88 +2,131 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   AlertCircle,
+  AlertTriangle,
   Archive,
   BookOpen,
   CheckCircle2,
+  ClipboardCheck,
   ExternalLink,
   FileDown,
   FileSpreadsheet,
+  Globe,
+  Inbox,
   Landmark,
   Loader2,
+  Lock,
+  PackagePlus,
   Plus,
+  Receipt,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
-
-interface BudgetRow {
-  id: string;
-  fiscal_year: number;
-  is_archived?: boolean;
-  funding_source: string;
-  code: string;
-  name: string;
-  allocated_amount: number;
-  spent_amount: number;
-  remaining_amount: number;
-  absorption_pct: number;
-}
-
-interface CashbookRow {
-  id: string;
-  entry_date: string;
-  fiscal_year?: number;
-  is_archived?: boolean;
-  entry_type: 'MASUK' | 'KELUAR';
-  funding_source: string;
-  category: string;
-  description: string;
-  amount: number;
-  reference_no: string | null;
-  receipt_url: string | null;
-  budget?: { id?: string; code: string; name: string; fiscal_year?: number } | null;
-}
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import {
+  BOS_COMPONENTS,
+  DEFAULT_SPJ_CHECKLIST,
+  evaluateBudgetGuardrail,
+  getFundingSourceLabel,
+  getSnpLabel,
+  PAYMENT_CHANNEL_OPTIONS,
+  resolveFinanceTerminology,
+  SNP_STANDARDS,
+  SPJ_CHECKLIST_ITEMS,
+  TAX_TYPE_OPTIONS,
+  type CashbookPaymentChannel,
+  type CashbookTaxType,
+  type FinanceFundingSource,
+  type FinanceTerminology,
+  type SpjChecklist,
+} from '@/lib/domain/finance-terminology';
+import {
+  formatRupiah,
+  getCurrentWibYear,
+  getTodayWibIso,
+  isSafeReceiptUrl,
+  type BudgetRow,
+  type CashbookRow,
+  type FinancePermissions,
+  type InstitutionInfo,
+  type MonthlyClosingRow,
+  type SnpSummaryRow,
+  type SubsidiarySummary,
+} from '@/components/portal/keuangan/kas-rkas/types';
+import {
+  MonthlyClosingSection,
+  SubsidiaryLedgersSection,
+} from '@/components/portal/keuangan/kas-rkas/subsidiary-and-closing-sections';
+import { PostingQueueSection } from '@/components/portal/keuangan/kas-rkas/posting-queue-section';
+import { TransparencyAndAuditSection } from '@/components/portal/keuangan/kas-rkas/transparency-and-audit-section';
 
 const INPUT_CLASS =
   'w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 transition focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-50 disabled:opacity-60';
 
 const LABEL_CLASS = 'block text-[11px] font-semibold text-slate-700 mb-1';
 
-function formatRupiah(n: number) {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(n || 0);
-}
+const EMPTY_SUBSIDIARY: SubsidiarySummary = {
+  tunai: { totalIn: 0, totalOut: 0, balance: 0 },
+  bank: { totalIn: 0, totalOut: 0, balance: 0 },
+  nonTunai: { totalIn: 0, totalOut: 0, balance: 0 },
+  pajak: { totalCollected: 0, totalPaid: 0, totalUnpaid: 0, unpaidCount: 0 },
+  spj: { totalExpenseEntries: 0, completeCount: 0, incompleteCount: 0, readinessPct: 100 },
+};
 
-function getTodayWibIso(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
-}
-
-function getCurrentWibYear(): number {
-  const parsed = Number(getTodayWibIso().slice(0, 4));
-  return Number.isFinite(parsed) && parsed >= 2020 ? parsed : new Date().getFullYear();
-}
-
-function isSafeReceiptUrl(url: string | null | undefined): boolean {
-  if (!url) return false;
-  return /^https?:\/\//i.test(url.trim()) || url.trim().startsWith('/');
-}
+const DEFAULT_PERMS: FinancePermissions = {
+  canManageAll: false,
+  canManageKomiteOnly: false,
+  canManageAny: false,
+  canReopenClosing: false,
+  canCloseMonth: false,
+};
 
 export default function KasRkasPage() {
-  const [tab, setTab] = useState<'BKU' | 'RKAS'>('BKU');
+  const school = useInstitutionSettings();
+  const fallbackTerminology = useMemo(
+    () => resolveFinanceTerminology(school.institution_type, school.education_level),
+    [school.institution_type, school.education_level]
+  );
+
+  const [tab, setTab] = useState<'BKU' | 'RKAM' | 'PEMBANTU' | 'CLOSING' | 'QUEUE' | 'AUDIT'>('BKU');
+  const [pendingQueueCount, setPendingQueueCount] = useState<number>(0);
+  const [sarprasModalEntry, setSarprasModalEntry] = useState<CashbookRow | null>(null);
+  const [sarprasForm, setSarprasForm] = useState({
+    name: '',
+    category: 'Sarana & Prasarana',
+    quantity: 1,
+    condition: 'BAIK' as 'BAIK' | 'RUSAK_RINGAN' | 'RUSAK_BERAT',
+    description: '',
+  });
+  const [savingSarpras, setSavingSarpras] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteEntry, setConfirmDeleteEntry] = useState<CashbookRow | null>(null);
+  const [spjModalEntry, setSpjModalEntry] = useState<CashbookRow | null>(null);
+  const [spjDraft, setSpjDraft] = useState<SpjChecklist>({ ...DEFAULT_SPJ_CHECKLIST });
+  const [savingSpj, setSavingSpj] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [apiTerminology, setApiTerminology] = useState<FinanceTerminology | null>(null);
+  const terminology = apiTerminology ?? fallbackTerminology;
+  const [permissions, setPermissions] = useState<FinancePermissions>(DEFAULT_PERMS);
+  const [institution, setInstitution] = useState<InstitutionInfo>({
+    name: school.name || 'Institusi Pendidikan',
+    short_name: school.short_name,
+    address: school.address,
+    headmaster_name: school.headmaster_name,
+    head_title_label: school.head_title_label,
+  });
 
   const [currentFiscalYear, setCurrentFiscalYear] = useState<number>(() => getCurrentWibYear());
   const [availableFiscalYears, setAvailableFiscalYears] = useState<number[]>(() => [
@@ -91,7 +134,6 @@ export default function KasRkasPage() {
   ]);
   const [archivedYears, setArchivedYears] = useState<number[]>([]);
 
-  // Filter aktif (default: hanya tahun anggaran berjalan; tahun sebelumnya masuk arsip)
   const [fiscalYearFilter, setFiscalYearFilter] = useState<string>('ACTIVE');
   const [fundingSourceFilter, setFundingSourceFilter] = useState<string>('ALL');
   const [entryTypeFilter, setEntryTypeFilter] = useState<'ALL' | 'MASUK' | 'KELUAR'>('ALL');
@@ -99,25 +141,40 @@ export default function KasRkasPage() {
 
   const [budgets, setBudgets] = useState<BudgetRow[]>([]);
   const [entries, setEntries] = useState<CashbookRow[]>([]);
+  const [closings, setClosings] = useState<MonthlyClosingRow[]>([]);
+  const [snpSummary, setSnpSummary] = useState<SnpSummaryRow[]>([]);
+  const [subsidiarySummary, setSubsidiarySummary] = useState<SubsidiarySummary>(EMPTY_SUBSIDIARY);
 
   const [bkuForm, setBkuForm] = useState(() => ({
     entry_date: getTodayWibIso(),
     entry_type: 'KELUAR' as 'MASUK' | 'KELUAR',
-    funding_source: 'BOS' as 'BOS' | 'KOMITE' | 'YAYASAN' | 'LAINNYA',
+    funding_source: 'BOS' as FinanceFundingSource,
+    payment_channel: 'TUNAI' as CashbookPaymentChannel,
     budget_plan_id: '',
     category: 'Operasional',
     description: '',
     amount: 0,
     reference_no: '',
     receipt_url: '',
+    tax_type: 'NONE' as CashbookTaxType,
+    tax_amount: 0,
+    tax_status: 'BELUM_SETOR' as 'BELUM_SETOR' | 'SUDAH_SETOR',
+    tax_ntpn: '',
+    confirm_over_budget: false,
   }));
 
-  const [rkasForm, setRkasForm] = useState(() => ({
+  const [budgetForm, setBudgetForm] = useState(() => ({
     fiscal_year: getCurrentWibYear(),
-    funding_source: 'BOS' as 'BOS' | 'KOMITE' | 'YAYASAN' | 'LAINNYA',
+    funding_source: 'BOS' as FinanceFundingSource,
+    snp_standard: 'SNP_3_PROSES',
+    bos_component: 'PEMBELAJARAN_EKSKUL',
     code: '',
     name: '',
     allocated_amount: 0,
+    q1_plan: 0,
+    q2_plan: 0,
+    q3_plan: 0,
+    q4_plan: 0,
     notes: '',
   }));
 
@@ -127,7 +184,7 @@ export default function KasRkasPage() {
   const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4500);
+    toastTimerRef.current = setTimeout(() => setToast(null), 5000);
   }, []);
 
   useEffect(() => {
@@ -137,54 +194,69 @@ export default function KasRkasPage() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!confirmDeleteEntry) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deletingId) setConfirmDeleteEntry(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmDeleteEntry, deletingId]);
+  const loadData = useCallback(
+    async (targetFiscalYear: string = fiscalYearFilter) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
-  const loadData = useCallback(async (targetFiscalYear: string = fiscalYearFilter) => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const qs = `?fiscalYear=${encodeURIComponent(targetFiscalYear)}`;
-      const res = await fetch(`/api/keuangan/kas-rkas${qs}`, {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (controller.signal.aborted) return;
-      if (res.ok) {
-        if (typeof data.currentFiscalYear === 'number') {
-          setCurrentFiscalYear(data.currentFiscalYear);
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const qs = `?fiscalYear=${encodeURIComponent(targetFiscalYear)}`;
+        const res = await fetch(`/api/keuangan/kas-rkas${qs}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (controller.signal.aborted) return;
+        if (res.ok) {
+          if (data.terminology) setApiTerminology(data.terminology);
+          if (data.permissions) {
+            setPermissions(data.permissions);
+            if (data.permissions.canManageKomiteOnly) {
+              setBkuForm((prev) => ({ ...prev, funding_source: 'KOMITE' }));
+              setBudgetForm((prev) => ({ ...prev, funding_source: 'KOMITE' }));
+            }
+          }
+          if (data.institution) setInstitution(data.institution);
+          if (typeof data.currentFiscalYear === 'number') {
+            setCurrentFiscalYear(data.currentFiscalYear);
+          }
+          if (Array.isArray(data.availableFiscalYears)) {
+            setAvailableFiscalYears(data.availableFiscalYears);
+          }
+          if (Array.isArray(data.archivedYears)) {
+            setArchivedYears(data.archivedYears);
+          }
+          setBudgets(Array.isArray(data.budgets) ? data.budgets : []);
+          setEntries(Array.isArray(data.entries) ? data.entries : []);
+          setClosings(Array.isArray(data.closings) ? data.closings : []);
+          setSnpSummary(Array.isArray(data.snpSummary) ? data.snpSummary : []);
+          if (data.subsidiarySummary) setSubsidiarySummary(data.subsidiarySummary);
+          // Ambil jumlah item antrean posting PENDING (non-blocking)
+          fetch('/api/keuangan/posting-queue?status=PENDING', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((qData) => {
+              if (qData && typeof qData.pendingCount === 'number') {
+                setPendingQueueCount(qData.pendingCount);
+              }
+            })
+            .catch(() => {});
+        } else {
+          setLoadError(data.error || `Gagal memuat data BKU & ${terminology.planShort}.`);
         }
-        if (Array.isArray(data.availableFiscalYears)) {
-          setAvailableFiscalYears(data.availableFiscalYears);
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setLoadError('Tidak dapat terhubung ke server untuk memuat data keuangan.');
         }
-        if (Array.isArray(data.archivedYears)) {
-          setArchivedYears(data.archivedYears);
-        }
-        setBudgets(Array.isArray(data.budgets) ? data.budgets : []);
-        setEntries(Array.isArray(data.entries) ? data.entries : []);
-      } else {
-        setLoadError(data.error || 'Gagal memuat data Buku Kas Umum & RKAS.');
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      if (!controller.signal.aborted) {
-        setLoadError('Tidak dapat terhubung ke server untuk memuat data kas.');
-      }
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [fiscalYearFilter]);
+    },
+    [fiscalYearFilter, terminology.planShort]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -193,37 +265,45 @@ export default function KasRkasPage() {
     return () => window.clearTimeout(timer);
   }, [fiscalYearFilter, loadData]);
 
-  // Pos RKAS pada formulir BKU disesuaikan dengan tahun tanggal transaksi BKU
   const bkuEntryYear = useMemo(() => {
     const parsed = Number(String(bkuForm.entry_date || '').slice(0, 4));
     return Number.isFinite(parsed) && parsed >= 2000 ? parsed : currentFiscalYear;
   }, [bkuForm.entry_date, currentFiscalYear]);
 
-  const bkuBudgetOptions = useMemo(
-    () => budgets.filter((b) => b.fiscal_year === bkuEntryYear),
-    [budgets, bkuEntryYear]
+  const selectableBudgetsForBku = useMemo(() => {
+    return budgets.filter((b) => {
+      if (b.fiscal_year !== bkuEntryYear) return false;
+      if (permissions.canManageKomiteOnly && b.funding_source !== 'KOMITE') return false;
+      return true;
+    });
+  }, [budgets, bkuEntryYear, permissions.canManageKomiteOnly]);
+
+  const selectedBudgetForBku = useMemo(
+    () => budgets.find((b) => b.id === bkuForm.budget_plan_id) || null,
+    [budgets, bkuForm.budget_plan_id]
   );
 
-  const futureFiscalYears = useMemo(
-    () => availableFiscalYears.filter((yr) => yr > currentFiscalYear),
-    [availableFiscalYears, currentFiscalYear]
-  );
+  const guardrailPreview = useMemo(() => {
+    if (!selectedBudgetForBku || bkuForm.entry_type !== 'KELUAR' || bkuForm.amount <= 0) {
+      return null;
+    }
+    return evaluateBudgetGuardrail(
+      selectedBudgetForBku.allocated_amount,
+      selectedBudgetForBku.spent_amount,
+      bkuForm.amount
+    );
+  }, [selectedBudgetForBku, bkuForm.entry_type, bkuForm.amount]);
 
-  // Filter sisi klien (Sumber Dana, Jenis Transaksi, Kata Kunci) di atas data tahun anggaran terpilih
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return entries.filter((e) => {
       if (fundingSourceFilter !== 'ALL' && e.funding_source !== fundingSourceFilter) return false;
       if (entryTypeFilter !== 'ALL' && e.entry_type !== entryTypeFilter) return false;
-      if (!q) return true;
-      return (
-        (e.description || '').toLowerCase().includes(q) ||
-        (e.category || '').toLowerCase().includes(q) ||
-        (e.reference_no || '').toLowerCase().includes(q) ||
-        (e.funding_source || '').toLowerCase().includes(q) ||
-        (e.budget?.code || '').toLowerCase().includes(q) ||
-        (e.budget?.name || '').toLowerCase().includes(q)
-      );
+      if (q) {
+        const hay = `${e.description} ${e.category} ${e.reference_no || ''} ${e.budget?.code || ''} ${e.budget?.name || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
   }, [entries, fundingSourceFilter, entryTypeFilter, searchQuery]);
 
@@ -231,24 +311,20 @@ export default function KasRkasPage() {
     const q = searchQuery.trim().toLowerCase();
     return budgets.filter((b) => {
       if (fundingSourceFilter !== 'ALL' && b.funding_source !== fundingSourceFilter) return false;
-      if (!q) return true;
-      return (
-        (b.code || '').toLowerCase().includes(q) ||
-        (b.name || '').toLowerCase().includes(q) ||
-        (b.funding_source || '').toLowerCase().includes(q) ||
-        String(b.fiscal_year).includes(q)
-      );
+      if (q) {
+        const hay = `${b.code} ${b.name} ${b.notes || ''} ${getSnpLabel(b.snp_standard)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
   }, [budgets, fundingSourceFilter, searchQuery]);
 
-  // Ringkasan kas & pagu mengikuti filter aktif
-  const filteredSummary = useMemo(() => {
+  const summary = useMemo(() => {
     let totalIn = 0;
     let totalOut = 0;
     for (const e of filteredEntries) {
-      const amt = Number(e.amount || 0);
-      if (e.entry_type === 'MASUK') totalIn += amt;
-      else totalOut += amt;
+      if (e.entry_type === 'MASUK') totalIn += Number(e.amount || 0);
+      else totalOut += Number(e.amount || 0);
     }
     const totalBudget = filteredBudgets.reduce((s, b) => s + Number(b.allocated_amount || 0), 0);
     return {
@@ -259,41 +335,14 @@ export default function KasRkasPage() {
     };
   }, [filteredEntries, filteredBudgets]);
 
-  const isViewingArchive = useMemo(() => {
-    if (fiscalYearFilter === 'ARCHIVE') return true;
-    const yr = Number(fiscalYearFilter);
-    return Number.isInteger(yr) && yr < currentFiscalYear;
+  const activeClosingYear = useMemo(() => {
+    const parsed = Number(fiscalYearFilter);
+    return Number.isInteger(parsed) && parsed >= 2020 ? parsed : currentFiscalYear;
   }, [fiscalYearFilter, currentFiscalYear]);
 
-  const activePeriodLabel = useMemo(() => {
-    if (fiscalYearFilter === 'ACTIVE') return `Tahun Anggaran ${currentFiscalYear} (Aktif)`;
-    if (fiscalYearFilter === 'ARCHIVE') return `Semua Arsip (< ${currentFiscalYear})`;
-    if (fiscalYearFilter === 'ALL') return 'Semua Tahun (Aktif + Arsip)';
-    const yr = Number(fiscalYearFilter);
-    if (Number.isInteger(yr)) {
-      return yr < currentFiscalYear
-        ? `Arsip Tahun Anggaran ${yr}`
-        : `Tahun Anggaran ${yr}`;
-    }
-    return `Tahun Anggaran ${currentFiscalYear}`;
-  }, [fiscalYearFilter, currentFiscalYear]);
-
-  const hasActiveFilter =
-    fiscalYearFilter !== 'ACTIVE' ||
-    fundingSourceFilter !== 'ALL' ||
-    entryTypeFilter !== 'ALL' ||
-    searchQuery.trim().length > 0;
-
-  function resetAllFilters() {
-    setFiscalYearFilter('ACTIVE');
-    setFundingSourceFilter('ALL');
-    setEntryTypeFilter('ALL');
-    setSearchQuery('');
-  }
-
-  async function handleAddBku(e: FormEvent) {
+  async function handleCreateCashbook(e: FormEvent) {
     e.preventDefault();
-    if (saving) return;
+    if (saving || !permissions.canManageAny) return;
     setSaving(true);
     try {
       const res = await fetch('/api/keuangan/kas-rkas', {
@@ -302,769 +351,720 @@ export default function KasRkasPage() {
         body: JSON.stringify({
           action: 'CREATE_CASHBOOK',
           ...bkuForm,
+          funding_source: permissions.canManageKomiteOnly ? 'KOMITE' : bkuForm.funding_source,
           budget_plan_id: bkuForm.budget_plan_id || null,
           amount: Number(bkuForm.amount),
+          tax_amount: bkuForm.tax_type === 'NONE' ? 0 : Number(bkuForm.tax_amount),
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) showToast(data.error || 'Gagal mencatat BKU.', 'err');
-      else {
-        const entryYear = Number(bkuForm.entry_date.slice(0, 4));
-        const archivedHint =
-          entryYear < currentFiscalYear
-            ? ` (masuk kategori Arsip Tahun ${entryYear})`
-            : '';
-        showToast(`Transaksi Buku Kas Umum berhasil dicatat${archivedHint}.`);
-        setBkuForm((p) => ({ ...p, description: '', amount: 0, reference_no: '', receipt_url: '' }));
-        await loadData(fiscalYearFilter);
+      if (!res.ok) {
+        showToast(data.error || 'Gagal mencatat transaksi BKU.', 'err');
+        return;
       }
-    } catch {
-      showToast('Terjadi kesalahan jaringan saat mencatat BKU.', 'err');
+      showToast('Transaksi BKU berhasil dicatat.');
+      setBkuForm((prev) => ({
+        ...prev,
+        description: '',
+        amount: 0,
+        reference_no: '',
+        receipt_url: '',
+        tax_type: 'NONE',
+        tax_amount: 0,
+        tax_ntpn: '',
+        confirm_over_budget: false,
+      }));
+      await loadData(fiscalYearFilter);
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleAddRkas(e: FormEvent) {
+  async function handleCreateBudget(e: FormEvent) {
     e.preventDefault();
-    if (saving) return;
+    if (saving || !permissions.canManageAny) return;
     setSaving(true);
     try {
+      const qSum =
+        Number(budgetForm.q1_plan) +
+        Number(budgetForm.q2_plan) +
+        Number(budgetForm.q3_plan) +
+        Number(budgetForm.q4_plan);
+      const effectiveAllocated =
+        Number(budgetForm.allocated_amount) > 0 ? Number(budgetForm.allocated_amount) : qSum;
+
       const res = await fetch('/api/keuangan/kas-rkas', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'CREATE_BUDGET',
-          ...rkasForm,
-          fiscal_year: Number(rkasForm.fiscal_year),
-          allocated_amount: Number(rkasForm.allocated_amount),
+          ...budgetForm,
+          funding_source: permissions.canManageKomiteOnly ? 'KOMITE' : budgetForm.funding_source,
+          allocated_amount: effectiveAllocated,
+          q1_plan: Number(budgetForm.q1_plan),
+          q2_plan: Number(budgetForm.q2_plan),
+          q3_plan: Number(budgetForm.q3_plan),
+          q4_plan: Number(budgetForm.q4_plan),
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) showToast(data.error || 'Gagal menambah pos anggaran.', 'err');
-      else {
-        const archivedHint =
-          Number(rkasForm.fiscal_year) < currentFiscalYear
-            ? ` (masuk kategori Arsip Tahun ${rkasForm.fiscal_year})`
-            : '';
-        showToast(`Pos anggaran BOS/RKAS berhasil ditambahkan${archivedHint}.`);
-        setRkasForm((p) => ({ ...p, code: '', name: '', allocated_amount: 0, notes: '' }));
-        await loadData(fiscalYearFilter);
+      if (!res.ok) {
+        showToast(data.error || `Gagal menambah pos ${terminology.planShort}.`, 'err');
+        return;
       }
-    } catch {
-      showToast('Terjadi kesalahan jaringan saat menambah pos anggaran.', 'err');
+      showToast(`Pos anggaran ${terminology.planShort} berhasil disimpan.`);
+      setBudgetForm((prev) => ({
+        ...prev,
+        code: '',
+        name: '',
+        allocated_amount: 0,
+        q1_plan: 0,
+        q2_plan: 0,
+        q3_plan: 0,
+        q4_plan: 0,
+        notes: '',
+      }));
+      await loadData(fiscalYearFilter);
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDeleteEntry(entry: CashbookRow) {
-    if (deletingId) return;
     setDeletingId(entry.id);
     try {
-      const res = await fetch(
-        `/api/keuangan/kas-rkas?id=${encodeURIComponent(entry.id)}&target=entry`,
-        { method: 'DELETE' }
-      );
+      const res = await fetch(`/api/keuangan/kas-rkas?id=${encodeURIComponent(entry.id)}`, {
+        method: 'DELETE',
+      });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setConfirmDeleteEntry(null);
-        showToast('Entri Buku Kas Umum berhasil dihapus.');
-        await loadData(fiscalYearFilter);
-      } else {
-        showToast(data.error || 'Gagal menghapus entri BKU.', 'err');
+      if (!res.ok) {
+        showToast(data.error || 'Gagal menghapus transaksi BKU.', 'err');
+        return;
       }
-    } catch {
-      showToast('Terjadi kesalahan jaringan saat menghapus entri BKU.', 'err');
+      showToast('Entri BKU berhasil dihapus.');
+      setConfirmDeleteEntry(null);
+      await loadData(fiscalYearFilter);
     } finally {
       setDeletingId(null);
     }
   }
 
-  function handleExportExcel() {
-    const bkuRows = filteredEntries.map((e) => [
-      e.entry_date,
-      e.fiscal_year || Number(e.entry_date.slice(0, 4)),
-      e.entry_type,
-      e.funding_source,
-      e.category,
-      e.description,
-      e.budget ? `${e.budget.code} - ${e.budget.name}` : '-',
-      e.entry_type === 'MASUK' ? Number(e.amount) : 0,
-      e.entry_type === 'KELUAR' ? Number(e.amount) : 0,
-      e.reference_no || '-',
-    ]);
-    const ws1 = XLSX.utils.aoa_to_sheet([
-      [
-        'Tanggal',
-        'Tahun Anggaran',
-        'Jenis',
-        'Sumber Dana',
-        'Kategori',
-        'Uraian',
-        'Pos RKAS',
-        'Debet (Masuk)',
-        'Kredit (Keluar)',
-        'No. Bukti',
-      ],
-      ...bkuRows,
-    ]);
-    const rkasRows = filteredBudgets.map((b) => [
-      b.fiscal_year,
-      b.is_archived ? 'Arsip' : 'Aktif',
-      b.funding_source,
-      b.code,
-      b.name,
-      Number(b.allocated_amount),
-      Number(b.spent_amount),
-      Number(b.remaining_amount),
-      `${b.absorption_pct}%`,
-    ]);
-    const ws2 = XLSX.utils.aoa_to_sheet([
-      ['Tahun', 'Status', 'Sumber Dana', 'Kode', 'Pos Anggaran', 'Pagu', 'Realisasi', 'Sisa', 'Serapan'],
-      ...rkasRows,
-    ]);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws1, 'Buku Kas Umum');
-    XLSX.utils.book_append_sheet(wb, ws2, 'Realisasi RKAS');
-    const yearSlug =
-      fiscalYearFilter === 'ACTIVE' ? String(currentFiscalYear) : fiscalYearFilter.toLowerCase();
-    XLSX.writeFile(wb, `Laporan_BKU_RKAS_${yearSlug}_${getTodayWibIso()}.xlsx`);
+  async function handleDeleteBudget(budget: BudgetRow) {
+    if (deletingId) return;
+    setDeletingId(budget.id);
+    try {
+      const res = await fetch(
+        `/api/keuangan/kas-rkas?id=${encodeURIComponent(budget.id)}&target=budget`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || `Gagal menghapus pos ${terminology.planShort}.`, 'err');
+        return;
+      }
+      showToast(`Pos ${terminology.planShort} [${budget.code}] berhasil dihapus.`);
+      await loadData(fiscalYearFilter);
+    } finally {
+      setDeletingId(null);
+    }
   }
 
-  async function handleExportPdf() {
-    if (exportingPdf) return;
+  async function handleSaveSpjChecklist() {
+    if (!spjModalEntry || savingSpj) return;
+    setSavingSpj(true);
+    try {
+      const res = await fetch('/api/keuangan/kas-rkas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'UPDATE_SPJ_CHECKLIST',
+          entry_id: spjModalEntry.id,
+          spj_checklist: spjDraft,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Gagal menyimpan checklist SPJ.', 'err');
+        return;
+      }
+      showToast('Checklist kelengkapan SPJ berhasil diperbarui.');
+      setSpjModalEntry(null);
+      await loadData(fiscalYearFilter);
+    } finally {
+      setSavingSpj(false);
+    }
+  }
+
+  async function handleMarkTaxPaid(entryId: string, ntpn: string, paidDate: string) {
+    const res = await fetch('/api/keuangan/kas-rkas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'UPDATE_TAX_STATUS',
+        entry_id: entryId,
+        tax_status: 'SUDAH_SETOR',
+        tax_ntpn: ntpn || null,
+        tax_paid_date: paidDate,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.error || 'Gagal memperbarui status setor pajak.', 'err');
+      return;
+    }
+    showToast('Status penyetoran pajak & checklist bukti pajak berhasil diperbarui.');
+    await loadData(fiscalYearFilter);
+  }
+
+  async function handleCloseMonth(payload: {
+    fiscal_year: number;
+    month: number;
+    funding_source: string;
+    notes: string;
+  }) {
+    const res = await fetch('/api/keuangan/kas-rkas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'CLOSE_MONTH', ...payload }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.error || 'Gagal menutup buku bulanan.', 'err');
+      return;
+    }
+    showToast('Tutup Buku Bulanan disahkan, terkunci, dan kode QR Verifikasi telah diterbitkan.');
+    await loadData(fiscalYearFilter);
+  }
+
+  async function handleReopenMonth(closingId: string, reason: string) {
+    const res = await fetch('/api/keuangan/kas-rkas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'REOPEN_MONTH',
+        closing_id: closingId,
+        reason,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.error || 'Gagal membuka kunci tutup buku.', 'err');
+      return;
+    }
+    showToast('Kunci Tutup Buku berhasil dibuka kembali dan tercatat di Audit Log.');
+    await loadData(fiscalYearFilter);
+  }
+
+  async function handleSyncToSarpras() {
+    if (!sarprasModalEntry || savingSarpras || sarprasForm.name.trim().length < 2) return;
+    setSavingSarpras(true);
+    try {
+      const res = await fetch('/api/keuangan/kas-rkas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'SYNC_TO_SARPRAS',
+          entry_id: sarprasModalEntry.id,
+          ...sarprasForm,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Gagal mencatat aset ke Inventaris Sarpras.', 'err');
+        return;
+      }
+      showToast(`Aset "${sarprasForm.name}" berhasil dicatat ke Inventaris Sarpras.`);
+      setSarprasModalEntry(null);
+      await loadData(fiscalYearFilter);
+    } finally {
+      setSavingSarpras(false);
+    }
+  }
+
+  function handleExportExcel() {
+    const wb = XLSX.utils.book_new();
+    const bkuSheetData = filteredEntries.map((e, i) => ({
+      No: i + 1,
+      Tanggal: e.entry_date,
+      Jenis: e.entry_type,
+      'Sumber Dana': getFundingSourceLabel(e.funding_source, terminology),
+      Kanal: e.payment_channel,
+      [`Pos ${terminology.planShort}`]: e.budget ? `${e.budget.code} - ${e.budget.name}` : '-',
+      Kategori: e.category,
+      Uraian: e.description,
+      'Masuk (Rp)': e.entry_type === 'MASUK' ? e.amount : 0,
+      'Keluar (Rp)': e.entry_type === 'KELUAR' ? e.amount : 0,
+      'Jenis Pajak': e.tax_type,
+      'Nominal Pajak (Rp)': e.tax_amount,
+      'Status Pajak': e.tax_status,
+      'Kesiapan SPJ': e.entry_type === 'KELUAR' ? `${e.spj_readiness.completed}/${e.spj_readiness.total}` : '-',
+      'No. Ref': e.reference_no || '-',
+    }));
+    const rkamSheetData = filteredBudgets.map((b, i) => ({
+      No: i + 1,
+      'Tahun Anggaran': b.fiscal_year,
+      Kode: b.code,
+      'Nama Pos Anggaran': b.name,
+      'Sumber Dana': getFundingSourceLabel(b.funding_source, terminology),
+      '8 SNP': getSnpLabel(b.snp_standard),
+      'Komponen BOS/BOSP': b.bos_component || '-',
+      'Pagu (Rp)': b.allocated_amount,
+      'Tahap 1 (TW1+TW2)': b.stage1_plan,
+      'Tahap 2 (TW3+TW4)': b.stage2_plan,
+      'Realisasi (Rp)': b.spent_amount,
+      'Sisa Pagu (Rp)': b.remaining_amount,
+      'Serapan (%)': b.absorption_pct,
+    }));
+
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(bkuSheetData), 'BKU');
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(rkamSheetData),
+      terminology.planShort
+    );
+    XLSX.writeFile(wb, `BKU-${terminology.planShort}-${fiscalYearFilter}.xlsx`);
+  }
+
+  function handleExportPdf() {
     setExportingPdf(true);
     try {
-      const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
-        import('jspdf'),
-        import('jspdf-autotable'),
-      ]);
-
       const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-      const pageWidth = doc.internal.pageSize.getWidth();
-      const printedAt = new Date().toLocaleString('id-ID', {
-        timeZone: 'Asia/Jakarta',
-        day: '2-digit',
-        month: 'long',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-
-      // Header Laporan
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(13);
-      doc.setTextColor(15, 23, 42);
-      doc.text('LAPORAN BUKU KAS UMUM (BKU) & REALISASI ANGGARAN BOS / RKAS', 14, 14);
-
+      doc.text(
+        `${institution.name.toUpperCase()} — ${terminology.modulePageTitle.toUpperCase()}`,
+        14,
+        15
+      );
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      doc.setTextColor(71, 85, 105);
-      const filterParts = [
-        `Periode: ${activePeriodLabel}`,
-        `Sumber Dana: ${fundingSourceFilter === 'ALL' ? 'Semua' : fundingSourceFilter}`,
-        `Jenis Transaksi: ${
-          entryTypeFilter === 'ALL'
-            ? 'Semua'
-            : entryTypeFilter === 'MASUK'
-            ? 'Kas Masuk'
-            : 'Kas Keluar'
-        }`,
-      ];
-      if (searchQuery.trim()) {
-        filterParts.push(`Kata Kunci: "${searchQuery.trim()}"`);
-      }
-      doc.text(filterParts.join('  |  '), 14, 20);
-      doc.text(`Dicetak: ${printedAt} WIB`, pageWidth - 14, 20, { align: 'right' });
+      doc.setFontSize(9);
+      doc.text(
+        `Acuan: ${terminology.externalSystemLabel} • Filter Tahun: ${fiscalYearFilter} • Saldo Kas: ${formatRupiah(summary.balance)}`,
+        14,
+        21
+      );
 
-      // Ringkasan Keuangan (sesuai filter aktif)
       autoTable(doc, {
-        startY: 24,
+        startY: 26,
         theme: 'grid',
-        styles: { fontSize: 8.5, cellPadding: 2.5 },
-        headStyles: { fillColor: [6, 95, 70], textColor: 255, fontStyle: 'bold' },
-        head: [['Total Kas Masuk', 'Total Kas Keluar', 'Saldo Kas (Surplus/Defisit)', 'Total Pagu RKAS / BOS']],
-        body: [
+        headStyles: { fillColor: [6, 95, 70], textColor: 255, fontSize: 8 },
+        bodyStyles: { fontSize: 7.5 },
+        head: [
           [
-            formatRupiah(filteredSummary.totalIn),
-            formatRupiah(filteredSummary.totalOut),
-            formatRupiah(filteredSummary.balance),
-            formatRupiah(filteredSummary.totalBudget),
+            'Tanggal',
+            'Sumber Dana',
+            'Kanal',
+            `Pos ${terminology.planShort}`,
+            'Uraian',
+            'Masuk',
+            'Keluar',
+            'Pajak',
+            'SPJ',
           ],
         ],
+        body: filteredEntries.map((e) => [
+          e.entry_date,
+          getFundingSourceLabel(e.funding_source, terminology),
+          e.payment_channel,
+          e.budget ? e.budget.code : '-',
+          e.description,
+          e.entry_type === 'MASUK' ? formatRupiah(e.amount) : '-',
+          e.entry_type === 'KELUAR' ? formatRupiah(e.amount) : '-',
+          e.tax_type !== 'NONE' ? `${e.tax_type} (${formatRupiah(e.tax_amount)})` : '-',
+          e.entry_type === 'KELUAR' ? `${e.spj_readiness.completed}/${e.spj_readiness.total}` : '-',
+        ]),
       });
 
-      const afterSummaryY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 42;
-
-      // Bagian 1: Buku Kas Umum (BKU)
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(10);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`1. Buku Kas Umum (${filteredEntries.length} transaksi)`, 14, afterSummaryY + 7);
-
-      autoTable(doc, {
-        startY: afterSummaryY + 10,
-        theme: 'striped',
-        styles: { fontSize: 7.5, cellPadding: 2, overflow: 'linebreak' },
-        headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
-        columnStyles: {
-          0: { cellWidth: 22 },
-          1: { cellWidth: 16 },
-          2: { cellWidth: 20 },
-          3: { cellWidth: 26 },
-          6: { halign: 'right', cellWidth: 30 },
-          7: { halign: 'right', cellWidth: 30 },
-        },
-        head: [['Tanggal', 'Jenis', 'Sumber', 'Kategori', 'Uraian & Pos RKAS', 'No. Bukti', 'Debet (Masuk)', 'Kredit (Keluar)']],
-        body:
-          filteredEntries.length > 0
-            ? [
-                ...filteredEntries.map((e) => [
-                  e.entry_date,
-                  e.entry_type,
-                  e.funding_source,
-                  e.category,
-                  e.budget ? `${e.description}\n[RKAS: ${e.budget.code} - ${e.budget.name}]` : e.description,
-                  e.reference_no || '-',
-                  e.entry_type === 'MASUK' ? formatRupiah(Number(e.amount)) : '-',
-                  e.entry_type === 'KELUAR' ? formatRupiah(Number(e.amount)) : '-',
-                ]),
-                [
-                  '',
-                  '',
-                  '',
-                  '',
-                  'TOTAL',
-                  '',
-                  formatRupiah(filteredSummary.totalIn),
-                  formatRupiah(filteredSummary.totalOut),
-                ],
-              ]
-            : [['-', '-', '-', '-', 'Tidak ada data transaksi BKU sesuai filter aktif.', '-', '-', '-']],
-      });
-
-      const afterBkuY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 100;
-      const rkasStartY = afterBkuY + 10 > doc.internal.pageSize.getHeight() - 35 ? (doc.addPage(), 16) : afterBkuY + 10;
-
-      // Bagian 2: Anggaran BOS & RKAS
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(10);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`2. Realisasi Anggaran BOS & RKAS (${filteredBudgets.length} pos anggaran)`, 14, rkasStartY);
-
-      const totalSpent = filteredBudgets.reduce((s, b) => s + Number(b.spent_amount || 0), 0);
-      const totalRemaining = filteredBudgets.reduce((s, b) => s + Number(b.remaining_amount || 0), 0);
-      const overallPct =
-        filteredSummary.totalBudget > 0
-          ? Math.min(100, Math.round((totalSpent / filteredSummary.totalBudget) * 100))
-          : 0;
-
-      autoTable(doc, {
-        startY: rkasStartY + 3,
-        theme: 'striped',
-        styles: { fontSize: 7.5, cellPadding: 2, overflow: 'linebreak' },
-        headStyles: { fillColor: [6, 95, 70], textColor: 255, fontStyle: 'bold' },
-        columnStyles: {
-          0: { cellWidth: 16, halign: 'center' },
-          1: { cellWidth: 22 },
-          2: { cellWidth: 22 },
-          4: { halign: 'right', cellWidth: 32 },
-          5: { halign: 'right', cellWidth: 32 },
-          6: { halign: 'right', cellWidth: 32 },
-          7: { halign: 'center', cellWidth: 20 },
-        },
-        head: [['Tahun', 'Sumber Dana', 'Kode', 'Nama Pos Anggaran', 'Pagu', 'Realisasi', 'Sisa', 'Serapan']],
-        body:
-          filteredBudgets.length > 0
-            ? [
-                ...filteredBudgets.map((b) => [
-                  String(b.fiscal_year),
-                  b.funding_source,
-                  b.code,
-                  b.name,
-                  formatRupiah(Number(b.allocated_amount)),
-                  formatRupiah(Number(b.spent_amount)),
-                  formatRupiah(Number(b.remaining_amount)),
-                  `${b.absorption_pct}%`,
-                ]),
-                [
-                  '',
-                  '',
-                  '',
-                  'TOTAL ANGGARAN',
-                  formatRupiah(filteredSummary.totalBudget),
-                  formatRupiah(totalSpent),
-                  formatRupiah(totalRemaining),
-                  `${overallPct}%`,
-                ],
-              ]
-            : [['-', '-', '-', 'Tidak ada data pos anggaran BOS/RKAS sesuai filter aktif.', '-', '-', '-', '-']],
-      });
-
-      // Nomor halaman di footer setiap halaman
-      const totalPages = doc.getNumberOfPages();
-      for (let i = 1; i <= totalPages; i += 1) {
-        doc.setPage(i);
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.setTextColor(100, 116, 139);
-        doc.text(
-          `SiM-M — Buku Kas Umum & RKAS (${activePeriodLabel})`,
-          14,
-          doc.internal.pageSize.getHeight() - 7
-        );
-        doc.text(
-          `Halaman ${i} / ${totalPages}`,
-          pageWidth - 14,
-          doc.internal.pageSize.getHeight() - 7,
-          { align: 'right' }
-        );
-      }
-
-      const yearSlug =
-        fiscalYearFilter === 'ACTIVE' ? String(currentFiscalYear) : fiscalYearFilter.toLowerCase();
-      doc.save(`Laporan_BKU_RKAS_${yearSlug}_${getTodayWibIso()}.pdf`);
-      showToast('Laporan PDF Buku Kas Umum & RKAS berhasil diunduh.');
-    } catch {
-      showToast('Gagal mengekspor laporan PDF. Silakan coba lagi.', 'err');
+      doc.save(`Laporan-BKU-${terminology.planShort}-${fiscalYearFilter}.pdf`);
     } finally {
       setExportingPdf(false);
     }
   }
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6 min-w-0">
+    <div className="space-y-6">
+      {/* Header Dinamis RKAM / RKAS */}
+      <div className="glass-card rounded-3xl p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+              <Landmark className="w-3.5 h-3.5" />
+              {terminology.planShort} • {terminology.grantShort}
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-[11px] font-semibold">
+              Acuan: {terminology.externalSystemLabel}
+            </span>
+            {permissions.canManageKomiteOnly && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Akses Kelola: Khusus Dana Komite ({terminology.grantShort} Read-Only)
+              </span>
+            )}
+          </div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+            {terminology.modulePageTitle}
+          </h1>
+          <p className="text-xs text-slate-600">
+            {terminology.planFull} berbasis 8 SNP, Buku Pembantu Kas/Bank/Pajak, Checklist SPJ, dan
+            Tutup Buku Bulanan ber-QR Verifikasi.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadData(fiscalYearFilter)}
+            className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Muat Ulang
+          </button>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 inline-flex items-center gap-1.5"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            Excel ({terminology.planShort})
+          </button>
+          <button
+            type="button"
+            disabled={exportingPdf}
+            onClick={handleExportPdf}
+            className="px-3 py-2 rounded-xl bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 inline-flex items-center gap-1.5 disabled:opacity-60"
+          >
+            {exportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5" />
+            )}
+            Cetak PDF BKU
+          </button>
+        </div>
+      </div>
+
       {toast && (
         <div
-          className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center gap-2 ${
+          className={`rounded-2xl px-4 py-3 text-xs font-semibold flex items-center justify-between gap-2 ${
             toast.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-900'
+              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border border-rose-200 text-rose-800'
           }`}
         >
-          {toast.type === 'ok' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          )}
-          <span>{toast.text}</span>
+          <span className="flex items-center gap-2">
+            {toast.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            {toast.text}
+          </span>
+          <button type="button" onClick={() => setToast(null)}>
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
-      {/* Ringkasan Arus Kas (mengikuti filter aktif) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {loadError && (
+        <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-xs text-rose-800 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          {loadError}
+        </div>
+      )}
+
+      {/* Ringkasan KPI Utama */}
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3.5">
         <div className="glass-card rounded-2xl p-4">
-          <p className="text-[11px] font-semibold text-slate-500">Total Kas Masuk</p>
-          <p className="text-base sm:text-lg font-black text-emerald-700 mt-0.5 tabular-nums">
-            {formatRupiah(filteredSummary.totalIn)}
+          <p className="text-[11px] font-semibold text-slate-500">Total Pagu {terminology.planShort}</p>
+          <p className="text-lg font-extrabold text-slate-900 mt-1">
+            {formatRupiah(summary.totalBudget)}
           </p>
         </div>
         <div className="glass-card rounded-2xl p-4">
-          <p className="text-[11px] font-semibold text-slate-500">Total Kas Keluar</p>
-          <p className="text-base sm:text-lg font-black text-rose-600 mt-0.5 tabular-nums">
-            {formatRupiah(filteredSummary.totalOut)}
+          <p className="text-[11px] font-semibold text-emerald-700">Total Penerimaan</p>
+          <p className="text-lg font-extrabold text-emerald-700 mt-1">
+            {formatRupiah(summary.totalIn)}
           </p>
         </div>
         <div className="glass-card rounded-2xl p-4">
-          <p className="text-[11px] font-semibold text-slate-500">Saldo Kas (Surplus/Defisit)</p>
-          <p className="text-base sm:text-lg font-black text-slate-900 mt-0.5 tabular-nums">
-            {formatRupiah(filteredSummary.balance)}
+          <p className="text-[11px] font-semibold text-rose-700">Total Pengeluaran</p>
+          <p className="text-lg font-extrabold text-rose-700 mt-1">
+            {formatRupiah(summary.totalOut)}
+          </p>
+        </div>
+        <div className="glass-card rounded-2xl p-4 border border-emerald-200/80 bg-emerald-50/40">
+          <p className="text-[11px] font-semibold text-emerald-800">Saldo Kas Umum</p>
+          <p className="text-lg font-extrabold text-emerald-900 mt-1">
+            {formatRupiah(summary.balance)}
           </p>
         </div>
         <div className="glass-card rounded-2xl p-4">
-          <p className="text-[11px] font-semibold text-slate-500">Total Pagu RKAS / BOS</p>
-          <p className="text-base sm:text-lg font-black text-indigo-700 mt-0.5 tabular-nums">
-            {formatRupiah(filteredSummary.totalBudget)}
+          <p className="text-[11px] font-semibold text-amber-700">Pajak Belum Setor</p>
+          <p className="text-lg font-extrabold text-amber-700 mt-1">
+            {formatRupiah(subsidiarySummary.pajak.totalUnpaid)}
+          </p>
+          <p className="text-[10px] text-slate-500">{subsidiarySummary.pajak.unpaidCount} transaksi</p>
+        </div>
+        <div className="glass-card rounded-2xl p-4">
+          <p className="text-[11px] font-semibold text-indigo-700">Kesiapan Audit SPJ</p>
+          <p className="text-lg font-extrabold text-indigo-700 mt-1">
+            {subsidiarySummary.spj.readinessPct}%
+          </p>
+          <p className="text-[10px] text-slate-500">
+            {subsidiarySummary.spj.completeCount}/{subsidiarySummary.spj.totalExpenseEntries} lengkap
           </p>
         </div>
       </div>
 
-      <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
-              <Landmark className="w-5 h-5 text-emerald-700 shrink-0" />
-              <span>Buku Kas Umum (BKU) &amp; Anggaran BOS / RKAS</span>
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Pencatatan arus kas masuk/keluar operasional, serapan anggaran BOS/RKAS per tahun anggaran, dan ekspor laporan keuangan formal.
-            </p>
+      {/* Bar Filter Global & Navigasi 4 Tab */}
+      <div className="glass-card rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'BKU', label: 'Buku Kas Umum (BKU)', icon: BookOpen },
+                { id: 'RKAM', label: `Pos ${terminology.planShort} & 8 SNP`, icon: Landmark },
+                { id: 'PEMBANTU', label: 'Buku Pembantu (Kas/Bank/Pajak)', icon: Receipt },
+                { id: 'CLOSING', label: 'Tutup Buku Bulanan', icon: Lock },
+                { id: 'QUEUE', label: 'Antrean Posting BKU', icon: Inbox },
+                { id: 'AUDIT', label: 'Transparansi, Analitik & Audit', icon: Globe },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition ${
+                    tab === item.id
+                      ? 'bg-emerald-700 text-white shadow-sm'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {item.label}
+                  {item.id === 'QUEUE' && pendingQueueCount > 0 && (
+                    <span className="ml-1 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold">
+                      {pendingQueueCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
+
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={loading || exportingPdf}
-              onClick={() => void handleExportPdf()}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition"
-            >
-              {exportingPdf ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <FileDown className="w-3.5 h-3.5" />
-              )}
-              <span>Ekspor PDF</span>
-            </button>
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleExportExcel}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Ekspor XLSX</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadData(fiscalYearFilter)}
-              aria-label="Segarkan data kas dan RKAS"
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-        </div>
-
-        {/* Tabulasi */}
-        <div
-          role="tablist"
-          aria-label="Menu Buku Kas Umum dan RKAS"
-          className="flex flex-nowrap items-center gap-2 overflow-x-auto border-b border-slate-200 pb-3 -mx-1 px-1 no-scrollbar"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'BKU'}
-            onClick={() => setTab('BKU')}
-            className={`min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition ${
-              tab === 'BKU'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-600 hover:border-emerald-300'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5 shrink-0" /> Buku Kas Umum ({filteredEntries.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'RKAS'}
-            onClick={() => setTab('RKAS')}
-            className={`min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition ${
-              tab === 'RKAS'
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-600 hover:border-emerald-300'
-            }`}
-          >
-            <Landmark className="w-3.5 h-3.5 shrink-0" /> Anggaran BOS &amp; RKAS ({filteredBudgets.length})
-          </button>
-        </div>
-
-        {/* Toolbar Filter Tahun Anggaran (termasuk Arsip), Sumber Dana, Jenis, & Pencarian */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
-          <div className="lg:col-span-3 min-w-0">
-            <label htmlFor="filter-fiscal-year" className={LABEL_CLASS}>
-              Tahun Anggaran / Arsip
-            </label>
             <select
-              id="filter-fiscal-year"
               value={fiscalYearFilter}
               onChange={(e) => setFiscalYearFilter(e.target.value)}
-              className={INPUT_CLASS}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
             >
               <option value="ACTIVE">Tahun Aktif ({currentFiscalYear})</option>
-              {futureFiscalYears.map((yr) => (
+              <option value="ALL">Semua Tahun</option>
+              {archivedYears.length > 0 && (
+                <option value="ARCHIVE">Arsip Tahun Lalu ({archivedYears.length})</option>
+              )}
+              {availableFiscalYears.map((yr) => (
                 <option key={yr} value={String(yr)}>
                   Tahun Anggaran {yr}
                 </option>
               ))}
-              {archivedYears.length > 0 && (
-                <optgroup label="Arsip Tahun Sebelumnya">
-                  <option value="ARCHIVE">Semua Arsip (&lt; {currentFiscalYear})</option>
-                  {archivedYears.map((yr) => (
-                    <option key={yr} value={String(yr)}>
-                      Arsip Tahun {yr}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <option value="ALL">Semua Tahun (Aktif + Arsip)</option>
             </select>
-          </div>
 
-          <div className="lg:col-span-2 min-w-0">
-            <label htmlFor="filter-funding-source" className={LABEL_CLASS}>
-              Sumber Dana
-            </label>
             <select
-              id="filter-funding-source"
               value={fundingSourceFilter}
               onChange={(e) => setFundingSourceFilter(e.target.value)}
-              className={INPUT_CLASS}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
             >
-              <option value="ALL">Semua Sumber</option>
-              <option value="BOS">Dana BOS</option>
-              <option value="KOMITE">Dana Komite</option>
-              <option value="YAYASAN">Dana Yayasan</option>
-              <option value="LAINNYA">Lainnya</option>
+              <option value="ALL">Semua Sumber Dana</option>
+              {terminology.fundingSources.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.label}
+                </option>
+              ))}
             </select>
-          </div>
 
-          {tab === 'BKU' && (
-            <div className="lg:col-span-2 min-w-0">
-              <label htmlFor="filter-entry-type" className={LABEL_CLASS}>
-                Jenis Transaksi
-              </label>
-              <select
-                id="filter-entry-type"
-                value={entryTypeFilter}
-                onChange={(e) => setEntryTypeFilter(e.target.value as 'ALL' | 'MASUK' | 'KELUAR')}
-                className={INPUT_CLASS}
-              >
-                <option value="ALL">Semua Jenis</option>
-                <option value="MASUK">Kas Masuk</option>
-                <option value="KELUAR">Kas Keluar</option>
-              </select>
-            </div>
-          )}
-
-          <div className={`${tab === 'BKU' ? 'lg:col-span-5' : 'lg:col-span-7'} min-w-0`}>
-            <label htmlFor="filter-search-kas" className={LABEL_CLASS}>
-              Pencarian
-            </label>
-            <div className="flex gap-2">
-              <div className="relative flex-1 min-w-0">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            {(tab === 'BKU' || tab === 'RKAM') && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
-                  id="filter-search-kas"
-                  type="search"
+                  type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={
-                    tab === 'BKU'
-                      ? 'Cari uraian, kategori, no. bukti, atau pos RKAS...'
-                      : 'Cari kode atau nama pos anggaran...'
-                  }
-                  className={`${INPUT_CLASS} pl-9`}
+                  placeholder="Cari uraian / kode pos..."
+                  className="rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs w-48"
                 />
               </div>
-              {hasActiveFilter && (
-                <button
-                  type="button"
-                  onClick={resetAllFilters}
-                  title="Reset filter ke tahun aktif"
-                  aria-label="Reset filter"
-                  className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 shrink-0 transition"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+            )}
+
+            {(fundingSourceFilter !== 'ALL' || entryTypeFilter !== 'ALL' || searchQuery) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFundingSourceFilter('ALL');
+                  setEntryTypeFilter('ALL');
+                  setSearchQuery('');
+                }}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-600 hover:bg-slate-50 inline-flex items-center gap-1"
+              >
+                <RotateCcw className="w-3 h-3" /> Reset
+              </button>
+            )}
           </div>
         </div>
+      </div>
 
-        {/* Banner Informasi Mode Arsip */}
-        {isViewingArchive && (
-          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Archive className="w-4 h-4 text-amber-700 shrink-0" />
-              <span>
-                Menampilkan data <strong>{activePeriodLabel}</strong>. Data tahun sebelumnya tersimpan sebagai arsip dan tidak ditampilkan secara default.
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setFiscalYearFilter('ACTIVE')}
-              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 transition"
-            >
-              Kembali ke Tahun Aktif ({currentFiscalYear})
-            </button>
-          </div>
-        )}
+      {/* TAB 1: BUKU KAS UMUM (BKU) */}
+      {tab === 'BKU' && (
+        <div className="space-y-5">
+          {permissions.canManageAny && (
+            <form onSubmit={handleCreateCashbook} className="glass-card rounded-2xl p-5 space-y-4">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Plus className="w-4 h-4 text-emerald-700" />
+                Catat Transaksi Buku Kas Umum (BKU)
+              </h2>
 
-        {loadError && (
-          <div
-            role="alert"
-            className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex flex-wrap items-center justify-between gap-2"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-              <span>{loadError}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => void loadData(fiscalYearFilter)}
-              className="min-h-[34px] px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
-            >
-              Coba Lagi
-            </button>
-          </div>
-        )}
-
-        {tab === 'BKU' ? (
-          <div className="space-y-4 text-xs">
-            {/* Formulir Tambah Buku Kas Umum */}
-            <form
-              onSubmit={handleAddBku}
-              className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-slate-900">Tambah Transaksi Buku Kas Umum</h2>
-                <span className="text-[11px] font-semibold text-slate-500">
-                  Melekat pada Tahun Anggaran: <strong className="text-emerald-700">{bkuEntryYear}</strong>
-                </span>
-              </div>
-
-              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <div>
-                  <label htmlFor="bku-entry-date" className={LABEL_CLASS}>
-                    Tanggal Transaksi <span className="text-rose-600">*</span>
-                  </label>
+                  <label className={LABEL_CLASS}>Tanggal Transaksi</label>
                   <input
-                    id="bku-entry-date"
                     type="date"
                     required
                     value={bkuForm.entry_date}
-                    onChange={(e) => {
-                      const nextDate = e.target.value;
-                      const nextYr = Number(nextDate.slice(0, 4));
-                      setBkuForm((prev) => ({
-                        ...prev,
-                        entry_date: nextDate,
-                        budget_plan_id:
-                          prev.budget_plan_id &&
-                          !budgets.some(
-                            (b) => b.id === prev.budget_plan_id && b.fiscal_year === nextYr
-                          )
-                            ? ''
-                            : prev.budget_plan_id,
-                      }));
-                    }}
+                    onChange={(e) => setBkuForm({ ...bkuForm, entry_date: e.target.value })}
                     className={INPUT_CLASS}
                   />
                 </div>
-
                 <div>
-                  <label htmlFor="bku-entry-type" className={LABEL_CLASS}>
-                    Jenis Transaksi <span className="text-rose-600">*</span>
-                  </label>
+                  <label className={LABEL_CLASS}>Jenis Arus Kas</label>
                   <select
-                    id="bku-entry-type"
                     value={bkuForm.entry_type}
-                    onChange={(e) =>
-                      setBkuForm({ ...bkuForm, entry_type: e.target.value as 'MASUK' | 'KELUAR' })
-                    }
-                    className={INPUT_CLASS}
-                  >
-                    <option value="KELUAR">Kas Keluar (Pengeluaran)</option>
-                    <option value="MASUK">Kas Masuk (Penerimaan)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="bku-funding-source" className={LABEL_CLASS}>
-                    Sumber Dana <span className="text-rose-600">*</span>
-                  </label>
-                  <select
-                    id="bku-funding-source"
-                    value={bkuForm.funding_source}
                     onChange={(e) =>
                       setBkuForm({
                         ...bkuForm,
-                        funding_source: e.target.value as typeof bkuForm.funding_source,
+                        entry_type: e.target.value as 'MASUK' | 'KELUAR',
                       })
                     }
                     className={INPUT_CLASS}
                   >
-                    <option value="BOS">Dana BOS</option>
-                    <option value="KOMITE">Dana Komite</option>
-                    <option value="YAYASAN">Dana Yayasan</option>
-                    <option value="LAINNYA">Lainnya</option>
+                    <option value="KELUAR">Pengeluaran (Kredit)</option>
+                    <option value="MASUK">Penerimaan (Debit)</option>
                   </select>
                 </div>
-
                 <div>
-                  <label htmlFor="bku-budget-plan" className={LABEL_CLASS}>
-                    Pos Anggaran RKAS (Opsional)
-                  </label>
+                  <label className={LABEL_CLASS}>Sumber Dana</label>
                   <select
-                    id="bku-budget-plan"
-                    value={bkuForm.budget_plan_id}
-                    onChange={(e) => setBkuForm({ ...bkuForm, budget_plan_id: e.target.value })}
+                    value={permissions.canManageKomiteOnly ? 'KOMITE' : bkuForm.funding_source}
+                    disabled={permissions.canManageKomiteOnly}
+                    onChange={(e) =>
+                      setBkuForm({
+                        ...bkuForm,
+                        funding_source: e.target.value as FinanceFundingSource,
+                      })
+                    }
                     className={INPUT_CLASS}
                   >
-                    <option value="">-- Tidak Dikaitkan ke Pos RKAS --</option>
-                    {bkuBudgetOptions.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name} ({b.fiscal_year})
+                    {terminology.fundingSources.map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Kanal Kas (Buku Pembantu)</label>
+                  <select
+                    value={bkuForm.payment_channel}
+                    onChange={(e) =>
+                      setBkuForm({
+                        ...bkuForm,
+                        payment_channel: e.target.value as CashbookPaymentChannel,
+                      })
+                    }
+                    className={INPUT_CLASS}
+                  >
+                    {PAYMENT_CHANNEL_OPTIONS.map((ch) => (
+                      <option key={ch.code} value={ch.code}>
+                        {ch.label}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                <div>
-                  <label htmlFor="bku-category" className={LABEL_CLASS}>
-                    Kategori <span className="text-rose-600">*</span>
+                <div className="md:col-span-2">
+                  <label className={LABEL_CLASS}>
+                    Kaitkan Pos {terminology.planShort} (TA {bkuEntryYear}) — Opsional
                   </label>
+                  <select
+                    value={bkuForm.budget_plan_id}
+                    onChange={(e) =>
+                      setBkuForm({
+                        ...bkuForm,
+                        budget_plan_id: e.target.value,
+                        confirm_over_budget: false,
+                      })
+                    }
+                    className={INPUT_CLASS}
+                  >
+                    <option value="">-- Tanpa Pos {terminology.planShort} --</option>
+                    {selectableBudgetsForBku.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        [{b.code}] {b.name} (Sisa {formatRupiah(b.remaining_amount)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Kategori Belanja / Penerimaan</label>
                   <input
-                    id="bku-category"
+                    type="text"
                     required
                     value={bkuForm.category}
                     onChange={(e) => setBkuForm({ ...bkuForm, category: e.target.value })}
-                    placeholder="ATK, Listrik, Honor..."
+                    placeholder="Operasional / Sarpras / Honor..."
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Nominal Transaksi (Rp)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={bkuForm.amount || ''}
+                    onChange={(e) =>
+                      setBkuForm({ ...bkuForm, amount: Number(e.target.value) || 0 })
+                    }
                     className={INPUT_CLASS}
                   />
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label htmlFor="bku-description" className={LABEL_CLASS}>
-                    Uraian Transaksi <span className="text-rose-600">*</span>
-                  </label>
+                <div className="md:col-span-2">
+                  <label className={LABEL_CLASS}>Uraian Transaksi</label>
                   <input
-                    id="bku-description"
+                    type="text"
                     required
                     value={bkuForm.description}
                     onChange={(e) => setBkuForm({ ...bkuForm, description: e.target.value })}
-                    placeholder="Tuliskan keterangan transaksi..."
+                    placeholder="Contoh: Pembelian ATK Ujian Semester Ganjil..."
                     className={INPUT_CLASS}
                   />
                 </div>
-
                 <div>
-                  <label htmlFor="bku-amount" className={LABEL_CLASS}>
-                    Nominal (Rp) <span className="text-rose-600">*</span>
-                  </label>
+                  <label className={LABEL_CLASS}>No. Bukti / Kuitansi</label>
                   <input
-                    id="bku-amount"
-                    type="number"
-                    required
-                    min={1}
-                    value={bkuForm.amount}
-                    onChange={(e) => setBkuForm({ ...bkuForm, amount: Number(e.target.value) || 0 })}
-                    placeholder="0"
-                    className={`${INPUT_CLASS} font-mono`}
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="bku-reference-no" className={LABEL_CLASS}>
-                    No. Kwitansi / Bukti (Opsional)
-                  </label>
-                  <input
-                    id="bku-reference-no"
+                    type="text"
                     value={bkuForm.reference_no}
                     onChange={(e) => setBkuForm({ ...bkuForm, reference_no: e.target.value })}
-                    placeholder="Mis. KW-2026-001"
+                    placeholder="KWT-2026-001"
                     className={INPUT_CLASS}
                   />
                 </div>
-
-                <div className="sm:col-span-2">
-                  <label htmlFor="bku-receipt-url" className={LABEL_CLASS}>
-                    URL Foto Nota / Bukti (Opsional)
-                  </label>
+                <div>
+                  <label className={LABEL_CLASS}>Tautan Bukti / Nota (URL)</label>
                   <input
-                    id="bku-receipt-url"
-                    type="url"
+                    type="text"
                     value={bkuForm.receipt_url}
                     onChange={(e) => setBkuForm({ ...bkuForm, receipt_url: e.target.value })}
                     placeholder="https://..."
@@ -1072,319 +1072,826 @@ export default function KasRkasPage() {
                   />
                 </div>
 
-                <div className="flex items-end">
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold transition"
-                  >
-                    {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                    Catat BKU
-                  </button>
-                </div>
-              </div>
-            </form>
-
-            {/* Daftar Transaksi BKU */}
-            {filteredEntries.length === 0 ? (
-              <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 p-8 text-center space-y-1.5">
-                <BookOpen className="w-7 h-7 text-slate-300 mx-auto" />
-                <p className="font-semibold text-slate-700 text-sm">
-                  Belum ada transaksi Buku Kas Umum untuk {activePeriodLabel}.
-                </p>
-                {archivedYears.length > 0 && fiscalYearFilter === 'ACTIVE' && (
-                  <p className="text-[11px] text-slate-500">
-                    Data tahun sebelumnya tersimpan pada filter <strong>Arsip Tahun Sebelumnya</strong>.
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {filteredEntries.map((e) => (
-                  <div
-                    key={e.id}
-                    className="modular-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2 border border-slate-200/80"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            e.entry_type === 'MASUK'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-rose-100 text-rose-800'
-                          }`}
-                        >
-                          {e.entry_type}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold text-[10px]">
-                          {e.funding_source} • {e.category}
-                        </span>
-                        <span className="text-[11px] text-slate-400">{e.entry_date}</span>
-                        {e.is_archived && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">
-                            <Archive className="w-3 h-3" /> Arsip {e.fiscal_year}
-                          </span>
-                        )}
-                      </div>
-                      <p className="font-bold text-slate-900 [overflow-wrap:anywhere]">{e.description}</p>
-                      {e.budget && (
-                        <p className="text-[11px] text-indigo-700">
-                          Pos RKAS: {e.budget.code} — {e.budget.name}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span
-                        className={`font-mono font-bold text-sm tabular-nums ${
-                          e.entry_type === 'MASUK' ? 'text-emerald-700' : 'text-rose-700'
-                        }`}
-                      >
-                        {e.entry_type === 'MASUK' ? '+' : '-'}
-                        {formatRupiah(Number(e.amount))}
-                      </span>
-                      {isSafeReceiptUrl(e.receipt_url) && (
-                        <a
-                          href={e.receipt_url!.trim()}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-emerald-700 hover:underline inline-flex items-center gap-0.5"
-                        >
-                          Nota <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        disabled={deletingId === e.id}
-                        onClick={() => setConfirmDeleteEntry(e)}
-                        aria-label={`Hapus transaksi ${e.description}`}
-                        title="Hapus transaksi BKU"
-                        className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-50 transition"
-                      >
-                        {deletingId === e.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-4 text-xs">
-            {/* Formulir Tambah Anggaran BOS & RKAS */}
-            <form
-              onSubmit={handleAddRkas}
-              className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3"
-            >
-              <h2 className="text-sm font-bold text-slate-900">Tambah Pos Anggaran BOS &amp; RKAS</h2>
-
-              <div className="grid sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+                {/* Pencatatan Pajak Transaksi */}
                 <div>
-                  <label htmlFor="rkas-fiscal-year" className={LABEL_CLASS}>
-                    Tahun Anggaran <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    id="rkas-fiscal-year"
-                    type="number"
-                    required
-                    min={2020}
-                    max={2100}
-                    value={rkasForm.fiscal_year}
-                    onChange={(e) =>
-                      setRkasForm({ ...rkasForm, fiscal_year: Number(e.target.value) || currentFiscalYear })
-                    }
-                    placeholder={String(currentFiscalYear)}
-                    className={`${INPUT_CLASS} font-mono`}
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="rkas-funding-source" className={LABEL_CLASS}>
-                    Sumber Dana <span className="text-rose-600">*</span>
-                  </label>
+                  <label className={LABEL_CLASS}>Jenis Pajak (Opsional)</label>
                   <select
-                    id="rkas-funding-source"
-                    value={rkasForm.funding_source}
+                    value={bkuForm.tax_type}
                     onChange={(e) =>
-                      setRkasForm({
-                        ...rkasForm,
-                        funding_source: e.target.value as typeof rkasForm.funding_source,
+                      setBkuForm({
+                        ...bkuForm,
+                        tax_type: e.target.value as CashbookTaxType,
                       })
                     }
                     className={INPUT_CLASS}
                   >
-                    <option value="BOS">BOS</option>
-                    <option value="KOMITE">KOMITE</option>
-                    <option value="YAYASAN">YAYASAN</option>
-                    <option value="LAINNYA">LAINNYA</option>
+                    {TAX_TYPE_OPTIONS.map((t) => (
+                      <option key={t.code} value={t.code}>
+                        {t.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
+                {bkuForm.tax_type !== 'NONE' && (
+                  <>
+                    <div>
+                      <label className={LABEL_CLASS}>Nominal Pajak (Rp)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={bkuForm.tax_amount || ''}
+                        onChange={(e) =>
+                          setBkuForm({ ...bkuForm, tax_amount: Number(e.target.value) || 0 })
+                        }
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className={LABEL_CLASS}>Status Setor Pajak</label>
+                      <select
+                        value={bkuForm.tax_status}
+                        onChange={(e) =>
+                          setBkuForm({
+                            ...bkuForm,
+                            tax_status: e.target.value as 'BELUM_SETOR' | 'SUDAH_SETOR',
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="BELUM_SETOR">Belum Disetor</option>
+                        <option value="SUDAH_SETOR">Sudah Disetor</option>
+                      </select>
+                    </div>
+                    {bkuForm.tax_status === 'SUDAH_SETOR' && (
+                      <div>
+                        <label className={LABEL_CLASS}>Nomor NTPN</label>
+                        <input
+                          type="text"
+                          value={bkuForm.tax_ntpn}
+                          onChange={(e) => setBkuForm({ ...bkuForm, tax_ntpn: e.target.value })}
+                          placeholder="Nomor NTPN..."
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
 
+              {/* Budget Guardrail Alert */}
+              {guardrailPreview && guardrailPreview.level !== 'OK' && (
+                <div
+                  className={`rounded-xl p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                    guardrailPreview.level === 'EXCEEDED'
+                      ? 'bg-rose-50 border border-rose-200 text-rose-800'
+                      : 'bg-amber-50 border border-amber-200 text-amber-800'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    {guardrailPreview.level === 'EXCEEDED'
+                      ? `Peringatan Over-Budget: Pengeluaran ini melampaui pagu pos ${terminology.planShort} sebesar ${formatRupiah(guardrailPreview.exceededBy)} (${guardrailPreview.projectedPct}%).`
+                      : `Perhatian Pagu: Serapan pos ${terminology.planShort} akan mencapai ${guardrailPreview.projectedPct}%.`}
+                  </span>
+                  {guardrailPreview.level === 'EXCEEDED' && (
+                    <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bkuForm.confirm_over_budget}
+                        onChange={(e) =>
+                          setBkuForm({ ...bkuForm, confirm_over_budget: e.target.checked })
+                        }
+                      />
+                      Konfirmasi catat over-budget (tercatat di Audit Log)
+                    </label>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition inline-flex items-center gap-2 disabled:opacity-60"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  Simpan Transaksi BKU
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Tabel BKU */}
+          <div className="glass-card rounded-2xl p-5 overflow-x-auto space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                Daftar Transaksi Buku Kas Umum ({filteredEntries.length} entri)
+              </h3>
+              <div className="flex gap-1">
+                {(['ALL', 'MASUK', 'KELUAR'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setEntryTypeFilter(t)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                      entryTypeFilter === t
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {t === 'ALL' ? 'Semua' : t === 'MASUK' ? 'Penerimaan' : 'Pengeluaran'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredEntries.length === 0 ? (
+              <p className="text-xs text-slate-500 py-8 text-center">
+                Belum ada transaksi BKU pada filter yang dipilih.
+              </p>
+            ) : (
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 text-left">
+                    <th className="py-2 pr-3">Tanggal</th>
+                    <th className="py-2 pr-3">Sumber &amp; Kanal</th>
+                    <th className="py-2 pr-3">Uraian &amp; Pos {terminology.planShort}</th>
+                    <th className="py-2 pr-3 text-right">Nominal</th>
+                    <th className="py-2 pr-3">Pajak &amp; SPJ</th>
+                    <th className="py-2 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredEntries.map((row) => {
+                    const canModifyRow =
+                      !row.is_month_closed &&
+                      (permissions.canManageAll ||
+                        (permissions.canManageKomiteOnly && row.funding_source === 'KOMITE'));
+
+                    return (
+                      <tr key={row.id} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <p className="font-semibold text-slate-800">{row.entry_date}</p>
+                          {row.is_month_closed && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700">
+                              <Lock className="w-2.5 h-2.5" /> Tutup Buku
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px]">
+                            {getFundingSourceLabel(row.funding_source, terminology)}
+                          </span>
+                          <p className="text-[10px] text-slate-500 mt-0.5">{row.payment_channel}</p>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <p className="font-semibold text-slate-900">{row.description}</p>
+                          <p className="text-[10px] text-slate-500">
+                            {row.category}
+                            {row.budget ? ` • [${row.budget.code}] ${row.budget.name}` : ''}
+                            {row.reference_no ? ` • Ref: ${row.reference_no}` : ''}
+                          </p>
+                          {isSafeReceiptUrl(row.receipt_url) && (
+                            <a
+                              href={row.receipt_url!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 hover:underline mt-0.5"
+                            >
+                              Lihat Bukti <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          )}
+                        </td>
+                        <td
+                          className={`py-2.5 pr-3 text-right font-extrabold whitespace-nowrap ${
+                            row.entry_type === 'MASUK' ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {row.entry_type === 'MASUK' ? '+' : '-'} {formatRupiah(row.amount)}
+                        </td>
+                        <td className="py-2.5 pr-3 whitespace-nowrap space-y-1">
+                          {row.tax_type !== 'NONE' && row.tax_amount > 0 && (
+                            <div>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  row.tax_status === 'SUDAH_SETOR'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {row.tax_type}: {formatRupiah(row.tax_amount)}
+                              </span>
+                            </div>
+                          )}
+                          {row.entry_type === 'KELUAR' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSpjModalEntry(row);
+                                setSpjDraft({ ...row.spj_checklist });
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold transition ${
+                                row.spj_readiness.isComplete
+                                  ? 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                              }`}
+                            >
+                              <ClipboardCheck className="w-3 h-3" />
+                              SPJ {row.spj_readiness.completed}/{row.spj_readiness.total}
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-2.5 text-right whitespace-nowrap space-x-1">
+                          {row.entry_type === 'KELUAR' && (
+                            row.linked_facility_id ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" /> Sarpras
+                              </span>
+                            ) : canModifyRow ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSarprasModalEntry(row);
+                                  setSarprasForm({
+                                    name: row.description.slice(0, 80),
+                                    category: row.category || 'Sarana & Prasarana',
+                                    quantity: 1,
+                                    condition: 'BAIK',
+                                    description: row.description,
+                                  });
+                                }}
+                                className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50"
+                                title="Catat belanja modal ini ke Inventaris Sarpras"
+                              >
+                                <PackagePlus className="w-3.5 h-3.5" />
+                              </button>
+                            ) : null
+                          )}
+                          {canModifyRow ? (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteEntry(row)}
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
+                              title="Hapus entri BKU"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">
+                              {row.is_month_closed ? 'Terkunci' : 'Read-Only'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: POS RKAM / RKAS & 8 SNP */}
+      {tab === 'RKAM' && (
+        <div className="space-y-5">
+          {/* Ringkasan Serapan 8 SNP */}
+          <div className="glass-card rounded-2xl p-5 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">
+              Ringkasan Pagu &amp; Serapan {terminology.planShort} per 8 Standar Nasional Pendidikan (8 SNP)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {snpSummary.map((snp) => (
+                <div key={snp.code} className="rounded-xl border border-slate-200 bg-white p-3 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-800">{snp.shortLabel}</span>
+                    <span className="text-[10px] font-bold text-emerald-700">
+                      {snp.absorptionPct}%
+                    </span>
+                  </div>
+                  <p className="text-xs font-extrabold text-slate-900">
+                    {formatRupiah(snp.allocated)}
+                  </p>
+                  <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        snp.absorptionPct > 100
+                          ? 'bg-rose-600'
+                          : snp.absorptionPct >= 90
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-600'
+                      }`}
+                      style={{ width: `${Math.min(100, snp.absorptionPct)}%` }}
+                    />
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    Realisasi {formatRupiah(snp.spent)} • {snp.budgetCount} pos
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {permissions.canManageAny && (
+            <form onSubmit={handleCreateBudget} className="glass-card rounded-2xl p-5 space-y-4">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Plus className="w-4 h-4 text-emerald-700" />
+                Tambah Pos Anggaran {terminology.planShort} (8 SNP &amp; Jadwal Triwulan/Tahap)
+              </h2>
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <div>
-                  <label htmlFor="rkas-code" className={LABEL_CLASS}>
-                    Kode Pos Anggaran <span className="text-rose-600">*</span>
-                  </label>
+                  <label className={LABEL_CLASS}>Tahun Anggaran</label>
                   <input
-                    id="rkas-code"
+                    type="number"
+                    min={2020}
+                    max={2100}
                     required
-                    value={rkasForm.code}
-                    onChange={(e) => setRkasForm({ ...rkasForm, code: e.target.value })}
-                    placeholder="Mis. 01.02"
-                    className={`${INPUT_CLASS} font-mono`}
+                    value={budgetForm.fiscal_year}
+                    onChange={(e) =>
+                      setBudgetForm({ ...budgetForm, fiscal_year: Number(e.target.value) })
+                    }
+                    className={INPUT_CLASS}
                   />
                 </div>
-
                 <div>
-                  <label htmlFor="rkas-name" className={LABEL_CLASS}>
-                    Nama Pos Anggaran <span className="text-rose-600">*</span>
-                  </label>
+                  <label className={LABEL_CLASS}>Sumber Dana</label>
+                  <select
+                    value={permissions.canManageKomiteOnly ? 'KOMITE' : budgetForm.funding_source}
+                    disabled={permissions.canManageKomiteOnly}
+                    onChange={(e) =>
+                      setBudgetForm({
+                        ...budgetForm,
+                        funding_source: e.target.value as FinanceFundingSource,
+                      })
+                    }
+                    className={INPUT_CLASS}
+                  >
+                    {terminology.fundingSources.map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Kode Pos {terminology.planShort}</label>
                   <input
-                    id="rkas-name"
+                    type="text"
                     required
-                    value={rkasForm.name}
-                    onChange={(e) => setRkasForm({ ...rkasForm, name: e.target.value })}
-                    placeholder="Nama kegiatan / pos"
+                    value={budgetForm.code}
+                    onChange={(e) => setBudgetForm({ ...budgetForm, code: e.target.value })}
+                    placeholder="Contoh: 03.01.01"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Pagu Anggaran Total (Rp)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={budgetForm.allocated_amount || ''}
+                    onChange={(e) =>
+                      setBudgetForm({
+                        ...budgetForm,
+                        allocated_amount: Number(e.target.value) || 0,
+                      })
+                    }
+                    placeholder="Kosongkan untuk auto dari TW1–4"
                     className={INPUT_CLASS}
                   />
                 </div>
 
-                <div>
-                  <label htmlFor="rkas-allocated-amount" className={LABEL_CLASS}>
-                    Pagu Anggaran (Rp) <span className="text-rose-600">*</span>
-                  </label>
+                <div className="md:col-span-2">
+                  <label className={LABEL_CLASS}>Nama Kegiatan / Pos Anggaran</label>
                   <input
-                    id="rkas-allocated-amount"
-                    type="number"
+                    type="text"
                     required
-                    min={0}
-                    value={rkasForm.allocated_amount}
-                    onChange={(e) =>
-                      setRkasForm({ ...rkasForm, allocated_amount: Number(e.target.value) || 0 })
-                    }
-                    placeholder="0"
-                    className={`${INPUT_CLASS} font-mono`}
+                    value={budgetForm.name}
+                    onChange={(e) => setBudgetForm({ ...budgetForm, name: e.target.value })}
+                    placeholder="Contoh: Pengadaan Buku Perpustakaan & Literasi Digital"
+                    className={INPUT_CLASS}
                   />
                 </div>
+                <div>
+                  <label className={LABEL_CLASS}>Standar Nasional Pendidikan (8 SNP)</label>
+                  <select
+                    value={budgetForm.snp_standard}
+                    onChange={(e) => setBudgetForm({ ...budgetForm, snp_standard: e.target.value })}
+                    className={INPUT_CLASS}
+                  >
+                    {SNP_STANDARDS.map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Komponen {terminology.grantShort}</label>
+                  <select
+                    value={budgetForm.bos_component}
+                    onChange={(e) => setBudgetForm({ ...budgetForm, bos_component: e.target.value })}
+                    className={INPUT_CLASS}
+                  >
+                    {BOS_COMPONENTS.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
                 <div>
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="w-full min-h-[40px] inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold transition"
-                  >
-                    {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                    Tambah Pos
-                  </button>
+                  <label className={LABEL_CLASS}>Rencana TW 1 (Tahap 1)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={budgetForm.q1_plan || ''}
+                    onChange={(e) =>
+                      setBudgetForm({ ...budgetForm, q1_plan: Number(e.target.value) || 0 })
+                    }
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Rencana TW 2 (Tahap 1)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={budgetForm.q2_plan || ''}
+                    onChange={(e) =>
+                      setBudgetForm({ ...budgetForm, q2_plan: Number(e.target.value) || 0 })
+                    }
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Rencana TW 3 (Tahap 2)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={budgetForm.q3_plan || ''}
+                    onChange={(e) =>
+                      setBudgetForm({ ...budgetForm, q3_plan: Number(e.target.value) || 0 })
+                    }
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Rencana TW 4 (Tahap 2)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={budgetForm.q4_plan || ''}
+                    onChange={(e) =>
+                      setBudgetForm({ ...budgetForm, q4_plan: Number(e.target.value) || 0 })
+                    }
+                    className={INPUT_CLASS}
+                  />
                 </div>
               </div>
-            </form>
 
-            {/* Daftar Pos Anggaran RKAS */}
-            {filteredBudgets.length === 0 ? (
-              <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 p-8 text-center space-y-1.5">
-                <Landmark className="w-7 h-7 text-slate-300 mx-auto" />
-                <p className="font-semibold text-slate-700 text-sm">
-                  Belum ada pos anggaran BOS / RKAS untuk {activePeriodLabel}.
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-[11px] text-slate-500">
+                  Tahap 1 (TW1+TW2):{' '}
+                  <strong>{formatRupiah(budgetForm.q1_plan + budgetForm.q2_plan)}</strong> • Tahap 2
+                  (TW3+TW4): <strong>{formatRupiah(budgetForm.q3_plan + budgetForm.q4_plan)}</strong>
                 </p>
-                {archivedYears.length > 0 && fiscalYearFilter === 'ACTIVE' && (
-                  <p className="text-[11px] text-slate-500">
-                    Data tahun sebelumnya tersimpan pada filter <strong>Arsip Tahun Sebelumnya</strong>.
-                  </p>
-                )}
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition inline-flex items-center gap-2 disabled:opacity-60"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  Simpan Pos {terminology.planShort}
+                </button>
               </div>
+            </form>
+          )}
+
+          {/* Tabel Pos RKAM / RKAS */}
+          <div className="glass-card rounded-2xl p-5 overflow-x-auto">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">
+              Daftar Pos Anggaran {terminology.planShort} ({filteredBudgets.length} pos)
+            </h3>
+            {filteredBudgets.length === 0 ? (
+              <p className="text-xs text-slate-500 py-8 text-center">
+                Belum ada pos anggaran {terminology.planShort} untuk filter aktif.
+              </p>
             ) : (
-              <div className="space-y-2.5">
-                {filteredBudgets.map((b) => (
-                  <div key={b.id} className="modular-card rounded-2xl p-4 space-y-2 border border-slate-200/80">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono font-bold text-indigo-700">{b.code}</span>
-                        <span className="font-bold text-slate-900">{b.name}</span>
-                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
-                          {b.funding_source} {b.fiscal_year}
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 text-left">
+                    <th className="py-2 pr-3">Kode &amp; Nama Pos</th>
+                    <th className="py-2 pr-3">Sumber Dana &amp; 8 SNP</th>
+                    <th className="py-2 pr-3 text-right">Pagu &amp; Tahap 1/2</th>
+                    <th className="py-2 pr-3 text-right">Realisasi</th>
+                    <th className="py-2 text-right">Serapan &amp; Sisa</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredBudgets.map((b) => (
+                    <tr key={b.id} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 pr-3">
+                        <p className="font-bold text-slate-900">
+                          <span className="font-mono text-emerald-700 mr-1.5">[{b.code}]</span>
+                          {b.name}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          TA {b.fiscal_year}
+                          {b.is_archived ? ' (Arsip)' : ''}
+                          {b.bos_component ? ` • ${b.bos_component}` : ''}
+                        </p>
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px]">
+                          {getFundingSourceLabel(b.funding_source, terminology)}
                         </span>
-                        {b.is_archived && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
-                            <Archive className="w-3 h-3" /> Arsip
-                          </span>
-                        )}
-                      </div>
-                      <span className="font-bold text-emerald-700 tabular-nums">{b.absorption_pct}% Terserap</span>
-                    </div>
-                    <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${
-                          b.absorption_pct >= 90 ? 'bg-rose-500' : 'bg-emerald-500'
-                        }`}
-                        style={{ width: `${Math.min(100, Math.max(0, Number(b.absorption_pct) || 0))}%` }}
-                      />
-                    </div>
-                    <div className="flex flex-wrap justify-between gap-2 text-[11px] text-slate-600">
-                      <span>Pagu: <strong className="tabular-nums">{formatRupiah(b.allocated_amount)}</strong></span>
-                      <span>Realisasi: <strong className="tabular-nums">{formatRupiah(b.spent_amount)}</strong></span>
-                      <span>Sisa: <strong className="tabular-nums">{formatRupiah(b.remaining_amount)}</strong></span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          {getSnpLabel(b.snp_standard)}
+                        </p>
+                      </td>
+                      <td className="py-2.5 pr-3 text-right whitespace-nowrap">
+                        <p className="font-bold text-slate-900">
+                          {formatRupiah(b.allocated_amount)}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          T1 {formatRupiah(b.stage1_plan)} • T2 {formatRupiah(b.stage2_plan)}
+                        </p>
+                      </td>
+                      <td className="py-2.5 pr-3 text-right font-semibold text-rose-700 whitespace-nowrap">
+                        {formatRupiah(b.spent_amount)}
+                      </td>
+                      <td className="py-2.5 text-right whitespace-nowrap">
+                        <p
+                          className={`font-bold ${
+                            b.absorption_pct > 100
+                              ? 'text-rose-700'
+                              : b.absorption_pct >= 90
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
+                          }`}
+                        >
+                          {b.absorption_pct}%
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          Sisa {formatRupiah(b.remaining_amount)}
+                        </p>
+                        {b.spent_amount === 0 &&
+                          (permissions.canManageAll ||
+                            (permissions.canManageKomiteOnly && b.funding_source === 'KOMITE')) && (
+                            <button
+                              type="button"
+                              disabled={deletingId === b.id}
+                              onClick={() => void handleDeleteBudget(b)}
+                              className="mt-1 text-[10px] font-bold text-rose-600 hover:underline disabled:opacity-50"
+                            >
+                              Hapus Pos
+                            </button>
+                          )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {confirmDeleteEntry && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-bku-title"
-          onClick={() => {
-            if (!deletingId) setConfirmDeleteEntry(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <h2 id="delete-bku-title" className="text-base font-bold text-slate-900">
-                Hapus Transaksi Buku Kas Umum?
-              </h2>
-              <button
-                type="button"
-                disabled={Boolean(deletingId)}
-                onClick={() => setConfirmDeleteEntry(null)}
-                aria-label="Tutup dialog"
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
+      {/* TAB 3: BUKU PEMBANTU (KAS TUNAI, BANK, & PAJAK) */}
+      {tab === 'PEMBANTU' && (
+        <SubsidiaryLedgersSection
+          entries={filteredEntries}
+          summary={subsidiarySummary}
+          terminology={terminology}
+          permissions={permissions}
+          onMarkTaxPaid={handleMarkTaxPaid}
+        />
+      )}
+
+      {/* TAB 4: TUTUP BUKU BULANAN */}
+      {tab === 'CLOSING' && (
+        <MonthlyClosingSection
+          fiscalYear={activeClosingYear}
+          closings={closings}
+          terminology={terminology}
+          permissions={permissions}
+          institution={institution}
+          onCloseMonth={handleCloseMonth}
+          onReopenMonth={handleReopenMonth}
+        />
+      )}
+
+      {/* TAB 5: ANTREAN POSTING SEMI-OTOMATIS BKU */}
+      {tab === 'QUEUE' && (
+        <PostingQueueSection
+          budgets={budgets}
+          terminology={terminology}
+          onPostedSuccess={() => loadData(fiscalYearFilter)}
+          onToast={showToast}
+        />
+      )}
+
+      {/* TAB 6: TRANSPARANSI PUBLIK, ANALITIK ARUS KAS & PAKET EKSPOR AUDIT */}
+      {tab === 'AUDIT' && (
+        <TransparencyAndAuditSection
+          fiscalYear={activeClosingYear}
+          budgets={budgets}
+          entries={entries}
+          closings={closings}
+          snpSummary={snpSummary}
+          terminology={terminology}
+          canConfigureTransparency={permissions.canManageAll || permissions.canReopenClosing}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Modal Sinkronisasi Belanja Modal -> Inventaris Sarpras */}
+      {sarprasModalEntry && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <PackagePlus className="w-4 h-4 text-emerald-700" />
+                Catat Belanja Modal ke Inventaris Sarpras
+              </h4>
+              <button type="button" onClick={() => setSarprasModalEntry(null)}>
+                <X className="w-4 h-4 text-slate-400" />
               </button>
             </div>
-            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed [overflow-wrap:anywhere]">
-              Entri <strong>&ldquo;{confirmDeleteEntry.description}&rdquo;</strong> sebesar{' '}
-              <strong>{formatRupiah(Number(confirmDeleteEntry.amount))}</strong> akan dihapus
-              permanen dan saldo kas akan dihitung ulang.
-            </p>
-            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
+            <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+              Sumber BKU: <strong>{sarprasModalEntry.description}</strong> (
+              {formatRupiah(sarprasModalEntry.amount)})
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className={LABEL_CLASS}>Nama Barang / Aset</label>
+                <input
+                  type="text"
+                  value={sarprasForm.name}
+                  onChange={(e) => setSarprasForm({ ...sarprasForm, name: e.target.value })}
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={LABEL_CLASS}>Kategori Aset</label>
+                  <input
+                    type="text"
+                    value={sarprasForm.category}
+                    onChange={(e) => setSarprasForm({ ...sarprasForm, category: e.target.value })}
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLASS}>Jumlah Unit</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={sarprasForm.quantity}
+                    onChange={(e) =>
+                      setSarprasForm({ ...sarprasForm, quantity: Number(e.target.value) || 1 })
+                    }
+                    className={INPUT_CLASS}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={LABEL_CLASS}>Kondisi Awal</label>
+                <select
+                  value={sarprasForm.condition}
+                  onChange={(e) =>
+                    setSarprasForm({
+                      ...sarprasForm,
+                      condition: e.target.value as 'BAIK' | 'RUSAK_RINGAN' | 'RUSAK_BERAT',
+                    })
+                  }
+                  className={INPUT_CLASS}
+                >
+                  <option value="BAIK">Baik</option>
+                  <option value="RUSAK_RINGAN">Rusak Ringan</option>
+                  <option value="RUSAK_BERAT">Rusak Berat</option>
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                disabled={Boolean(deletingId)}
-                onClick={() => setConfirmDeleteEntry(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                onClick={() => setSarprasModalEntry(null)}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
               >
                 Batal
               </button>
               <button
                 type="button"
-                disabled={Boolean(deletingId)}
-                onClick={() => void handleDeleteEntry(confirmDeleteEntry)}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+                disabled={savingSarpras || sarprasForm.name.trim().length < 2}
+                onClick={() => void handleSyncToSarpras()}
+                className="px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 inline-flex items-center gap-1.5 disabled:opacity-50"
               >
-                {deletingId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Ya, Hapus Entri</span>
+                {savingSarpras && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Simpan ke Inventaris Sarpras
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Edit Checklist SPJ */}
+      {spjModalEntry && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <ClipboardCheck className="w-4 h-4 text-indigo-600" />
+                Checklist Kelengkapan Bukti SPJ
+              </h4>
+              <button
+                type="button"
+                onClick={() => setSpjModalEntry(null)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              <strong>{spjModalEntry.description}</strong> ({formatRupiah(spjModalEntry.amount)})
+            </p>
+            <div className="space-y-2">
+              {SPJ_CHECKLIST_ITEMS.map((item) => (
+                <label
+                  key={item.key}
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer text-xs font-medium text-slate-800"
+                >
+                  <input
+                    type="checkbox"
+                    disabled={spjModalEntry.is_month_closed || !permissions.canManageAny}
+                    checked={spjDraft[item.key]}
+                    onChange={(e) =>
+                      setSpjDraft((prev) => ({ ...prev, [item.key]: e.target.checked }))
+                    }
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  {item.label}
+                </label>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setSpjModalEntry(null)}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
+              >
+                Tutup
+              </button>
+              {!spjModalEntry.is_month_closed && permissions.canManageAny && (
+                <button
+                  type="button"
+                  disabled={savingSpj}
+                  onClick={() => void handleSaveSpjChecklist()}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {savingSpj && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Simpan Checklist SPJ
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus BKU */}
+      {confirmDeleteEntry && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+            <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Archive className="w-4 h-4 text-rose-600" />
+              Konfirmasi Hapus Entri BKU
+            </h4>
+            <p className="text-xs text-slate-600">
+              Hapus transaksi <strong>{confirmDeleteEntry.description}</strong> sebesar{' '}
+              <strong>{formatRupiah(confirmDeleteEntry.amount)}</strong>? Tindakan ini tercatat di
+              Audit Log.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteEntry(null)}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingId === confirmDeleteEntry.id}
+                onClick={() => void handleDeleteEntry(confirmDeleteEntry)}
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {deletingId === confirmDeleteEntry.id && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                Ya, Hapus Entri
               </button>
             </div>
           </div>

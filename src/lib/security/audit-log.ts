@@ -8,6 +8,7 @@ export type AuditModule =
   | 'KEUANGAN_SPP'
   | 'KEUANGAN_TABUNGAN'
   | 'KEUANGAN_HONORARIUM'
+  | 'KEUANGAN_KAS_RKAS'
   | 'PENILAIAN'
   | 'SDM'
   | 'SURVEI_EVALUASI'

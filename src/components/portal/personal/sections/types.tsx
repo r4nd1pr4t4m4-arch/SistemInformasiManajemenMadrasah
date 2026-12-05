@@ -174,6 +174,26 @@ export interface PersonalPayload {
     receipt_number?: string | null;
     reference_number?: string | null;
   }>;
+  financePaymentChannels?: Array<{
+    id: string;
+    bank_name: string;
+    account_number: string;
+    account_holder: string;
+    purpose: 'SPP' | 'KOMITE' | 'SEMUA';
+    qris_image_url?: string | null;
+    notes?: string | null;
+  }>;
+  sppDispensations?: Array<{
+    id: string;
+    bill_id: string;
+    request_type: string;
+    requested_due_date?: string | null;
+    proposed_installment_count?: number | null;
+    reason: string;
+    status: 'MENUNGGU' | 'DISETUJUI' | 'DITOLAK';
+    reviewer_notes?: string | null;
+    created_at: string;
+  }>;
   honorariums: Array<Record<string, unknown>>;
   bkRecords: Array<{
     id: string;

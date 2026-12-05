@@ -33,6 +33,7 @@ import {
   type PortalSessionUser,
 } from '@/lib/hooks/use-portal-session';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { resolveFinanceTerminology } from '@/lib/domain/finance-terminology';
 import { usePwa } from '@/components/providers/pwa-provider';
 import { InstallPwaModal } from '@/components/pwa/install-pwa-modal';
 import {
@@ -362,17 +363,30 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     [authLoaded, user, userRoles.length, canAccessCurrentView]
   );
 
-  const visibleGroups = useMemo(
-    () =>
-      authLoaded && user
-        ? buildVisibleAccordionGroups({
-            userRoles,
-            teacherAssignments: user.teacherAssignments,
-            canAccessHref: canAccessMenuHref,
-          })
-        : [],
-    [authLoaded, user, userRoles, canAccessMenuHref]
+  const financeTerm = useMemo(
+    () => resolveFinanceTerminology(school.institution_type, school.education_level),
+    [school.institution_type, school.education_level]
   );
+
+  const visibleGroups = useMemo(() => {
+    if (!authLoaded || !user) return [];
+    const baseGroups = buildVisibleAccordionGroups({
+      userRoles,
+      teacherAssignments: user.teacherAssignments,
+      canAccessHref: canAccessMenuHref,
+    });
+    return baseGroups.map((group) => {
+      if (group.id !== 'keuangan') return group;
+      return {
+        ...group,
+        items: group.items.map((item) =>
+          item.href === '/portal/keuangan/kas-rkas'
+            ? { ...item, label: financeTerm.moduleNavLabel }
+            : item
+        ),
+      };
+    });
+  }, [authLoaded, user, userRoles, canAccessMenuHref, financeTerm.moduleNavLabel]);
 
   const commandItems: CommandPaletteItem[] = (() => {
     if (!authLoaded || !user || userRoles.length === 0) return [];
@@ -453,8 +467,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const currentClassroomId = queryParams.classroomId;
   const normalizedPath = pathname.replace(/\/$/, '') || '/portal';
   const pageTitle =
-    PAGE_TITLES[normalizedPath] ||
-    (normalizedPath.startsWith('/portal/penilaian/') ? 'Penilaian Mata Pelajaran' : 'Portal Terpadu');
+    normalizedPath === '/portal/keuangan/kas-rkas'
+      ? financeTerm.modulePageTitle
+      : PAGE_TITLES[normalizedPath] ||
+        (normalizedPath.startsWith('/portal/penilaian/') ? 'Penilaian Mata Pelajaran' : 'Portal Terpadu');
   const [currentYear, setCurrentYear] = useState(2026);
 
   useEffect(() => {

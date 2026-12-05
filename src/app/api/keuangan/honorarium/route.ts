@@ -10,6 +10,7 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { mapDutyCodeToRole } from '@/lib/auth/rbac';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { recordAuditLog } from '@/lib/security/audit-log';
+import { enqueueFinancePosting } from '@/lib/domain/finance-posting-queue';
 import { decimalNumber } from '@/lib/validation/decimal-schema';
 
 const UpdateRateSchema = z.object({
@@ -329,6 +330,20 @@ export async function PATCH(request: Request) {
           status: parsed.data.status,
         },
       });
+      if (parsed.data.status === 'PAID' && Number(data?.total_amount || 0) > 0) {
+        await enqueueFinancePosting({
+          sourceModule: 'HONORARIUM',
+          sourceRefId: data.id,
+          entryType: 'KELUAR',
+          suggestedFundingSource: 'BOS',
+          suggestedCategory: 'Honorarium GTK',
+          description: `Realisasi Honorarium GTK Periode ${data.period_month}/${data.period_year} (ID: ${String(data.id).slice(0, 8)})`,
+          amount: Number(data.total_amount),
+          paymentChannel: 'BANK',
+          referenceNo: `HON-${data.period_year}${String(data.period_month).padStart(2, '0')}-${String(data.id).slice(0, 6).toUpperCase()}`,
+          createdBy: guard.session.userId,
+        });
+      }
       return NextResponse.json({ honorarium: data });
     }
 
@@ -392,6 +407,20 @@ export async function PATCH(request: Request) {
         },
       });
 
+      if (parsed.data.status === 'PAID' && Number(data?.total_amount || 0) > 0) {
+        await enqueueFinancePosting({
+          sourceModule: 'HONORARIUM',
+          sourceRefId: data.id,
+          entryType: 'KELUAR',
+          suggestedFundingSource: 'BOS',
+          suggestedCategory: 'Honorarium GTK',
+          description: `Realisasi Honorarium GTK Periode ${data.period_month}/${data.period_year} (ID: ${String(data.id).slice(0, 8)})`,
+          amount: Number(data.total_amount),
+          paymentChannel: 'BANK',
+          referenceNo: `HON-${data.period_year}${String(data.period_month).padStart(2, '0')}-${String(data.id).slice(0, 6).toUpperCase()}`,
+          createdBy: guard.session.userId,
+        });
+      }
       return NextResponse.json({ honorarium: data });
     }
 

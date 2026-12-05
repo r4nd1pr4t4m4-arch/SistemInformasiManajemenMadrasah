@@ -36,6 +36,8 @@ import {
   type PersonalPayload,
   type PersonalScope,
 } from './types';
+import { SppPersonalEnrichmentPanel } from './spp-personal-enrichment';
+import { TabunganPersonalEnrichmentPanel } from './tabungan-personal-enrichment';
 
 export function TabunganSection({
   data,
@@ -222,6 +224,13 @@ export function TabunganSection({
           </div>
         ))}
       </div>
+
+      {data.savingsAccounts.length > 0 && (
+        <TabunganPersonalEnrichmentPanel
+          account={data.savingsAccounts.find((a) => a.is_active) || data.savingsAccounts[0]}
+          scope={scope}
+        />
+      )}
 
       {data.savingsTransactions.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -881,6 +890,8 @@ export function SppSection({
           tone={totalSisa > 0 ? 'rose' : 'emerald'}
         />
       </div>
+
+      <SppPersonalEnrichmentPanel data={data} />
 
       <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">

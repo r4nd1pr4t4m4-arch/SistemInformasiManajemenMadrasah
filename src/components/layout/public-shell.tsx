@@ -31,6 +31,7 @@ const PUBLIC_NAV_LINKS = [
     desc: 'Kirim surat masuk eksternal, lacak disposisi & surat edaran',
   },
   { href: '/verifikasi', label: 'Verifikasi', desc: 'Validasi dokumen & scan QR Code' },
+  { href: '/transparansi', label: 'Transparansi', desc: 'Papan transparansi keuangan & RKAM/RKAS publik' },
   { href: '/ppdb', label: 'PPDB Online', desc: 'Pendaftaran peserta didik baru' },
   { href: '/kontak', label: 'Kontak & FAQ', desc: 'Alamat, kontak & pertanyaan umum' },
 ];
@@ -440,6 +441,11 @@ export function PublicFooter() {
             <li>
               <Link href="/verifikasi" className="hover:text-emerald-700 transition">
                 Verifikasi Dokumen &amp; QR Code
+              </Link>
+            </li>
+            <li>
+              <Link href="/transparansi" className="hover:text-emerald-700 transition">
+                Transparansi Keuangan Publik
               </Link>
             </li>
             <li>

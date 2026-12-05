@@ -8,7 +8,9 @@ export type VerifiableDocType =
   | 'REKAP_ABSENSI'
   | 'PENILAIAN'
   | 'SURAT'
-  | 'TTE';
+  | 'TTE'
+  | 'BA_TUTUP_KAS_BKU'
+  | 'SURAT_BEBAS_TUNGGAKAN';
 
 function normalizeOriginUrl(raw?: string | null): string {
   const trimmed = raw?.trim();
