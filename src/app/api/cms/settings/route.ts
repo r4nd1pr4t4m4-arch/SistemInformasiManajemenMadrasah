@@ -18,12 +18,40 @@ function isSafeLogoUrl(val: string | null | undefined): boolean {
   if (!val || !val.trim()) return true;
   const trimmed = val.trim();
   return (
-    trimmed.startsWith('/api/cms/logo') ||
+    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
     trimmed.startsWith('institution-logos/') ||
     trimmed.startsWith('data:image/') ||
     /^https:\/\//i.test(trimmed)
   );
 }
+
+const VALID_EDUCATION_LEVELS = ['MI', 'SD', 'MTS', 'SMP', 'MA', 'SMA', 'SMK', 'MAK'] as const;
+
+const FIELD_LABELS: Record<string, string> = {
+  institution_type: 'Tipe Lembaga',
+  education_level: 'Jenjang Pendidikan',
+  name: 'Nama Resmi Lembaga',
+  short_name: 'Nama Singkat',
+  npsn: 'NPSN',
+  nsm: 'NSM',
+  accreditation: 'Akreditasi',
+  logo_url: 'Logo Lembaga',
+  student_org_label: 'Label Organisasi Siswa',
+  head_title_label: 'Label Kepala Lembaga',
+  headmaster_name: 'Nama Kepala Lembaga',
+  headmaster_greeting: 'Sambutan Kepala Lembaga',
+  history: 'Profil & Sejarah Lembaga',
+  vision: 'Visi',
+  mission: 'Misi Lembaga',
+  address: 'Alamat Lengkap',
+  phone: 'No. Telepon / WhatsApp',
+  email: 'Email Resmi',
+  geofence_enabled: 'Status Geofencing',
+  geofence_lat: 'Latitude Sekolah',
+  geofence_lng: 'Longitude Sekolah',
+  geofence_radius_meters: 'Radius Geofencing',
+  social_links: 'Media Sosial Resmi',
+};
 
 function toPublicInstitutionSettings(settings: InstitutionSettings) {
   return {
@@ -57,10 +85,27 @@ function toPublicInstitutionSettings(settings: InstitutionSettings) {
   };
 }
 
+const OptionalSocialUrlSchema = z
+  .string()
+  .trim()
+  .max(300, 'URL media sosial maksimal 300 karakter.')
+  .optional()
+  .nullable()
+  .transform((val) => val || '')
+  .refine((val) => isSafeOptionalHttpUrl(val), {
+    message: 'URL media sosial harus diawali http:// atau https://.',
+  });
+
 const SettingsUpdateSchema = z.object({
   institution_type: z.enum(['MADRASAH', 'SEKOLAH']),
-  education_level: z.enum(['MI', 'SD', 'MTS', 'SMP', 'MA', 'SMA', 'SMK', 'MAK']).optional().default('MA'),
-  name: z.string().trim().min(3).max(160),
+  education_level: z
+    .preprocess(
+      (val) => (typeof val === 'string' && val.trim() ? val.trim().toUpperCase() : 'MA'),
+      z.enum(VALID_EDUCATION_LEVELS)
+    )
+    .optional()
+    .default('MA'),
+  name: z.string().trim().min(3, 'Nama resmi lembaga minimal 3 karakter.').max(160),
   short_name: z.string().trim().max(80).optional().nullable(),
   npsn: z.string().trim().max(32).optional().nullable(),
   nsm: z.string().trim().max(32).optional().nullable(),
@@ -82,17 +127,27 @@ const SettingsUpdateSchema = z.object({
   phone: z.string().trim().max(60).optional().nullable(),
   email: z.string().trim().max(150).optional().nullable(),
   geofence_enabled: z.boolean().optional().default(true),
-  geofence_lat: decimalNumber({ min: -90, max: 90, maxDecimals: 6, label: 'Latitude' }).optional().nullable(),
-  geofence_lng: decimalNumber({ min: -180, max: 180, maxDecimals: 6, label: 'Longitude' }).optional().nullable(),
-  geofence_radius_meters: z.number().min(20).max(5000),
+  geofence_lat: decimalNumber({ min: -90, max: 90, maxDecimals: 8, label: 'Latitude' })
+    .optional()
+    .nullable(),
+  geofence_lng: decimalNumber({ min: -180, max: 180, maxDecimals: 8, label: 'Longitude' })
+    .optional()
+    .nullable(),
+  geofence_radius_meters: z
+    .number()
+    .finite('Radius geofencing harus berupa angka.')
+    .min(20, 'Radius geofencing minimal 20 meter.')
+    .max(5000, 'Radius geofencing maksimal 5.000 meter.'),
   social_links: z
     .object({
-      facebook: z.string().max(300).optional().refine((v) => isSafeOptionalHttpUrl(v), { message: 'URL Facebook tidak valid.' }),
-      instagram: z.string().max(300).optional().refine((v) => isSafeOptionalHttpUrl(v), { message: 'URL Instagram tidak valid.' }),
-      youtube: z.string().max(300).optional().refine((v) => isSafeOptionalHttpUrl(v), { message: 'URL YouTube tidak valid.' }),
-      tiktok: z.string().max(300).optional().refine((v) => isSafeOptionalHttpUrl(v), { message: 'URL TikTok tidak valid.' }),
+      facebook: OptionalSocialUrlSchema,
+      instagram: OptionalSocialUrlSchema,
+      youtube: OptionalSocialUrlSchema,
+      tiktok: OptionalSocialUrlSchema,
     })
-    .optional(),
+    .optional()
+    .nullable()
+    .transform((val) => val || {}),
 });
 
 export async function GET() {
@@ -132,8 +187,19 @@ export async function PATCH(request: Request) {
     const parsed = SettingsUpdateSchema.safeParse(body);
 
     if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0];
+      const fieldKey = firstIssue?.path?.[0] ? String(firstIssue.path[0]) : '';
+      const fieldLabel = FIELD_LABELS[fieldKey];
+      const issueMsg = firstIssue?.message || '';
+      const friendlyError =
+        issueMsg && !issueMsg.startsWith('Invalid ') && !issueMsg.startsWith('Too ')
+          ? issueMsg
+          : fieldLabel
+            ? `${fieldLabel} tidak valid. Periksa kembali isian Anda.`
+            : 'Data pengaturan lembaga tidak valid.';
+
       return NextResponse.json(
-        { error: 'Data pengaturan lembaga tidak valid.', details: parsed.error.flatten() },
+        { error: friendlyError, details: parsed.error.flatten() },
         { status: 400 }
       );
     }

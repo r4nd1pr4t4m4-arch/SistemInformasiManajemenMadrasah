@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { decimalNumber } from '@/lib/validation/decimal-schema';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
+import { hasAnyRole } from '@/lib/auth/session';
 import {
   calculateWithdrawalFee,
   DEFAULT_WITHDRAWAL_FEE_TIERS,
@@ -171,13 +172,11 @@ export async function GET() {
   }
 
   const supabase = createSupabaseAdminClient();
+  const canManage = hasAnyRole(guard.session, PERMISSIONS.TABUNGAN_MANAGE);
+
   const [
-    { data: accounts },
-    { data: transactions },
-    { data: students },
-    { data: gtkRows },
-    { data: publicProfiles },
-    { data: publicLibMembers },
+    { data: accounts, error: accountsErr },
+    { data: transactions, error: transactionsErr },
     { data: feeTiers },
   ] = await Promise.all([
     supabase.from('savings_accounts').select('*').order('created_at', { ascending: false }),
@@ -187,69 +186,118 @@ export async function GET() {
       .order('transaction_date', { ascending: false })
       .limit(100),
     supabase
-      .from('students')
-      .select('id, full_name, nis, nisn, phone, status')
-      .eq('status', 'AKTIF')
-      .order('full_name'),
-    supabase
-      .from('teachers_staff')
-      .select('id, full_name, nip, phone, staff_type, is_active')
-      .eq('is_active', true)
-      .order('full_name'),
-    supabase
-      .from('profiles')
-      .select('id, full_name, phone, email, primary_role, is_active, account_status')
-      .eq('primary_role', 'UMUM')
-      .eq('is_active', true)
-      .order('full_name'),
-    supabase
-      .from('library_members')
-      .select('id, full_name, phone, email, member_code, member_type')
-      .eq('member_type', 'UMUM')
-      .order('full_name'),
-    supabase
       .from('savings_withdrawal_fee_tiers')
       .select('*')
       .order('tier_order', { ascending: true }),
   ]);
 
-  const teachers = (gtkRows || []).filter((g) => g.staff_type === 'GURU');
-  const tuStaff = (gtkRows || []).filter((g) => g.staff_type !== 'GURU');
-
-  // Gabungkan pengguna UMUM dari profiles aktif dan anggota umum E-Library tanpa duplikasi nama
-  const publicUsersMap = new Map<
-    string,
-    { id: string; full_name: string; phone: string | null; label: string }
-  >();
-  for (const p of publicProfiles || []) {
-    if (p.account_status && p.account_status !== 'AKTIF') continue;
-    const key = p.full_name.trim().toLowerCase();
-    publicUsersMap.set(key, {
-      id: `profile:${p.id}`,
-      full_name: p.full_name,
-      phone: p.phone || null,
-      label: `${p.full_name}${p.email ? ` (${p.email})` : ' (Akun Umum)'}`,
-    });
+  if (accountsErr || transactionsErr) {
+    return NextResponse.json(
+      {
+        error: sanitizeApiError(
+          accountsErr || transactionsErr,
+          'Gagal memuat data rekening atau riwayat transaksi tabungan.',
+          'TABUNGAN_GET'
+        ),
+      },
+      { status: 500 }
+    );
   }
-  for (const m of publicLibMembers || []) {
-    const key = m.full_name.trim().toLowerCase();
-    if (!publicUsersMap.has(key)) {
+
+  let students: Array<{
+    id: string;
+    full_name: string;
+    nis: string | null;
+    nisn: string | null;
+    phone: string | null;
+    status: string | null;
+  }> = [];
+  let teachers: Array<{
+    id: string;
+    full_name: string;
+    nip: string | null;
+    phone: string | null;
+    staff_type: string;
+    is_active: boolean;
+  }> = [];
+  let tuStaff: typeof teachers = [];
+  let publicUsers: Array<{
+    id: string;
+    full_name: string;
+    phone: string | null;
+    label: string;
+  }> = [];
+
+  if (canManage) {
+    const [
+      { data: studentRows },
+      { data: gtkRows },
+      { data: publicProfiles },
+      { data: publicLibMembers },
+    ] = await Promise.all([
+      supabase
+        .from('students')
+        .select('id, full_name, nis, nisn, phone, status')
+        .eq('status', 'AKTIF')
+        .order('full_name'),
+      supabase
+        .from('teachers_staff')
+        .select('id, full_name, nip, phone, staff_type, is_active')
+        .eq('is_active', true)
+        .order('full_name'),
+      supabase
+        .from('profiles')
+        .select('id, full_name, phone, email, primary_role, is_active, account_status')
+        .eq('primary_role', 'UMUM')
+        .eq('is_active', true)
+        .order('full_name'),
+      supabase
+        .from('library_members')
+        .select('id, full_name, phone, email, member_code, member_type')
+        .eq('member_type', 'UMUM')
+        .order('full_name'),
+    ]);
+
+    students = studentRows || [];
+    teachers = (gtkRows || []).filter((g) => g.staff_type === 'GURU');
+    tuStaff = (gtkRows || []).filter((g) => g.staff_type !== 'GURU');
+
+    // Gabungkan pengguna UMUM dari profiles aktif dan anggota umum E-Library tanpa duplikasi nama
+    const publicUsersMap = new Map<
+      string,
+      { id: string; full_name: string; phone: string | null; label: string }
+    >();
+    for (const p of publicProfiles || []) {
+      if (p.account_status && p.account_status !== 'AKTIF') continue;
+      const key = p.full_name.trim().toLowerCase();
       publicUsersMap.set(key, {
-        id: `lib:${m.id}`,
-        full_name: m.full_name,
-        phone: m.phone || null,
-        label: `${m.full_name} (${m.member_code})`,
+        id: `profile:${p.id}`,
+        full_name: p.full_name,
+        phone: p.phone || null,
+        label: `${p.full_name}${p.email ? ` (${p.email})` : ' (Akun Umum)'}`,
       });
     }
+    for (const m of publicLibMembers || []) {
+      const key = m.full_name.trim().toLowerCase();
+      if (!publicUsersMap.has(key)) {
+        publicUsersMap.set(key, {
+          id: `lib:${m.id}`,
+          full_name: m.full_name,
+          phone: m.phone || null,
+          label: `${m.full_name} (${m.member_code})`,
+        });
+      }
+    }
+    publicUsers = Array.from(publicUsersMap.values());
   }
 
   return NextResponse.json({
     accounts: accounts || [],
     transactions: transactions || [],
-    students: students || [],
+    students,
     teachers,
     tuStaff,
-    publicUsers: Array.from(publicUsersMap.values()),
+    publicUsers,
     feeTiers: feeTiers && feeTiers.length > 0 ? feeTiers : DEFAULT_WITHDRAWAL_FEE_TIERS,
   });
 }

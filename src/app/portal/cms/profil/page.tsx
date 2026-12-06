@@ -22,7 +22,7 @@ import { notifyInstitutionSettingsUpdated } from '@/lib/hooks/use-institution-se
 import { InstitutionLogo } from '@/components/ui/institution-logo';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
-import { parseDecimalInput } from '@/lib/validation/decimal';
+import { parseDecimalInput, roundDecimal } from '@/lib/validation/decimal';
 import { DecimalInput } from '@/components/ui/decimal-input';
 
 interface ToastState {
@@ -115,36 +115,47 @@ export default function CmsProfilPage() {
   function buildSettingsPayload(override?: Partial<InstitutionSettings>) {
     if (!settings) return null;
     const merged = { ...settings, ...override };
+    const defaultStudentOrg = merged.institution_type === 'MADRASAH' ? 'OSIM' : 'OSIS';
+    const defaultHeadTitle =
+      merged.institution_type === 'MADRASAH' ? 'Kepala Madrasah' : 'Kepala Sekolah';
+
+    const parseOptionalCoord = (val: unknown): number | null => {
+      if (val === null || val === undefined || val === '') return null;
+      const num = typeof val === 'number' ? val : parseDecimalInput(String(val), { allowNegative: true });
+      if (num === null || !Number.isFinite(num)) return null;
+      return roundDecimal(num, 8);
+    };
+
+    const rawSocial = merged.social_links || {};
     return {
       institution_type: merged.institution_type,
-      education_level: merged.education_level || 'MA',
+      education_level: (merged.education_level || 'MA').toUpperCase(),
       name: (merged.name || '').trim(),
       short_name: merged.short_name?.trim() || null,
       npsn: merged.npsn?.trim() || null,
       nsm: merged.nsm?.trim() || null,
       accreditation: merged.accreditation?.trim() || null,
       logo_url: merged.logo_url?.trim() || null,
-      student_org_label: merged.student_org_label,
-      head_title_label: merged.head_title_label,
+      student_org_label: (merged.student_org_label || '').trim() || defaultStudentOrg,
+      head_title_label: (merged.head_title_label || '').trim() || defaultHeadTitle,
       headmaster_name: merged.headmaster_name?.trim() || null,
-      headmaster_greeting: merged.headmaster_greeting,
-      history: merged.history,
-      vision: merged.vision,
+      headmaster_greeting: merged.headmaster_greeting ?? null,
+      history: merged.history ?? null,
+      vision: merged.vision ?? null,
       mission: (merged.mission || []).map((m) => m.trim()).filter(Boolean),
-      address: merged.address,
+      address: merged.address ?? null,
       phone: merged.phone?.trim() || null,
       email: merged.email?.trim() || null,
       geofence_enabled: merged.geofence_enabled ?? true,
-      geofence_lat:
-        merged.geofence_lat !== null && merged.geofence_lat !== undefined
-          ? Number(merged.geofence_lat)
-          : null,
-      geofence_lng:
-        merged.geofence_lng !== null && merged.geofence_lng !== undefined
-          ? Number(merged.geofence_lng)
-          : null,
+      geofence_lat: parseOptionalCoord(merged.geofence_lat),
+      geofence_lng: parseOptionalCoord(merged.geofence_lng),
       geofence_radius_meters: Number(merged.geofence_radius_meters),
-      social_links: merged.social_links || {},
+      social_links: {
+        facebook: typeof rawSocial.facebook === 'string' ? rawSocial.facebook.trim() : '',
+        instagram: typeof rawSocial.instagram === 'string' ? rawSocial.instagram.trim() : '',
+        youtube: typeof rawSocial.youtube === 'string' ? rawSocial.youtube.trim() : '',
+        tiktok: typeof rawSocial.tiktok === 'string' ? rawSocial.tiktok.trim() : '',
+      },
     };
   }
 
@@ -660,7 +671,7 @@ export default function CmsProfilPage() {
                 </label>
                 <DecimalInput
                   allowNegative
-                  maxDecimals={6}
+                  maxDecimals={8}
                   value={geoLatInput}
                   onValueChange={(normalized) => {
                     setGeoLatInput(normalized);
@@ -680,7 +691,7 @@ export default function CmsProfilPage() {
                 </label>
                 <DecimalInput
                   allowNegative
-                  maxDecimals={6}
+                  maxDecimals={8}
                   value={geoLngInput}
                   onValueChange={(normalized) => {
                     setGeoLngInput(normalized);

@@ -101,6 +101,17 @@ export function TabunganWorkspace({ section }: { section: TabunganSection }) {
     setActiveSlip(null);
   }, []);
 
+  const handleOpenSlip = useCallback(
+    (slip: SavingsSlipData) => {
+      if (isUnauthenticated || sessionExpired) {
+        handleUnauthorized();
+        return;
+      }
+      setActiveSlip(slip);
+    },
+    [isUnauthenticated, sessionExpired, handleUnauthorized]
+  );
+
   const showToast = useCallback((type: 'ok' | 'err', msg: string) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ type, msg });
@@ -467,7 +478,7 @@ export function TabunganWorkspace({ section }: { section: TabunganSection }) {
           submitting={submitting}
           postTabungan={postTabungan}
           showToast={showToast}
-          onOpenSlip={setActiveSlip}
+          onOpenSlip={handleOpenSlip}
         />
       )}
 
@@ -489,7 +500,7 @@ export function TabunganWorkspace({ section }: { section: TabunganSection }) {
         <RekapSection
           accounts={accounts}
           transactions={transactions}
-          onOpenSlip={setActiveSlip}
+          onOpenSlip={handleOpenSlip}
         />
       )}
 
