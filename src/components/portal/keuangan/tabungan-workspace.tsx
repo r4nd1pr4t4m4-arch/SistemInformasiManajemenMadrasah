@@ -506,7 +506,8 @@ export function TabunganWorkspace({ section }: { section: TabunganSection }) {
 
       {section === 'aturan-fee' && (
         <AturanFeeSection
-          canManage={canManage}
+          canManage={effectiveCanManage}
+          savedTiers={feeTiers}
           editingTiers={editingTiers}
           setEditingTiers={setEditingTiers}
           onFeeTiersSaved={(tiers) => {
@@ -514,7 +515,7 @@ export function TabunganWorkspace({ section }: { section: TabunganSection }) {
             setEditingTiers(tiers);
           }}
           submitting={submitting}
-          setSubmitting={setSubmitting}
+          postTabungan={postTabungan}
           showToast={showToast}
         />
       )}

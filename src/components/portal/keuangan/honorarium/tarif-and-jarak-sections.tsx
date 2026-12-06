@@ -3,6 +3,8 @@
 import { useMemo, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import {
   AlertCircle,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Coins,
   Loader2,
@@ -13,10 +15,12 @@ import {
   Search,
   Settings2,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import { formatRupiah } from '@/lib/domain/honorarium';
 import { parseDecimalInput } from '@/lib/validation/decimal';
 import { DecimalInput } from '@/components/ui/decimal-input';
+import { EmptyState, NoSearchResultState } from '@/components/ui/state-views';
 import {
   DAY_LABELS,
   formatDurationLabel,
@@ -70,11 +74,15 @@ export function TarifJamSection({
   showToast,
 }: TarifJamSectionProps) {
   const rateValidationError = useMemo(() => {
-    if (!Number.isFinite(ratePerJtm) || ratePerJtm < 0) {
-      return 'Tarif per JTM tidak boleh bernilai negatif.';
+    if (!Number.isFinite(ratePerJtm) || ratePerJtm < 0 || ratePerJtm > 100_000_000) {
+      return 'Tarif per JTM harus antara Rp 0 hingga Rp 100.000.000.';
     }
-    if (!Number.isFinite(transportRatePerKm) || transportRatePerKm < 0) {
-      return 'Tarif transport per KM tidak boleh bernilai negatif.';
+    if (
+      !Number.isFinite(transportRatePerKm) ||
+      transportRatePerKm < 0 ||
+      transportRatePerKm > 10_000_000
+    ) {
+      return 'Tarif transport per KM harus antara Rp 0 hingga Rp 10.000.000.';
     }
     const startMin = parseTimeMinutes(schoolStartTime);
     const endMin = parseTimeMinutes(schoolEndTime);
@@ -181,8 +189,8 @@ export function TarifJamSection({
   }
 
   return (
-    <div className="space-y-6">
-      <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6 min-w-0">
+      <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
@@ -195,20 +203,20 @@ export function TarifJamSection({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 leading-relaxed">
             Atur tarif dasar JTM, tarif transport per kilometer, dan jam operasional sekolah
             sebagai acuan perhitungan honorarium bulanan.
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
-          <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-[11px]">
+          <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-[11px] tabular-nums">
             <span className="text-slate-500">Tarif JTM: </span>
             <span className="font-bold text-emerald-800 font-mono">
               {formatRupiah(savedRateSnapshot.ratePerJtm)}
             </span>
           </div>
-          <div className="px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-[11px]">
+          <div className="px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-[11px] tabular-nums">
             <span className="text-slate-500">Hari Aktif: </span>
             <span className="font-bold text-slate-800">{activeDaysCount}/7 hari</span>
           </div>
@@ -216,7 +224,8 @@ export function TarifJamSection({
             type="button"
             onClick={onRefresh}
             disabled={refreshing || Boolean(submittingAction)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition disabled:opacity-60"
+            aria-busy={refreshing || undefined}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition disabled:opacity-60"
             title="Muat ulang pengaturan dari server"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -225,9 +234,13 @@ export function TarifJamSection({
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-2 gap-6 items-start">
-        <form onSubmit={handleSaveRates} className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
-          <div className="flex items-start justify-between gap-3">
+      <div className="grid lg:grid-cols-2 gap-5 sm:gap-6 items-start min-w-0">
+        <form
+          onSubmit={handleSaveRates}
+          noValidate
+          className="glass-card rounded-3xl p-5 sm:p-6 space-y-4 min-w-0"
+        >
+          <div className="flex items-start justify-between gap-3 min-w-0">
             <div className="space-y-0.5 min-w-0">
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <Coins className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -245,7 +258,7 @@ export function TarifJamSection({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label
                 htmlFor="honor-rate-jtm"
                 className="block text-[11px] font-semibold text-slate-700"
@@ -255,22 +268,24 @@ export function TarifJamSection({
               <input
                 id="honor-rate-jtm"
                 type="number"
+                inputMode="numeric"
                 min={0}
+                max={100_000_000}
                 step={500}
-                disabled={!canManage || submittingAction === 'UPDATE_RATE'}
+                disabled={!canManage || Boolean(submittingAction)}
                 value={ratePerJtm}
                 onChange={(e) => {
                   const val = Number(e.target.value);
                   setRatePerJtm(Number.isFinite(val) ? Math.max(0, val) : 0);
                 }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
+                className="w-full min-w-0 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
               />
-              <p className="text-[11px] text-emerald-700 font-medium font-mono">
+              <p className="text-[11px] text-emerald-700 font-medium font-mono tabular-nums">
                 {formatRupiah(ratePerJtm)} / JTM
               </p>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label
                 htmlFor="honor-rate-transport"
                 className="block text-[11px] font-semibold text-slate-700"
@@ -280,22 +295,24 @@ export function TarifJamSection({
               <input
                 id="honor-rate-transport"
                 type="number"
+                inputMode="numeric"
                 min={0}
+                max={10_000_000}
                 step={100}
-                disabled={!canManage || submittingAction === 'UPDATE_RATE'}
+                disabled={!canManage || Boolean(submittingAction)}
                 value={transportRatePerKm}
                 onChange={(e) => {
                   const val = Number(e.target.value);
                   setTransportRatePerKm(Number.isFinite(val) ? Math.max(0, val) : 0);
                 }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
+                className="w-full min-w-0 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
               />
-              <p className="text-[11px] text-emerald-700 font-medium font-mono">
+              <p className="text-[11px] text-emerald-700 font-medium font-mono tabular-nums">
                 {formatRupiah(transportRatePerKm)} / KM
               </p>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label
                 htmlFor="honor-school-start"
                 className="block text-[11px] font-semibold text-slate-700"
@@ -305,14 +322,14 @@ export function TarifJamSection({
               <input
                 id="honor-school-start"
                 type="time"
-                disabled={!canManage || submittingAction === 'UPDATE_RATE'}
+                disabled={!canManage || Boolean(submittingAction)}
                 value={schoolStartTime}
                 onChange={(e) => setSchoolStartTime(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
+                className="w-full min-w-0 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label
                 htmlFor="honor-school-end"
                 className="block text-[11px] font-semibold text-slate-700"
@@ -322,29 +339,30 @@ export function TarifJamSection({
               <input
                 id="honor-school-end"
                 type="time"
-                disabled={!canManage || submittingAction === 'UPDATE_RATE'}
+                disabled={!canManage || Boolean(submittingAction)}
                 value={schoolEndTime}
                 onChange={(e) => setSchoolEndTime(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
+                className="w-full min-w-0 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px]">
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span className="text-slate-600 flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               Durasi jam sekolah default
             </span>
             <span
-              className={`font-semibold font-mono ${rateValidationError ? 'text-rose-600' : 'text-slate-800'
-                }`}
+              className={`font-semibold font-mono tabular-nums ${
+                rateValidationError ? 'text-rose-600' : 'text-slate-800'
+              }`}
             >
               {formatDurationLabel(schoolStartTime, schoolEndTime)}
             </span>
           </div>
 
           {rateValidationError && (
-            <p className="text-[11px] font-medium text-rose-600 flex items-center gap-1.5">
+            <p role="alert" className="text-[11px] font-medium text-rose-600 flex items-center gap-1.5">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               <span>{rateValidationError}</span>
             </p>
@@ -354,8 +372,9 @@ export function TarifJamSection({
             <div className="flex flex-col sm:flex-row gap-2 pt-1">
               <button
                 type="submit"
-                disabled={Boolean(submittingAction) || Boolean(rateValidationError)}
-                className="flex-1 inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition disabled:opacity-60"
+                disabled={Boolean(submittingAction) || Boolean(rateValidationError) || !isRateDirty}
+                aria-busy={submittingAction === 'UPDATE_RATE' || undefined}
+                className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition disabled:opacity-50"
               >
                 {submittingAction === 'UPDATE_RATE' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -374,7 +393,7 @@ export function TarifJamSection({
                     setSchoolStartTime(savedRateSnapshot.schoolStartTime);
                     setSchoolEndTime(savedRateSnapshot.schoolEndTime);
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Batal</span>
@@ -384,8 +403,8 @@ export function TarifJamSection({
           )}
         </form>
 
-        <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+        <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4 min-w-0">
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 min-w-0">
             <div className="space-y-0.5 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-sm font-bold text-slate-900">
@@ -397,7 +416,7 @@ export function TarifJamSection({
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-500 leading-relaxed">
                 Atur jam masuk &amp; jam pulang masing-masing hari untuk menghitung persentase
                 durasi kehadiran tunjangan transportasi.
               </p>
@@ -407,7 +426,7 @@ export function TarifJamSection({
                 type="button"
                 disabled={Boolean(submittingAction)}
                 onClick={handleApplyDefaultToActiveDays}
-                className="shrink-0 self-start px-2.5 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold transition disabled:opacity-60"
+                className="min-h-[36px] shrink-0 self-start px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold transition disabled:opacity-60"
               >
                 Terapkan Jam Default
               </button>
@@ -415,9 +434,12 @@ export function TarifJamSection({
           </div>
 
           {dailyHours.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
-              Data jam sekolah harian belum tersedia.
-            </div>
+            <EmptyState
+              compact
+              icon={<Clock className="w-5 h-5" />}
+              title="Data Jam Sekolah Belum Tersedia"
+              description="Muat ulang halaman untuk mengambil jadwal jam operasional harian dari server."
+            />
           ) : (
             <div className="space-y-2">
               {dailyHours.map((dh) => {
@@ -426,18 +448,19 @@ export function TarifJamSection({
                 return (
                   <div
                     key={dh.day_of_week}
-                    className={`p-2.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs transition ${isInvalid
+                    className={`p-2.5 sm:p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs transition min-w-0 ${
+                      isInvalid
                         ? 'bg-rose-50/70 border-rose-300'
                         : dh.is_active
                           ? 'bg-white border-slate-200'
                           : 'bg-slate-50/80 border-slate-200/70'
-                      }`}
+                    }`}
                   >
                     <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
-                      <label className="inline-flex items-center gap-2 min-w-[96px] font-semibold text-slate-800 cursor-pointer">
+                      <label className="inline-flex items-center gap-2 min-w-[96px] min-h-[32px] font-semibold text-slate-800 cursor-pointer select-none">
                         <input
                           type="checkbox"
-                          disabled={!canManage || submittingAction === 'UPDATE_DAILY_HOURS'}
+                          disabled={!canManage || Boolean(submittingAction)}
                           checked={dh.is_active}
                           onChange={(e) =>
                             setDailyHours((prev) =>
@@ -448,18 +471,19 @@ export function TarifJamSection({
                               )
                             )
                           }
-                          className="w-4 h-4 rounded accent-emerald-600 disabled:opacity-60"
+                          className="w-4 h-4 rounded accent-emerald-600 disabled:opacity-60 shrink-0"
                         />
                         <span>{dayName}</span>
                       </label>
 
                       <span
-                        className={`sm:hidden text-[11px] font-mono font-medium ${!dh.is_active
+                        className={`sm:hidden text-[11px] font-mono font-medium tabular-nums ${
+                          !dh.is_active
                             ? 'text-slate-400'
                             : isInvalid
                               ? 'text-rose-600'
                               : 'text-emerald-700'
-                          }`}
+                        }`}
                       >
                         {dh.is_active
                           ? formatDurationLabel(dh.start_time, dh.end_time)
@@ -471,11 +495,7 @@ export function TarifJamSection({
                       <input
                         type="time"
                         aria-label={`Jam masuk ${dayName}`}
-                        disabled={
-                          !canManage ||
-                          !dh.is_active ||
-                          submittingAction === 'UPDATE_DAILY_HOURS'
-                        }
+                        disabled={!canManage || !dh.is_active || Boolean(submittingAction)}
                         value={dh.start_time}
                         onChange={(e) =>
                           setDailyHours((prev) =>
@@ -486,17 +506,13 @@ export function TarifJamSection({
                             )
                           )
                         }
-                        className="flex-1 sm:flex-none min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                        className="flex-1 sm:flex-none min-w-0 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono disabled:bg-slate-100 disabled:text-slate-400"
                       />
                       <span className="text-slate-400 shrink-0">–</span>
                       <input
                         type="time"
                         aria-label={`Jam pulang ${dayName}`}
-                        disabled={
-                          !canManage ||
-                          !dh.is_active ||
-                          submittingAction === 'UPDATE_DAILY_HOURS'
-                        }
+                        disabled={!canManage || !dh.is_active || Boolean(submittingAction)}
                         value={dh.end_time}
                         onChange={(e) =>
                           setDailyHours((prev) =>
@@ -507,15 +523,16 @@ export function TarifJamSection({
                             )
                           )
                         }
-                        className="flex-1 sm:flex-none min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono disabled:bg-slate-100 disabled:text-slate-400"
+                        className="flex-1 sm:flex-none min-w-0 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono disabled:bg-slate-100 disabled:text-slate-400"
                       />
                       <span
-                        className={`hidden sm:inline-block w-24 text-right text-[11px] font-mono shrink-0 ${!dh.is_active
+                        className={`hidden sm:inline-block w-24 text-right text-[11px] font-mono tabular-nums shrink-0 ${
+                          !dh.is_active
                             ? 'text-slate-400'
                             : isInvalid
                               ? 'text-rose-600 font-semibold'
                               : 'text-slate-600'
-                          }`}
+                        }`}
                       >
                         {dh.is_active
                           ? formatDurationLabel(dh.start_time, dh.end_time)
@@ -529,7 +546,7 @@ export function TarifJamSection({
           )}
 
           {invalidDailyDays.size > 0 && (
-            <p className="text-[11px] font-medium text-rose-600 flex items-center gap-1.5">
+            <p role="alert" className="text-[11px] font-medium text-rose-600 flex items-center gap-1.5">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               <span>
                 Periksa jam masuk &amp; pulang pada hari yang ditandai merah (jam pulang harus
@@ -542,9 +559,12 @@ export function TarifJamSection({
             <div className="flex flex-col sm:flex-row gap-2 pt-1">
               <button
                 type="button"
-                disabled={Boolean(submittingAction) || invalidDailyDays.size > 0}
+                disabled={
+                  Boolean(submittingAction) || invalidDailyDays.size > 0 || !isDailyHoursDirty
+                }
+                aria-busy={submittingAction === 'UPDATE_DAILY_HOURS' || undefined}
                 onClick={handleSaveDailyHours}
-                className="flex-1 inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition disabled:opacity-60"
+                className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition disabled:opacity-50"
               >
                 {submittingAction === 'UPDATE_DAILY_HOURS' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -558,7 +578,7 @@ export function TarifJamSection({
                   type="button"
                   disabled={Boolean(submittingAction)}
                   onClick={() => setDailyHours(savedDailyHours.map((d) => ({ ...d })))}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Batal</span>
@@ -583,6 +603,8 @@ interface JarakGuruSectionProps {
   showToast: ShowToastFn;
 }
 
+const DISTANCE_PAGE_SIZE = 20;
+
 export function JarakGuruSection({
   canManage,
   teachers,
@@ -596,6 +618,12 @@ export function JarakGuruSection({
   const [distanceForm, setDistanceForm] = useState({ teacher_id: '', home_distance_km: '0' });
   const [distanceSearch, setDistanceSearch] = useState('');
   const [distanceFilter, setDistanceFilter] = useState<'all' | 'configured' | 'zero'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+
+  const selectedTeacher = useMemo(
+    () => teachers.find((t) => t.id === distanceForm.teacher_id) || null,
+    [teachers, distanceForm.teacher_id]
+  );
 
   const parsedDistanceKm = parseDecimalInput(distanceForm.home_distance_km) ?? NaN;
 
@@ -610,10 +638,17 @@ export function JarakGuruSection({
       ? Math.round(parsedDistanceKm * 100) / 100
       : 0;
 
+  const isDistanceDirty = Boolean(
+    selectedTeacher &&
+      !distanceValidationError &&
+      roundedPreviewKm !== Math.round(Number(selectedTeacher.home_distance_km ?? 0) * 100) / 100
+  );
+
   const configuredDistanceCount = useMemo(
     () => teachers.filter((t) => Number(t.home_distance_km ?? 0) > 0).length,
     [teachers]
   );
+  const zeroDistanceCount = teachers.length - configuredDistanceCount;
 
   const filteredDistanceTeachers = useMemo(() => {
     const normalizedQuery = distanceSearch.trim().toLowerCase();
@@ -628,10 +663,17 @@ export function JarakGuruSection({
     });
   }, [distanceFilter, distanceSearch, teachers]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredDistanceTeachers.length / DISTANCE_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pagedDistanceTeachers = useMemo(() => {
+    const start = (safePage - 1) * DISTANCE_PAGE_SIZE;
+    return filteredDistanceTeachers.slice(start, start + DISTANCE_PAGE_SIZE);
+  }, [filteredDistanceTeachers, safePage]);
+
   async function handleSaveDistance(e: FormEvent) {
     e.preventDefault();
     if (!canManage || submittingAction) return;
-    if (!distanceForm.teacher_id) {
+    if (!distanceForm.teacher_id || !selectedTeacher) {
       showToast('Pilih guru terlebih dahulu.', 'error');
       return;
     }
@@ -658,8 +700,8 @@ export function JarakGuruSection({
   }
 
   return (
-    <div className="space-y-6">
-      <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6 min-w-0">
+      <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 min-w-0">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
@@ -672,14 +714,14 @@ export function JarakGuruSection({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 leading-relaxed">
             Jarak tempuh (KM) dikalikan tarif transport ({formatRupiah(transportRatePerKm)}
             /KM) dan persentase durasi kehadiran harian untuk menghitung tunjangan transportasi.
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
-          <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-[11px]">
+          <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-[11px] tabular-nums">
             <span className="text-slate-500">Sudah Diatur: </span>
             <span className="font-bold text-emerald-800">
               {configuredDistanceCount}/{teachers.length} guru
@@ -689,7 +731,8 @@ export function JarakGuruSection({
             type="button"
             onClick={onRefresh}
             disabled={refreshing || Boolean(submittingAction)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition disabled:opacity-60"
+            aria-busy={refreshing || undefined}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition disabled:opacity-60"
             title="Muat ulang daftar guru dari server"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -698,29 +741,29 @@ export function JarakGuruSection({
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-12 gap-6 items-start">
+      <div className="grid lg:grid-cols-12 gap-5 sm:gap-6 items-start min-w-0">
         {canManage && (
-          <div className="lg:col-span-5 glass-card rounded-3xl p-5 sm:p-6 space-y-4">
-            <div className="space-y-0.5">
+          <div className="lg:col-span-5 glass-card rounded-3xl p-5 sm:p-6 space-y-4 min-w-0">
+            <div className="space-y-0.5 min-w-0">
               <h2 className="text-sm font-bold text-slate-900">Perbarui Jarak Rumah Guru</h2>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-500 leading-relaxed">
                 Pilih guru dari daftar atau klik kartu guru di samping untuk mengisi jarak
                 otomatis.
               </p>
             </div>
 
-            <form onSubmit={handleSaveDistance} className="space-y-3.5">
-              <div className="space-y-1">
+            <form onSubmit={handleSaveDistance} noValidate className="space-y-3.5">
+              <div className="space-y-1 min-w-0">
                 <label
                   htmlFor="honor-distance-teacher"
                   className="block text-[11px] font-semibold text-slate-700"
                 >
-                  Nama Guru
+                  Nama Guru <span className="text-rose-600">*</span>
                 </label>
                 <select
                   id="honor-distance-teacher"
                   required
-                  disabled={submittingAction === 'UPDATE_TEACHER_DISTANCE'}
+                  disabled={Boolean(submittingAction)}
                   value={distanceForm.teacher_id}
                   onChange={(e) => {
                     const found = teachers.find((t) => t.id === e.target.value);
@@ -729,7 +772,7 @@ export function JarakGuruSection({
                       home_distance_km: String(Number(found?.home_distance_km ?? 0)),
                     });
                   }}
-                  className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
+                  className="w-full min-w-0 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
                 >
                   <option value="">-- Pilih Guru --</option>
                   {teachers.map((t) => (
@@ -740,25 +783,25 @@ export function JarakGuruSection({
                 </select>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label
                   htmlFor="honor-distance-km"
                   className="block text-[11px] font-semibold text-slate-700"
                 >
-                  Jarak Rumah ke Sekolah (KM)
+                  Jarak Rumah ke Sekolah (KM) <span className="text-rose-600">*</span>
                 </label>
                 <div className="relative">
                   <DecimalInput
                     id="honor-distance-km"
                     maxDecimals={2}
                     required
-                    disabled={submittingAction === 'UPDATE_TEACHER_DISTANCE'}
+                    disabled={Boolean(submittingAction) || !distanceForm.teacher_id}
                     value={distanceForm.home_distance_km}
                     onValueChange={(next) =>
                       setDistanceForm((prev) => ({ ...prev, home_distance_km: next }))
                     }
                     placeholder="mis. 4.25"
-                    className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-12 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
+                    className="w-full min-w-0 min-h-[40px] rounded-xl border border-slate-300 bg-white pl-3 pr-12 py-2 text-xs font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
                   />
                   <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400 pointer-events-none">
                     KM
@@ -769,15 +812,18 @@ export function JarakGuruSection({
                 </p>
               </div>
 
-              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px]">
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span className="text-slate-600">Estimasi maks. transport/hari</span>
-                <span className="font-bold font-mono text-emerald-700">
+                <span className="font-bold font-mono tabular-nums text-emerald-700">
                   {formatRupiah(Math.round(roundedPreviewKm * transportRatePerKm))}
                 </span>
               </div>
 
               {distanceValidationError && (
-                <p className="text-[11px] font-medium text-rose-600 flex items-center gap-1.5">
+                <p
+                  role="alert"
+                  className="text-[11px] font-medium text-rose-600 flex items-center gap-1.5"
+                >
                   <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                   <span>{distanceValidationError}</span>
                 </p>
@@ -788,9 +834,11 @@ export function JarakGuruSection({
                 disabled={
                   Boolean(submittingAction) ||
                   !distanceForm.teacher_id ||
-                  Boolean(distanceValidationError)
+                  Boolean(distanceValidationError) ||
+                  !isDistanceDirty
                 }
-                className="w-full inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition disabled:opacity-60"
+                aria-busy={submittingAction === 'UPDATE_TEACHER_DISTANCE' || undefined}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition disabled:opacity-50"
               >
                 {submittingAction === 'UPDATE_TEACHER_DISTANCE' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -804,10 +852,12 @@ export function JarakGuruSection({
         )}
 
         <div
-          className={`${canManage ? 'lg:col-span-7' : 'lg:col-span-12'} glass-card rounded-3xl p-5 sm:p-6 space-y-4`}
+          className={`${
+            canManage ? 'lg:col-span-7' : 'lg:col-span-12'
+          } glass-card rounded-3xl p-5 sm:p-6 space-y-4 min-w-0`}
         >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="space-y-0.5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
+            <div className="space-y-0.5 min-w-0">
               <h2 className="text-sm font-bold text-slate-900">
                 Daftar Jarak Rumah Guru ({filteredDistanceTeachers.length})
               </h2>
@@ -818,26 +868,41 @@ export function JarakGuruSection({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter jarak guru">
               {(
                 [
-                  { key: 'all', label: 'Semua' },
-                  { key: 'configured', label: 'Sudah Diatur' },
-                  { key: 'zero', label: '0 KM' },
+                  { key: 'all', label: 'Semua', count: teachers.length },
+                  { key: 'configured', label: 'Sudah Diatur', count: configuredDistanceCount },
+                  { key: 'zero', label: '0 KM', count: zeroDistanceCount },
                 ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setDistanceFilter(tab.key)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${distanceFilter === tab.key
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+              ).map((tab) => {
+                const active = distanceFilter === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setDistanceFilter(tab.key);
+                      setCurrentPage(1);
+                    }}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1.5 transition ${
+                      active
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                     }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`px-1.5 rounded-full text-[10px] tabular-nums ${
+                        active ? 'bg-white/20 text-white' : 'bg-white text-slate-500'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -850,87 +915,138 @@ export function JarakGuruSection({
               id="honor-distance-search"
               type="search"
               value={distanceSearch}
-              onChange={(e) => setDistanceSearch(e.target.value)}
+              onChange={(e) => {
+                setDistanceSearch(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="Cari nama guru..."
-              className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              className="w-full min-w-0 min-h-[40px] rounded-xl border border-slate-300 bg-white pl-8 pr-8 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
             />
+            {distanceSearch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDistanceSearch('');
+                  setCurrentPage(1);
+                }}
+                aria-label="Hapus pencarian guru"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
-          {filteredDistanceTeachers.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-1">
-              <p className="text-xs font-semibold text-slate-700">
-                {teachers.length === 0
-                  ? 'Belum ada data guru terdaftar.'
-                  : 'Tidak ada guru yang sesuai dengan filter pencarian.'}
-              </p>
-              {(distanceSearch || distanceFilter !== 'all') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDistanceSearch('');
-                    setDistanceFilter('all');
-                  }}
-                  className="text-[11px] font-semibold text-emerald-700 hover:underline"
-                >
-                  Reset pencarian &amp; filter
-                </button>
-              )}
-            </div>
+          {teachers.length === 0 ? (
+            <EmptyState
+              compact
+              icon={<MapPin className="w-5 h-5" />}
+              title="Belum Ada Data Guru Terdaftar"
+              description="Data guru aktif dari Buku Induk akan muncul otomatis di sini untuk diatur jarak tempuhnya."
+            />
+          ) : filteredDistanceTeachers.length === 0 ? (
+            <NoSearchResultState
+              compact
+              query={distanceSearch}
+              title="Guru Tidak Ditemukan"
+              description="Tidak ada guru yang cocok dengan kata kunci atau filter jarak yang dipilih."
+              onReset={() => {
+                setDistanceSearch('');
+                setDistanceFilter('all');
+                setCurrentPage(1);
+              }}
+            />
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[28rem] overflow-y-auto pr-0.5">
-              {filteredDistanceTeachers.map((t) => {
-                const km = Number(t.home_distance_km ?? 0);
-                const isSelected = distanceForm.teacher_id === t.id;
-                const cardContent = (
-                  <>
-                    <div className="min-w-0 text-left">
-                      <p className="font-bold text-slate-900 break-words">{t.full_name}</p>
-                      <p className="text-[10px] text-slate-500 font-mono">
-                        Est. {formatRupiah(Math.round(km * transportRatePerKm))}/hari
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 px-2 py-0.5 rounded-lg font-mono font-semibold text-[11px] ${km > 0
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
-                          : 'bg-slate-100 text-slate-500'
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {pagedDistanceTeachers.map((t) => {
+                  const km = Number(t.home_distance_km ?? 0);
+                  const isSelected = distanceForm.teacher_id === t.id;
+                  const cardContent = (
+                    <>
+                      <div className="min-w-0 text-left flex-1">
+                        <p className="font-bold text-slate-900 break-words">{t.full_name}</p>
+                        <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                          Est. {formatRupiah(Math.round(km * transportRatePerKm))}/hari
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-lg font-mono font-semibold text-[11px] tabular-nums ${
+                          km > 0
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                            : 'bg-slate-100 text-slate-500'
                         }`}
-                    >
-                      {km} KM
-                    </span>
-                  </>
-                );
+                      >
+                        {km} KM
+                      </span>
+                    </>
+                  );
 
-                if (!canManage) {
+                  if (!canManage) {
+                    return (
+                      <div
+                        key={t.id}
+                        className="modular-card rounded-xl p-3.5 flex items-center justify-between gap-2 text-xs min-w-0"
+                      >
+                        {cardContent}
+                      </div>
+                    );
+                  }
+
                   return (
-                    <div
+                    <button
                       key={t.id}
-                      className="modular-card rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
+                      type="button"
+                      disabled={Boolean(submittingAction)}
+                      onClick={() => {
+                        if (!canManage || submittingAction) return;
+                        setDistanceForm({
+                          teacher_id: t.id,
+                          home_distance_km: String(Number(t.home_distance_km ?? 0)),
+                        });
+                      }}
+                      className={`modular-card rounded-xl p-3.5 min-h-[56px] flex items-center justify-between gap-2 text-xs transition w-full min-w-0 disabled:opacity-60 ${
+                        isSelected
+                          ? 'ring-2 ring-emerald-500 border-emerald-500 bg-emerald-50/40'
+                          : 'hover:border-emerald-300 hover:bg-slate-50/80'
+                      }`}
                     >
                       {cardContent}
-                    </div>
+                    </button>
                   );
-                }
+                })}
+              </div>
 
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() =>
-                      setDistanceForm({
-                        teacher_id: t.id,
-                        home_distance_km: String(Number(t.home_distance_km ?? 0)),
-                      })
-                    }
-                    className={`modular-card rounded-xl p-3 flex items-center justify-between gap-2 text-xs transition w-full cursor-pointer ${isSelected
-                        ? 'ring-2 ring-emerald-500 border-emerald-500 bg-emerald-50/40'
-                        : 'hover:border-emerald-300 hover:bg-slate-50/80'
-                      }`}
-                  >
-                    {cardContent}
-                  </button>
-                );
-              })}
-            </div>
+              {totalPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-500">
+                  <span className="tabular-nums">
+                    Halaman <strong>{safePage}</strong> dari <strong>{totalPages}</strong>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      aria-label="Halaman guru sebelumnya"
+                      className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-45 transition"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Sebelumnya</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      aria-label="Halaman guru berikutnya"
+                      className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-45 transition"
+                    >
+                      <span>Berikutnya</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

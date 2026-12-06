@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import * as XLSX from 'xlsx';
 import {
@@ -38,6 +38,7 @@ export function TransparencyAndAuditSection({
   terminology,
   canConfigureTransparency,
   onToast,
+  onSessionExpired,
 }: {
   fiscalYear: number;
   budgets: BudgetRow[];
@@ -47,24 +48,44 @@ export function TransparencyAndAuditSection({
   terminology: FinanceTerminology;
   canConfigureTransparency: boolean;
   onToast: (text: string, type?: 'ok' | 'err') => void;
+  onSessionExpired?: () => void;
 }) {
   const [config, setConfig] = useState<FinanceTransparencyConfig>(DEFAULT_TRANSPARENCY_CONFIG);
   const [savingConfig, setSavingConfig] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const loadConfig = useCallback(async () => {
     if (!canConfigureTransparency) return;
-    const res = await fetch('/api/keuangan/transparency-settings', { cache: 'no-store' });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.config) {
-      setConfig(data.config);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const res = await fetch('/api/keuangan/transparency-settings', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (res.status === 401) {
+        onSessionExpired?.();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.config) {
+        setConfig(data.config);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
     }
-  }, [canConfigureTransparency]);
+  }, [canConfigureTransparency, onSessionExpired]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadConfig();
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [loadConfig]);
 
   const cashflowSeries = useMemo(
@@ -81,7 +102,7 @@ export function TransparencyAndAuditSection({
   }, [cashflowSeries]);
 
   async function handleSaveConfig() {
-    if (savingConfig) return;
+    if (savingConfig || !canConfigureTransparency) return;
     setSavingConfig(true);
     try {
       const res = await fetch('/api/keuangan/transparency-settings', {
@@ -89,19 +110,26 @@ export function TransparencyAndAuditSection({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(config),
       });
+      if (res.status === 401) {
+        onSessionExpired?.();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         onToast(data.error || 'Gagal menyimpan pengaturan transparansi publik.', 'err');
         return;
       }
       onToast('Pengaturan Transparansi Keuangan Publik (/transparansi) berhasil disimpan.');
+    } catch {
+      onToast('Gagal terhubung ke server saat menyimpan pengaturan transparansi.', 'err');
     } finally {
       setSavingConfig(false);
     }
   }
 
   function exportExternalBundle(mode: 'ERKAM_ARKAS' | 'KOMITE_YAYASAN' | 'AUDIT_BAN_PDM') {
-    const wb = XLSX.utils.book_new();
+    try {
+      const wb = XLSX.utils.book_new();
 
     const targetBudgets =
       mode === 'KOMITE_YAYASAN'
@@ -223,11 +251,14 @@ export function TransparencyAndAuditSection({
           ? 'Komite-Yayasan'
           : 'Audit-BAN-PDM';
     XLSX.writeFile(wb, `Paket-${fileSuffix}-${fiscalYear}.xlsx`);
-    onToast(`Paket ekspor ${fileSuffix} (${fiscalYear}) berhasil diunduh.`);
+      onToast(`Paket ekspor ${fileSuffix} (${fiscalYear}) berhasil diunduh.`);
+    } catch {
+      onToast('Gagal mengekspor paket Excel.', 'err');
+    }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* 1. ANALITIK ARUS KAS BULANAN */}
       <div className="glass-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -347,7 +378,8 @@ export function TransparencyAndAuditSection({
             <Link
               href="/transparansi"
               target="_blank"
-              className="px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 inline-flex items-center gap-1.5"
+              rel="noopener noreferrer"
+              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 inline-flex items-center gap-1.5 transition"
             >
               Pratinjau /transparansi <ExternalLink className="w-3.5 h-3.5" />
             </Link>
@@ -419,16 +451,16 @@ export function TransparencyAndAuditSection({
             />
           </div>
 
-          <div className="flex items-center justify-between pt-1">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               Perubahan tercatat otomatis di Audit Log Keamanan
             </span>
             <button
               type="button"
               disabled={savingConfig}
               onClick={() => void handleSaveConfig()}
-              className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 inline-flex items-center gap-1.5 disabled:opacity-60"
+              className="w-full sm:w-auto min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 inline-flex items-center justify-center gap-1.5 transition disabled:opacity-60"
             >
               {savingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
               Simpan Pengaturan Transparansi

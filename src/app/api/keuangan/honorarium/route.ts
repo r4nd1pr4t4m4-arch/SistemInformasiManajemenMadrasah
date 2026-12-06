@@ -13,13 +13,49 @@ import { recordAuditLog } from '@/lib/security/audit-log';
 import { enqueueFinancePosting } from '@/lib/domain/finance-posting-queue';
 import { decimalNumber } from '@/lib/validation/decimal-schema';
 
-const UpdateRateSchema = z.object({
-  action: z.literal('UPDATE_RATE'),
-  rate_per_jtm: z.number().min(0),
-  transport_rate_per_km: z.number().min(0).optional(),
-  school_start_time: z.string().optional(),
-  school_end_time: z.string().optional(),
-});
+const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function parseHhMmToMinutes(val: string): number | null {
+  const m = HHMM_REGEX.exec(val.trim());
+  if (!m) return null;
+  const [hh, mm] = val.trim().split(':').map(Number);
+  return hh * 60 + mm;
+}
+
+const UpdateRateSchema = z
+  .object({
+    action: z.literal('UPDATE_RATE'),
+    rate_per_jtm: z
+      .number()
+      .finite('Tarif per JTM harus berupa angka valid.')
+      .min(0, 'Tarif per JTM tidak boleh negatif.')
+      .max(100_000_000, 'Tarif per JTM melebihi batas maksimum.'),
+    transport_rate_per_km: z
+      .number()
+      .finite('Tarif transport per KM harus berupa angka valid.')
+      .min(0, 'Tarif transport tidak boleh negatif.')
+      .max(10_000_000, 'Tarif transport melebihi batas maksimum.')
+      .optional(),
+    school_start_time: z
+      .string()
+      .trim()
+      .regex(HHMM_REGEX, 'Format jam masuk sekolah harus HH:MM.')
+      .optional(),
+    school_end_time: z
+      .string()
+      .trim()
+      .regex(HHMM_REGEX, 'Format jam pulang sekolah harus HH:MM.')
+      .optional(),
+  })
+  .refine(
+    (d) => {
+      if (!d.school_start_time || !d.school_end_time) return true;
+      const start = parseHhMmToMinutes(d.school_start_time);
+      const end = parseHhMmToMinutes(d.school_end_time);
+      return start !== null && end !== null && end > start;
+    },
+    { message: 'Jam pulang sekolah harus lebih besar daripada jam masuk sekolah.' }
+  );
 
 const UpdateTeacherDistanceSchema = z.object({
   action: z.literal('UPDATE_TEACHER_DISTANCE'),
@@ -29,14 +65,27 @@ const UpdateTeacherDistanceSchema = z.object({
 
 const UpdateDailyHoursSchema = z.object({
   action: z.literal('UPDATE_DAILY_HOURS'),
-  daily_hours: z.array(
-    z.object({
-      day_of_week: z.number().min(1).max(7),
-      is_active: z.boolean(),
-      start_time: z.string().min(4),
-      end_time: z.string().min(4),
-    })
-  ),
+  daily_hours: z
+    .array(
+      z
+        .object({
+          day_of_week: z.number().int().min(1).max(7),
+          is_active: z.boolean(),
+          start_time: z.string().trim().regex(HHMM_REGEX, 'Format jam masuk harus HH:MM.'),
+          end_time: z.string().trim().regex(HHMM_REGEX, 'Format jam pulang harus HH:MM.'),
+        })
+        .refine(
+          (d) => {
+            if (!d.is_active) return true;
+            const start = parseHhMmToMinutes(d.start_time);
+            const end = parseHhMmToMinutes(d.end_time);
+            return start !== null && end !== null && end > start;
+          },
+          { message: 'Jam pulang harus lebih besar daripada jam masuk untuk hari aktif.' }
+        )
+    )
+    .min(1, 'Data jam sekolah per hari tidak boleh kosong.')
+    .max(7, 'Maksimal 7 hari dalam seminggu.'),
 });
 
 function getDefaultDailyHours(fallbackStart = '07:30', fallbackEnd = '12:30') {
@@ -60,7 +109,11 @@ function getIsoDayOfWeek(dateStr: string): number {
 const UpdateDutyAllowanceSchema = z.object({
   action: z.literal('UPDATE_DUTY_ALLOWANCE'),
   duty_type_id: z.string().uuid(),
-  monthly_allowance: z.number().min(0),
+  monthly_allowance: z
+    .number()
+    .finite('Nominal tunjangan harus berupa angka valid.')
+    .min(0, 'Nominal tunjangan tidak boleh negatif.')
+    .max(100_000_000, 'Nominal tunjangan melebihi batas maksimum.'),
 });
 
 const UpdateStatusSchema = z.object({
@@ -72,10 +125,22 @@ const UpdateStatusSchema = z.object({
 const UpdateHonorariumSchema = z.object({
   action: z.literal('UPDATE_HONORARIUM'),
   honorarium_id: z.string().uuid(),
-  total_jtm: decimalNumber({ min: 0, maxDecimals: 2, label: 'Total JTM' }),
-  rate_per_jtm: z.number().min(0),
-  additional_duty_allowance: z.number().min(0),
-  transport_allowance: z.number().min(0),
+  total_jtm: decimalNumber({ min: 0, max: 500, maxDecimals: 2, label: 'Total JTM' }),
+  rate_per_jtm: z
+    .number()
+    .finite('Tarif per JTM harus berupa angka valid.')
+    .min(0, 'Tarif per JTM tidak boleh negatif.')
+    .max(100_000_000, 'Tarif per JTM melebihi batas maksimum.'),
+  additional_duty_allowance: z
+    .number()
+    .finite('Tunjangan tugas tambahan harus berupa angka valid.')
+    .min(0, 'Tunjangan tugas tambahan tidak boleh negatif.')
+    .max(100_000_000, 'Tunjangan tugas tambahan melebihi batas maksimum.'),
+  transport_allowance: z
+    .number()
+    .finite('Tunjangan transport harus berupa angka valid.')
+    .min(0, 'Tunjangan transport tidak boleh negatif.')
+    .max(100_000_000, 'Tunjangan transport melebihi batas maksimum.'),
   status: z.enum(['DRAFT', 'APPROVED', 'PAID']),
 });
 
@@ -84,14 +149,19 @@ const AssignDutySchema = z.object({
   teacher_id: z.string().uuid(),
   duty_type_id: z.string().uuid(),
   academic_year_id: z.string().uuid().optional().nullable(),
-  decree_number: z.string().optional().nullable(),
+  decree_number: z
+    .string()
+    .trim()
+    .max(120, 'Nomor SK maksimal 120 karakter.')
+    .optional()
+    .nullable(),
 });
 
 const GenerateHonorariumSchema = z.object({
   action: z.literal('GENERATE_HONORARIUM'),
   teacher_id: z.string().uuid(),
-  period_month: z.number().min(1).max(12),
-  period_year: z.number().min(2020).max(2100),
+  period_month: z.number().int('Bulan periode harus berupa bilangan bulat.').min(1).max(12),
+  period_year: z.number().int('Tahun periode harus berupa bilangan bulat.').min(2020).max(2100),
 });
 
 export async function GET() {
@@ -192,43 +262,74 @@ export async function PATCH(request: Request) {
     if (body.action === 'UPDATE_RATE') {
       const parsed = UpdateRateSchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'Tarif per JTM / Transport tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'Tarif per JTM / Transport tidak valid.' },
+          { status: 400 }
+        );
       }
       const { data: prevSetting } = await supabase
         .from('honorarium_settings')
-        .select('transport_rate_per_km, school_start_time, school_end_time')
+        .select('id, rate_per_jtm, transport_rate_per_km, school_start_time, school_end_time')
         .eq('is_active', true)
         .order('updated_at', { ascending: false })
         .limit(1)
         .maybeSingle();
 
-      await supabase
-        .from('honorarium_settings')
-        .update({ is_active: false })
-        .eq('is_active', true);
+      const nextTransportRate =
+        parsed.data.transport_rate_per_km ?? Number(prevSetting?.transport_rate_per_km ?? 2000);
+      const nextStartTime =
+        parsed.data.school_start_time ?? String(prevSetting?.school_start_time ?? '07:30').slice(0, 5);
+      const nextEndTime =
+        parsed.data.school_end_time ?? String(prevSetting?.school_end_time ?? '12:30').slice(0, 5);
 
       const { data, error } = await supabase
         .from('honorarium_settings')
         .insert({
-          rate_per_jtm: parsed.data.rate_per_jtm,
-          transport_rate_per_km:
-            parsed.data.transport_rate_per_km ?? Number(prevSetting?.transport_rate_per_km ?? 2000),
-          school_start_time:
-            parsed.data.school_start_time ?? String(prevSetting?.school_start_time ?? '07:30'),
-          school_end_time:
-            parsed.data.school_end_time ?? String(prevSetting?.school_end_time ?? '12:30'),
+          rate_per_jtm: Math.round(parsed.data.rate_per_jtm),
+          transport_rate_per_km: Math.round(nextTransportRate),
+          school_start_time: nextStartTime,
+          school_end_time: nextEndTime,
           is_active: true,
         })
         .select('*')
         .single();
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (error || !data) {
+        return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      }
+
+      // Nonaktifkan baris pengaturan lama hanya setelah baris baru berhasil tersimpan
+      await supabase
+        .from('honorarium_settings')
+        .update({ is_active: false })
+        .eq('is_active', true)
+        .neq('id', data.id);
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_HONORARIUM',
+        action: 'UPDATE_HONORARIUM_RATE',
+        entityType: 'honorarium_settings',
+        entityId: data.id,
+        summary: `Memperbarui tarif JTM Rp${Math.round(parsed.data.rate_per_jtm).toLocaleString('id-ID')}, transport Rp${Math.round(nextTransportRate).toLocaleString('id-ID')}/KM, jam ${nextStartTime}–${nextEndTime}`,
+        metadata: {
+          ratePerJtm: Math.round(parsed.data.rate_per_jtm),
+          transportRatePerKm: Math.round(nextTransportRate),
+          schoolStartTime: nextStartTime,
+          schoolEndTime: nextEndTime,
+        },
+      });
+
       return NextResponse.json({ setting: data });
     }
 
     if (body.action === 'UPDATE_TEACHER_DISTANCE') {
       const parsed = UpdateTeacherDistanceSchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'Jarak rumah guru tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'Jarak rumah guru tidak valid.' },
+          { status: 400 }
+        );
       }
       const roundedDistance = Math.round(parsed.data.home_distance_km * 100) / 100;
       const { data, error } = await supabase
@@ -236,15 +337,37 @@ export async function PATCH(request: Request) {
         .update({ home_distance_km: roundedDistance })
         .eq('id', parsed.data.teacher_id)
         .select('id, full_name, home_distance_km')
-        .single();
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!data) {
+        return NextResponse.json({ error: 'Data guru tidak ditemukan.' }, { status: 404 });
+      }
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_HONORARIUM',
+        action: 'UPDATE_TEACHER_DISTANCE',
+        entityType: 'teachers_staff',
+        entityId: data.id,
+        summary: `Memperbarui jarak rumah ${data.full_name} menjadi ${roundedDistance} KM`,
+        metadata: {
+          teacherId: data.id,
+          teacherName: data.full_name,
+          homeDistanceKm: roundedDistance,
+        },
+      });
+
       return NextResponse.json({ teacher: data });
     }
 
     if (body.action === 'UPDATE_DAILY_HOURS') {
       const parsed = UpdateDailyHoursSchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'Data jam sekolah per hari tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'Data jam sekolah per hari tidak valid.' },
+          { status: 400 }
+        );
       }
       const nowIso = new Date().toISOString();
       const { error } = await supabase.from('school_daily_hours').upsert(
@@ -258,23 +381,45 @@ export async function PATCH(request: Request) {
         { onConflict: 'day_of_week' }
       );
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      const activeDays = parsed.data.daily_hours.filter((d) => d.is_active).length;
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_HONORARIUM',
+        action: 'UPDATE_SCHOOL_DAILY_HOURS',
+        entityType: 'school_daily_hours',
+        entityId: null,
+        summary: `Memperbarui jam sekolah per hari (${activeDays}/7 hari aktif)`,
+        metadata: {
+          activeDays,
+          dailyHours: parsed.data.daily_hours,
+        },
+      });
+
       return NextResponse.json({ ok: true });
     }
 
     if (body.action === 'UPDATE_DUTY_ALLOWANCE') {
       const parsed = UpdateDutyAllowanceSchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'Nominal tunjangan tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'Nominal tunjangan tidak valid.' },
+          { status: 400 }
+        );
       }
 
       const { data: duty } = await supabase
         .from('additional_duty_types')
-        .select('code, receives_allowance')
+        .select('code, name, receives_allowance')
         .eq('id', parsed.data.duty_type_id)
-        .single();
+        .maybeSingle();
+
+      if (!duty) {
+        return NextResponse.json({ error: 'Jenis tugas tambahan tidak ditemukan.' }, { status: 404 });
+      }
 
       if (
-        !duty ||
         !duty.receives_allowance ||
         duty.code === 'BENDAHARA_KOMITE' ||
         duty.code === 'PENGELOLA_TABUNGAN'
@@ -288,10 +433,11 @@ export async function PATCH(request: Request) {
         );
       }
 
+      const roundedAllowance = Math.round(parsed.data.monthly_allowance);
       const { data, error } = await supabase
         .from('additional_duty_types')
         .update({
-          monthly_allowance: parsed.data.monthly_allowance,
+          monthly_allowance: roundedAllowance,
           updated_at: new Date().toISOString(),
         })
         .eq('id', parsed.data.duty_type_id)
@@ -299,6 +445,22 @@ export async function PATCH(request: Request) {
         .single();
 
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_HONORARIUM',
+        action: 'UPDATE_DUTY_ALLOWANCE',
+        entityType: 'additional_duty_types',
+        entityId: parsed.data.duty_type_id,
+        summary: `Memperbarui tunjangan ${duty.name} menjadi Rp${roundedAllowance.toLocaleString('id-ID')}/bulan`,
+        metadata: {
+          dutyTypeId: parsed.data.duty_type_id,
+          dutyCode: duty.code,
+          monthlyAllowance: roundedAllowance,
+        },
+      });
+
       return NextResponse.json({ dutyType: data });
     }
 
@@ -315,8 +477,14 @@ export async function PATCH(request: Request) {
         })
         .eq('id', parsed.data.honorarium_id)
         .select('*')
-        .single();
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!data) {
+        return NextResponse.json(
+          { error: 'Data honorarium tidak ditemukan.' },
+          { status: 404 }
+        );
+      }
       await recordAuditLog({
         session: guard.session,
         request,
@@ -383,9 +551,15 @@ export async function PATCH(request: Request) {
         })
         .eq('id', honorarium_id)
         .select('*')
-        .single();
+        .maybeSingle();
 
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!data) {
+        return NextResponse.json(
+          { error: 'Data honorarium tidak ditemukan.' },
+          { status: 404 }
+        );
+      }
 
       await recordAuditLog({
         session: guard.session,
@@ -537,6 +711,23 @@ export async function POST(request: Request) {
         }
       }
 
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_HONORARIUM',
+        action: 'ASSIGN_DUTY',
+        entityType: 'teacher_additional_duties',
+        entityId: data.id,
+        summary: `Menugaskan tugas tambahan ${dutyTypeRow?.name || parsed.data.duty_type_id} ke guru`,
+        metadata: {
+          assignmentId: data.id,
+          teacherId: parsed.data.teacher_id,
+          dutyTypeId: parsed.data.duty_type_id,
+          academicYearId: targetAcademicYearId,
+          decreeNumber: parsed.data.decree_number || null,
+        },
+      });
+
       return NextResponse.json({ assignment: data });
     }
 
@@ -666,6 +857,10 @@ export async function POST(request: Request) {
           .lte('holiday_date', endDate),
         dutiesQuery,
       ]);
+
+      if (!teacherRow) {
+        return NextResponse.json({ error: 'Data guru tidak ditemukan.' }, { status: 404 });
+      }
 
       const teachingJtm = Number(
         (journals || [])
@@ -854,7 +1049,7 @@ export async function POST(request: Request) {
 
       if (saveErr || !saved) {
         return NextResponse.json(
-          { error: saveErr?.message || 'Gagal menyimpan honorarium.' },
+          { error: saveErr ? sanitizeApiError(saveErr) : 'Gagal menyimpan honorarium.' },
           { status: 500 }
         );
       }
@@ -875,6 +1070,24 @@ export async function POST(request: Request) {
           }))
         );
       }
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_HONORARIUM',
+        action: 'GENERATE_HONORARIUM',
+        entityType: 'teacher_honorarium',
+        entityId: saved.id,
+        summary: `Menghitung honorarium guru periode ${period_month}/${period_year} (Total: ${calc.totalAmount})`,
+        metadata: {
+          honorariumId: saved.id,
+          teacherId: teacher_id,
+          periodMonth: period_month,
+          periodYear: period_year,
+          totalJtm: calc.totalJtm,
+          totalAmount: calc.totalAmount,
+        },
+      });
 
       return NextResponse.json({ honorarium: saved, calculation: calc });
     }
@@ -1090,6 +1303,22 @@ export async function DELETE(request: Request) {
         )
       );
     }
+
+    await recordAuditLog({
+      session: guard.session,
+      request,
+      module: 'KEUANGAN_HONORARIUM',
+      action: 'DELETE_DUTY_ASSIGNMENTS',
+      entityType: 'teacher_additional_duties',
+      entityId: foundIds[0],
+      summary: `Mencabut ${foundIds.length} penugasan tugas tambahan guru`,
+      metadata: {
+        deletedIds: foundIds,
+        deletedCount: foundIds.length,
+        affectedTeacherIds,
+        removedRolesCount: roleCleanups.length,
+      },
+    });
 
     return NextResponse.json({
       ok: true,

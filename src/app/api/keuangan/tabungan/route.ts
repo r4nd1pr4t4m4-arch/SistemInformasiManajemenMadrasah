@@ -52,17 +52,34 @@ const TransactionSchema = z.object({
 
 const UpdateFeeTiersSchema = z.object({
   action: z.literal('UPDATE_FEE_TIERS'),
-  tiers: z.array(
-    z.object({
-      id: z.string().uuid().optional().nullable(),
-      tier_order: z.number().int().min(1),
-      label: z.string().optional().nullable(),
-      min_amount: z.number().min(0),
-      max_amount: z.number().min(0).nullable().optional(),
-      fee_percentage: decimalNumber({ min: 0, max: 100, maxDecimals: 2, label: 'Persentase fee' }),
-      is_active: z.boolean().default(true),
-    })
-  ),
+  tiers: z
+    .array(
+      z
+        .object({
+          id: z.string().uuid().optional().nullable(),
+          tier_order: z.number().int().min(1).max(100),
+          label: z.string().trim().max(120, 'Label tingkatan maksimal 120 karakter.').optional().nullable(),
+          min_amount: z
+            .number()
+            .finite('Batas bawah harus berupa angka valid.')
+            .min(0, 'Batas bawah minimal Rp 0.')
+            .max(999_999_999_999, 'Batas bawah melebihi batas maksimum.'),
+          max_amount: z
+            .number()
+            .finite('Batas atas harus berupa angka valid.')
+            .min(0, 'Batas atas tidak boleh negatif.')
+            .max(999_999_999_999, 'Batas atas melebihi batas maksimum.')
+            .nullable()
+            .optional(),
+          fee_percentage: decimalNumber({ min: 0, max: 100, maxDecimals: 2, label: 'Persentase fee' }),
+          is_active: z.boolean().default(true),
+        })
+        .refine((t) => t.max_amount == null || t.max_amount > t.min_amount, {
+          message: 'Batas atas harus lebih besar dari batas bawah.',
+        })
+    )
+    .min(1, 'Minimal harus terdapat 1 rentang aturan fee penarikan.')
+    .max(30, 'Maksimal 30 tingkatan aturan fee penarikan.'),
 });
 
 const UpdateAccountSchema = z.object({
@@ -587,10 +604,14 @@ export async function POST(request: Request) {
       }
 
       // Hapus tier lama dan perbarui dengan tier yang baru diatur oleh admin / pengelola
-      await supabase
+      const { error: delErr } = await supabase
         .from('savings_withdrawal_fee_tiers')
         .delete()
         .neq('id', '00000000-0000-0000-0000-000000000000');
+
+      if (delErr) {
+        return NextResponse.json({ error: sanitizeApiError(delErr) }, { status: 500 });
+      }
 
       const insertRows = parsed.data.tiers.map((t, idx) => ({
         tier_order: idx + 1,
@@ -612,14 +633,39 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: sanitizeApiError(upErr) }, { status: 500 });
       }
 
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_TABUNGAN',
+        action: 'SAVINGS_FEE_TIERS_UPDATE',
+        entityType: 'savings_withdrawal_fee_tiers',
+        entityId: updatedTiers?.[0]?.id ?? null,
+        summary: `Memperbarui ${insertRows.length} tingkatan aturan fee penarikan tabungan`,
+        metadata: {
+          tierCount: insertRows.length,
+          tiers: insertRows.map((r) => ({
+            tier_order: r.tier_order,
+            label: r.label,
+            min_amount: r.min_amount,
+            max_amount: r.max_amount,
+            fee_percentage: r.fee_percentage,
+            is_active: r.is_active,
+          })),
+        },
+      });
+
       return NextResponse.json({ feeTiers: updatedTiers });
     }
 
     if (body.action === 'RESET_FEE_TIERS') {
-      await supabase
+      const { error: delErr } = await supabase
         .from('savings_withdrawal_fee_tiers')
         .delete()
         .neq('id', '00000000-0000-0000-0000-000000000000');
+
+      if (delErr) {
+        return NextResponse.json({ error: sanitizeApiError(delErr) }, { status: 500 });
+      }
 
       const { data: resetTiers, error: resetErr } = await supabase
         .from('savings_withdrawal_fee_tiers')
@@ -639,6 +685,19 @@ export async function POST(request: Request) {
       if (resetErr) {
         return NextResponse.json({ error: sanitizeApiError(resetErr) }, { status: 500 });
       }
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_TABUNGAN',
+        action: 'SAVINGS_FEE_TIERS_RESET',
+        entityType: 'savings_withdrawal_fee_tiers',
+        entityId: resetTiers?.[0]?.id ?? null,
+        summary: 'Mereset aturan fee penarikan tabungan ke 6 tingkatan standar',
+        metadata: {
+          tierCount: DEFAULT_WITHDRAWAL_FEE_TIERS.length,
+        },
+      });
 
       return NextResponse.json({ feeTiers: resetTiers });
     }

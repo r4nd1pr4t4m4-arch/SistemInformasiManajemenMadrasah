@@ -415,16 +415,16 @@ export async function POST(request: Request) {
         .object({
           fiscal_year: z.number().int().min(2020).max(2100),
           funding_source: FundingSourceEnum.default('BOS'),
-          snp_standard: z.string().trim().optional().nullable(),
-          bos_component: z.string().trim().optional().nullable(),
-          code: z.string().trim().min(2, 'Kode pos anggaran minimal 2 karakter.'),
-          name: z.string().trim().min(3, 'Nama pos anggaran minimal 3 karakter.'),
-          allocated_amount: z.number().min(0, 'Pagu anggaran tidak boleh negatif.'),
-          q1_plan: z.number().min(0).default(0),
-          q2_plan: z.number().min(0).default(0),
-          q3_plan: z.number().min(0).default(0),
-          q4_plan: z.number().min(0).default(0),
-          notes: z.string().optional().nullable(),
+          snp_standard: z.string().trim().max(80).optional().nullable(),
+          bos_component: z.string().trim().max(80).optional().nullable(),
+          code: z.string().trim().min(2, 'Kode pos anggaran minimal 2 karakter.').max(40, 'Kode pos maksimal 40 karakter.'),
+          name: z.string().trim().min(3, 'Nama pos anggaran minimal 3 karakter.').max(200, 'Nama pos maksimal 200 karakter.'),
+          allocated_amount: z.number().finite().min(0, 'Pagu anggaran tidak boleh negatif.').max(1_000_000_000_000, 'Pagu melebihi batas maksimum.'),
+          q1_plan: z.number().finite().min(0).max(1_000_000_000_000).default(0),
+          q2_plan: z.number().finite().min(0).max(1_000_000_000_000).default(0),
+          q3_plan: z.number().finite().min(0).max(1_000_000_000_000).default(0),
+          q4_plan: z.number().finite().min(0).max(1_000_000_000_000).default(0),
+          notes: z.string().max(500).optional().nullable(),
         })
         .safeParse(body);
 
@@ -480,6 +480,18 @@ export async function POST(request: Request) {
         .single();
 
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_KAS_RKAS',
+        action: 'BUDGET_PLAN_CREATED',
+        entityType: 'budget_plans',
+        entityId: data.id,
+        summary: `Pos anggaran ${terminology.planShort} [${data.code}] ${data.name} ditambahkan (Pagu: Rp ${allocatedAmount.toLocaleString('id-ID')}).`,
+        metadata: { fiscal_year: p.data.fiscal_year, funding_source: p.data.funding_source, allocated_amount: allocatedAmount },
+      });
+
       return NextResponse.json({ budget: data });
     }
 
@@ -492,16 +504,25 @@ export async function POST(request: Request) {
           funding_source: FundingSourceEnum.default('BOS'),
           payment_channel: PaymentChannelEnum.default('TUNAI'),
           budget_plan_id: z.string().uuid().optional().nullable(),
-          category: z.string().trim().min(2, 'Kategori minimal 2 karakter.'),
-          description: z.string().trim().min(3, 'Uraian transaksi minimal 3 karakter.'),
-          amount: z.number().positive('Nominal harus lebih dari 0.'),
-          reference_no: z.string().optional().nullable(),
-          receipt_url: z.string().optional().nullable(),
+          category: z.string().trim().min(2, 'Kategori minimal 2 karakter.').max(120, 'Kategori maksimal 120 karakter.'),
+          description: z.string().trim().min(3, 'Uraian transaksi minimal 3 karakter.').max(500, 'Uraian transaksi maksimal 500 karakter.'),
+          amount: z.number().finite().positive('Nominal harus lebih dari 0.').max(1_000_000_000_000, 'Nominal melebihi batas maksimum.'),
+          reference_no: z.string().max(100).optional().nullable(),
+          receipt_url: z
+            .string()
+            .trim()
+            .max(1000)
+            .refine(
+              (val) => !val || /^https?:\/\//i.test(val) || val.startsWith('/'),
+              'Tautan bukti harus diawali http://, https://, atau path internal (/).'
+            )
+            .optional()
+            .nullable(),
           tax_type: TaxTypeEnum.default('NONE'),
-          tax_amount: z.number().min(0).default(0),
+          tax_amount: z.number().finite().min(0).max(1_000_000_000_000).default(0),
           tax_status: TaxStatusEnum.optional(),
-          tax_ntpn: z.string().optional().nullable(),
-          tax_paid_date: z.string().optional().nullable(),
+          tax_ntpn: z.string().max(80).optional().nullable(),
+          tax_paid_date: z.string().max(20).optional().nullable(),
           spj_checklist: SpjChecklistSchema.optional(),
           confirm_over_budget: z.boolean().optional().default(false),
         })
@@ -1047,8 +1068,23 @@ export async function POST(request: Request) {
       if (!entryRow) {
         return NextResponse.json({ error: 'Entri BKU tidak ditemukan.' }, { status: 404 });
       }
+      if (entryRow.entry_type !== 'KELUAR') {
+        return NextResponse.json(
+          { error: 'Hanya transaksi pengeluaran (belanja modal) yang dapat dicatat ke Inventaris Sarpras.' },
+          { status: 400 }
+        );
+      }
       if (!canUserManageFundingSource(roles, entryRow.funding_source)) {
         return NextResponse.json({ error: 'Akses ditolak untuk sumber dana ini.' }, { status: 403 });
+      }
+      const syncYear = parseFiscalYearFromDate(entryRow.entry_date, getCurrentWibYear());
+      const syncMonth = parseMonthFromDate(entryRow.entry_date);
+      const syncClosings = await fetchActiveClosings(supabase);
+      if (isMonthClosedForFundingSource(syncClosings, syncYear, syncMonth, entryRow.funding_source)) {
+        return NextResponse.json(
+          { error: 'Bulan transaksi ini sudah ditutup buku dan terkunci.' },
+          { status: 403 }
+        );
       }
       if (entryRow.linked_facility_id) {
         return NextResponse.json(
@@ -1115,7 +1151,9 @@ export async function DELETE(request: Request) {
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');
   const target = (searchParams.get('target') || 'entry').toLowerCase();
-  if (!id) return NextResponse.json({ error: 'ID wajib diisi.' }, { status: 400 });
+  if (!id || !z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'ID tidak valid.' }, { status: 400 });
+  }
 
   const supabase = createSupabaseAdminClient();
   const roles = guard.session.roles;
@@ -1132,6 +1170,23 @@ export async function DELETE(request: Request) {
     }
     if (!canUserManageFundingSource(roles, budgetRow.funding_source)) {
       return NextResponse.json({ error: 'Akses ditolak untuk menghapus pos anggaran sumber dana ini.' }, { status: 403 });
+    }
+
+    const { count: linkedCount, error: countErr } = await supabase
+      .from('cashbook_entries')
+      .select('id', { count: 'exact', head: true })
+      .eq('budget_plan_id', id);
+
+    if (countErr) {
+      return NextResponse.json({ error: sanitizeApiError(countErr) }, { status: 500 });
+    }
+    if ((linkedCount || 0) > 0) {
+      return NextResponse.json(
+        {
+          error: `Pos anggaran [${budgetRow.code}] masih memiliki ${linkedCount} transaksi BKU terkait sehingga tidak dapat dihapus.`,
+        },
+        { status: 409 }
+      );
     }
 
     const { error } = await supabase.from('budget_plans').delete().eq('id', id);

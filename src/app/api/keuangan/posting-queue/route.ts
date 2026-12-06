@@ -24,7 +24,12 @@ export async function GET(request: Request) {
   if (guard.errorResponse) return guard.errorResponse;
 
   const { searchParams } = new URL(request.url);
-  const statusFilter = (searchParams.get('status') || 'PENDING').toUpperCase();
+  const rawStatus = (searchParams.get('status') || 'PENDING').toUpperCase();
+  const statusFilter = (['PENDING', 'POSTED', 'REJECTED', 'ALL'] as const).includes(
+    rawStatus as 'PENDING' | 'POSTED' | 'REJECTED' | 'ALL'
+  )
+    ? rawStatus
+    : 'PENDING';
 
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({ items: [], pendingCount: 0 });
@@ -94,6 +99,26 @@ export async function POST(request: Request) {
 
       if (!p.success) {
         return NextResponse.json({ error: 'Pilih minimal 1 item antrean untuk diposting.' }, { status: 400 });
+      }
+
+      if (p.data.override_budget_plan_id) {
+        const { data: overrideBudget } = await supabase
+          .from('budget_plans')
+          .select('id, funding_source')
+          .eq('id', p.data.override_budget_plan_id)
+          .maybeSingle();
+        if (!overrideBudget) {
+          return NextResponse.json(
+            { error: 'Pos anggaran tujuan tidak ditemukan.' },
+            { status: 404 }
+          );
+        }
+        if (!canUserActAsTreasurerForSource(roles, overrideBudget.funding_source)) {
+          return NextResponse.json(
+            { error: 'Akses ditolak untuk mengaitkan pos anggaran sumber dana ini.' },
+            { status: 403 }
+          );
+        }
       }
 
       const [{ data: queueItems, error: qErr }, { data: closingsRows }] = await Promise.all([
@@ -219,12 +244,18 @@ export async function POST(request: Request) {
 
       const { data: item } = await supabase
         .from('finance_posting_queue')
-        .select('id, suggested_funding_source, description')
+        .select('id, status, suggested_funding_source, description')
         .eq('id', p.data.id)
         .maybeSingle();
 
       if (!item) {
         return NextResponse.json({ error: 'Item antrean tidak ditemukan.' }, { status: 404 });
+      }
+      if (item.status !== 'PENDING') {
+        return NextResponse.json(
+          { error: `Item antrean sudah berstatus ${item.status} sehingga tidak dapat ditolak.` },
+          { status: 409 }
+        );
       }
       if (!canUserActAsTreasurerForSource(roles, item.suggested_funding_source)) {
         return NextResponse.json({ error: 'Akses ditolak untuk sumber dana ini.' }, { status: 403 });

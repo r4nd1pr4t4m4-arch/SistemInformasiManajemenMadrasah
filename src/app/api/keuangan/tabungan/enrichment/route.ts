@@ -375,9 +375,21 @@ export async function POST(request: Request) {
       if (!canManageSavings) {
         return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
       }
-      const batchId = String(body.batch_id || '');
-      const decision = String(body.decision || 'DIVERIFIKASI').toUpperCase();
-      if (!batchId) return NextResponse.json({ error: 'batch_id wajib diisi.' }, { status: 400 });
+      const p = z
+        .object({
+          batch_id: z.string().uuid('ID setoran kolektif tidak valid.'),
+          decision: z.enum(['DIVERIFIKASI', 'DITOLAK']),
+          reason: z.string().trim().max(300, 'Alasan penolakan maksimal 300 karakter.').optional().nullable(),
+        })
+        .safeParse(body);
+      if (!p.success) {
+        return NextResponse.json(
+          { error: p.error.issues[0]?.message || 'Data verifikasi setoran kolektif tidak valid.' },
+          { status: 400 }
+        );
+      }
+
+      const { batch_id: batchId, decision, reason } = p.data;
 
       const { data: batch } = await supabase
         .from('savings_batch_deposits')
@@ -387,20 +399,60 @@ export async function POST(request: Request) {
 
       if (!batch) return NextResponse.json({ error: 'Setoran kolektif tidak ditemukan.' }, { status: 404 });
       if (batch.status !== 'MENUNGGU_SETOR_TELLER') {
-        return NextResponse.json({ error: 'Setoran kolektif ini sudah diproses.' }, { status: 400 });
+        return NextResponse.json({ error: 'Setoran kolektif ini sudah diproses.' }, { status: 409 });
       }
 
       if (decision === 'DITOLAK') {
-        await supabase
+        const { data: rejectedRow, error: rejErr } = await supabase
           .from('savings_batch_deposits')
           .update({
             status: 'DITOLAK',
-            rejection_reason: String(body.reason || 'Nominal fisik tidak cocok'),
+            rejection_reason: reason || 'Nominal fisik tidak cocok',
             verified_by: session.userId,
             verified_at: new Date().toISOString(),
           })
-          .eq('id', batchId);
+          .eq('id', batchId)
+          .eq('status', 'MENUNGGU_SETOR_TELLER')
+          .select('id')
+          .maybeSingle();
+
+        if (rejErr) return NextResponse.json({ error: sanitizeApiError(rejErr) }, { status: 500 });
+        if (!rejectedRow) {
+          return NextResponse.json({ error: 'Setoran kolektif ini sudah diproses.' }, { status: 409 });
+        }
+
+        await recordAuditLog({
+          session,
+          request,
+          module: 'KEUANGAN_TABUNGAN',
+          action: 'REJECT_BATCH_DEPOSIT',
+          entityType: 'savings_batch_deposits',
+          entityId: batchId,
+          summary: `Menolak setoran kolektif ${batch.batch_code} (${batch.classroom_name}). Alasan: ${reason || 'Nominal fisik tidak cocok'}`,
+        });
+
         return NextResponse.json({ status: 'DITOLAK' });
+      }
+
+      // Klaim atomik status sebelum memproses kredit saldo untuk mencegah double-credit
+      const { data: claimedBatch, error: claimErr } = await supabase
+        .from('savings_batch_deposits')
+        .update({
+          status: 'DIVERIFIKASI',
+          verified_by: session.userId,
+          verified_at: new Date().toISOString(),
+        })
+        .eq('id', batchId)
+        .eq('status', 'MENUNGGU_SETOR_TELLER')
+        .select('id')
+        .maybeSingle();
+
+      if (claimErr) return NextResponse.json({ error: sanitizeApiError(claimErr) }, { status: 500 });
+      if (!claimedBatch) {
+        return NextResponse.json(
+          { error: 'Setoran kolektif ini sudah diproses oleh petugas lain.' },
+          { status: 409 }
+        );
       }
 
       const items = Array.isArray(batch.items) ? batch.items : [];
@@ -460,15 +512,6 @@ export async function POST(request: Request) {
         }
         processedCount += 1;
       }
-
-      await supabase
-        .from('savings_batch_deposits')
-        .update({
-          status: 'DIVERIFIKASI',
-          verified_by: session.userId,
-          verified_at: new Date().toISOString(),
-        })
-        .eq('id', batchId);
 
       await recordAuditLog({
         session,
@@ -552,11 +595,14 @@ export async function POST(request: Request) {
         .object({
           id: z.string().uuid(),
           decision: z.enum(['DICAIRKAN', 'DITOLAK']),
-          reviewer_notes: z.string().trim().optional().nullable(),
+          reviewer_notes: z.string().trim().max(300, 'Catatan peninjau maksimal 300 karakter.').optional().nullable(),
         })
         .safeParse(body);
       if (!p.success) {
-        return NextResponse.json({ error: 'Data keputusan penarikan tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: p.error.issues[0]?.message || 'Data keputusan penarikan tidak valid.' },
+          { status: 400 }
+        );
       }
 
       const { data: reqRow } = await supabase
@@ -566,11 +612,14 @@ export async function POST(request: Request) {
         .maybeSingle();
 
       if (!reqRow || reqRow.status !== 'MENUNGGU') {
-        return NextResponse.json({ error: 'Pengajuan penarikan tidak ditemukan atau sudah diproses.' }, { status: 404 });
+        return NextResponse.json(
+          { error: 'Pengajuan penarikan tidak ditemukan atau sudah diproses.' },
+          { status: 404 }
+        );
       }
 
       if (p.data.decision === 'DITOLAK') {
-        await supabase
+        const { data: rejectedReq, error: rejErr } = await supabase
           .from('savings_withdrawal_requests')
           .update({
             status: 'DITOLAK',
@@ -578,7 +627,26 @@ export async function POST(request: Request) {
             reviewed_by: session.userId,
             reviewed_at: new Date().toISOString(),
           })
-          .eq('id', reqRow.id);
+          .eq('id', reqRow.id)
+          .eq('status', 'MENUNGGU')
+          .select('id')
+          .maybeSingle();
+
+        if (rejErr) return NextResponse.json({ error: sanitizeApiError(rejErr) }, { status: 500 });
+        if (!rejectedReq) {
+          return NextResponse.json({ error: 'Pengajuan penarikan ini sudah diproses.' }, { status: 409 });
+        }
+
+        await recordAuditLog({
+          session,
+          request,
+          module: 'KEUANGAN_TABUNGAN',
+          action: 'REJECT_WITHDRAWAL_REQUEST',
+          entityType: 'savings_withdrawal_requests',
+          entityId: reqRow.id,
+          summary: `Menolak pengajuan penarikan ${reqRow.owner_name} sebesar Rp${Number(reqRow.requested_amount).toLocaleString('id-ID')}.`,
+        });
+
         return NextResponse.json({ status: 'DITOLAK' });
       }
 
@@ -612,6 +680,47 @@ export async function POST(request: Request) {
       const newBalance = Number(acc.balance) - amt;
       const refNo = `TRX-WDR-${Date.now().toString().slice(-7)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
+      // Optimistic lock pada saldo rekening + klaim atomik status pengajuan
+      const { data: updatedAcc, error: balErr } = await supabase
+        .from('savings_accounts')
+        .update({ balance: newBalance, updated_at: new Date().toISOString() })
+        .eq('id', acc.id)
+        .eq('balance', acc.balance)
+        .select('id')
+        .maybeSingle();
+
+      if (balErr || !updatedAcc) {
+        return NextResponse.json(
+          { error: 'Saldo rekening berubah karena transaksi bersamaan. Muat ulang dan coba lagi.' },
+          { status: 409 }
+        );
+      }
+
+      const { data: claimedReq, error: claimReqErr } = await supabase
+        .from('savings_withdrawal_requests')
+        .update({
+          status: 'DICAIRKAN',
+          reviewer_notes: p.data.reviewer_notes || null,
+          reviewed_by: session.userId,
+          reviewed_at: new Date().toISOString(),
+        })
+        .eq('id', reqRow.id)
+        .eq('status', 'MENUNGGU')
+        .select('id')
+        .maybeSingle();
+
+      if (claimReqErr || !claimedReq) {
+        await supabase
+          .from('savings_accounts')
+          .update({ balance: acc.balance, updated_at: new Date().toISOString() })
+          .eq('id', acc.id)
+          .eq('balance', newBalance);
+        return NextResponse.json(
+          { error: 'Pengajuan penarikan ini sudah diproses oleh petugas lain.' },
+          { status: 409 }
+        );
+      }
+
       const { data: trx, error: trxErr } = await supabase
         .from('savings_transactions')
         .insert({
@@ -628,23 +737,26 @@ export async function POST(request: Request) {
         })
         .select('id')
         .single();
-      if (trxErr) return NextResponse.json({ error: sanitizeApiError(trxErr) }, { status: 500 });
 
-      await supabase
-        .from('savings_accounts')
-        .update({ balance: newBalance, updated_at: new Date().toISOString() })
-        .eq('id', acc.id);
+      if (trxErr) {
+        await supabase
+          .from('savings_accounts')
+          .update({ balance: acc.balance, updated_at: new Date().toISOString() })
+          .eq('id', acc.id)
+          .eq('balance', newBalance);
+        await supabase
+          .from('savings_withdrawal_requests')
+          .update({ status: 'MENUNGGU', reviewed_by: null, reviewed_at: null })
+          .eq('id', reqRow.id);
+        return NextResponse.json({ error: sanitizeApiError(trxErr) }, { status: 500 });
+      }
 
-      await supabase
-        .from('savings_withdrawal_requests')
-        .update({
-          status: 'DICAIRKAN',
-          reviewer_notes: p.data.reviewer_notes || null,
-          reviewed_by: session.userId,
-          reviewed_at: new Date().toISOString(),
-          transaction_id: trx?.id || null,
-        })
-        .eq('id', reqRow.id);
+      if (trx?.id) {
+        await supabase
+          .from('savings_withdrawal_requests')
+          .update({ transaction_id: trx.id })
+          .eq('id', reqRow.id);
+      }
 
       if (feeCalc.feeAmount > 0 && trx?.id) {
         await enqueueFinancePosting({
@@ -681,6 +793,16 @@ export async function POST(request: Request) {
           createdBy: session.userId,
         });
       }
+
+      await recordAuditLog({
+        session,
+        request,
+        module: 'KEUANGAN_TABUNGAN',
+        action: 'DISBURSE_WITHDRAWAL_REQUEST',
+        entityType: 'savings_withdrawal_requests',
+        entityId: reqRow.id,
+        summary: `Mencairkan penarikan ${acc.owner_name} (${acc.account_number}) sebesar Rp${amt.toLocaleString('id-ID')} (fee Rp${feeCalc.feeAmount.toLocaleString('id-ID')}).`,
+      });
 
       return NextResponse.json({ status: 'DICAIRKAN', newBalance, feeAmount: feeCalc.feeAmount });
     }
@@ -725,25 +847,36 @@ export async function POST(request: Request) {
       const p = z
         .object({
           account_id: z.string().uuid(),
-          amount: z.number().int().min(1000),
-          period_label: z.string().trim().min(3),
+          amount: z
+            .number()
+            .finite()
+            .int()
+            .min(1000, 'Nominal setoran minimal Rp 1.000.')
+            .max(999_999_999_999, 'Nominal setoran melebihi batas maksimum.')
+            .refine((v) => v % 1000 === 0, {
+              message: 'Nominal setoran harus kelipatan Rp 1.000.',
+            }),
+          period_label: z.string().trim().min(3).max(40),
         })
         .safeParse(body);
       if (!p.success) {
-        return NextResponse.json({ error: 'Parameter setoran honorarium tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: p.error.issues[0]?.message || 'Parameter setoran honorarium tidak valid.' },
+          { status: 400 }
+        );
       }
       const { data: acc } = await supabase
         .from('savings_accounts')
-        .select('id, balance, owner_name, is_active')
+        .select('id, account_number, owner_type, balance, owner_name, is_active')
         .eq('id', p.data.account_id)
         .maybeSingle();
-      if (!acc || !acc.is_active) {
-        return NextResponse.json({ error: 'Rekening GTK tidak aktif.' }, { status: 404 });
+      if (!acc || !acc.is_active || (acc.owner_type !== 'GURU' && acc.owner_type !== 'TU')) {
+        return NextResponse.json({ error: 'Rekening GTK aktif tidak ditemukan.' }, { status: 404 });
       }
       const newBalance = Number(acc.balance) + p.data.amount;
       const refNo = `TRX-HON-${Date.now().toString().slice(-7)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
-      await supabase.from('savings_transactions').insert({
+      const { error: trxErr } = await supabase.from('savings_transactions').insert({
         account_id: acc.id,
         transaction_type: 'SETOR',
         amount: p.data.amount,
@@ -755,10 +888,22 @@ export async function POST(request: Request) {
         notes: `Setoran sukarela dari Honorarium GTK (${p.data.period_label})`,
         recorded_by: session.userId,
       });
+      if (trxErr) return NextResponse.json({ error: sanitizeApiError(trxErr) }, { status: 500 });
+
       await supabase
         .from('savings_accounts')
         .update({ balance: newBalance, updated_at: new Date().toISOString() })
         .eq('id', acc.id);
+
+      await recordAuditLog({
+        session,
+        request,
+        module: 'KEUANGAN_TABUNGAN',
+        action: 'GTK_AUTO_SAVE_DEPOSIT',
+        entityType: 'savings_accounts',
+        entityId: acc.id,
+        summary: `Setoran sukarela honorarium GTK ${acc.owner_name} (${acc.account_number}) sebesar Rp${p.data.amount.toLocaleString('id-ID')} periode ${p.data.period_label}.`,
+      });
 
       return NextResponse.json({ newBalance, referenceNumber: refNo });
     }
@@ -768,13 +913,23 @@ export async function POST(request: Request) {
       if (!canManageSavings) return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
       const p = z
         .object({
-          closing_date: z.string().default(todayIso),
-          physical_cash_counted: z.number(),
-          notes: z.string().trim().optional().nullable(),
+          closing_date: z
+            .string()
+            .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal tutup kas tidak valid.')
+            .default(todayIso),
+          physical_cash_counted: z
+            .number()
+            .finite('Nominal uang fisik harus berupa angka valid.')
+            .min(-999_999_999_999)
+            .max(999_999_999_999),
+          notes: z.string().trim().max(500, 'Catatan maksimal 500 karakter.').optional().nullable(),
         })
         .safeParse(body);
       if (!p.success) {
-        return NextResponse.json({ error: 'Data tutup kas harian tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: p.error.issues[0]?.message || 'Data tutup kas harian tidak valid.' },
+          { status: 400 }
+        );
       }
 
       const { data: dayTrx } = await supabase
@@ -850,7 +1005,11 @@ export async function POST(request: Request) {
       const p = z
         .object({
           account_id: z.string().uuid(),
-          reason: z.string().trim().min(5, 'Alasan penutupan rekening minimal 5 karakter.'),
+          reason: z
+            .string()
+            .trim()
+            .min(5, 'Alasan penutupan rekening minimal 5 karakter.')
+            .max(300, 'Alasan penutupan rekening maksimal 300 karakter.'),
         })
         .safeParse(body);
       if (!p.success) {
@@ -871,6 +1030,30 @@ export async function POST(request: Request) {
       }
 
       const finalPayout = Number(acc.balance || 0);
+
+      // Klaim atomik penutupan rekening untuk mencegah double-payout
+      const { data: closedAcc, error: closeAccErr } = await supabase
+        .from('savings_accounts')
+        .update({
+          balance: 0,
+          is_active: false,
+          closed_at: new Date().toISOString(),
+          closed_reason: p.data.reason,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', acc.id)
+        .eq('is_active', true)
+        .select('id')
+        .maybeSingle();
+
+      if (closeAccErr) return NextResponse.json({ error: sanitizeApiError(closeAccErr) }, { status: 500 });
+      if (!closedAcc) {
+        return NextResponse.json(
+          { error: 'Rekening ini sudah ditutup sebelumnya.' },
+          { status: 409 }
+        );
+      }
+
       if (finalPayout > 0) {
         const refNo = `TRX-CLS-${Date.now().toString().slice(-7)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
         await supabase.from('savings_transactions').insert({
@@ -886,17 +1069,6 @@ export async function POST(request: Request) {
           recorded_by: session.userId,
         });
       }
-
-      await supabase
-        .from('savings_accounts')
-        .update({
-          balance: 0,
-          is_active: false,
-          closed_at: new Date().toISOString(),
-          closed_reason: p.data.reason,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', acc.id);
 
       if (acc.student_id) {
         await notifyStudentFamilyEvent({

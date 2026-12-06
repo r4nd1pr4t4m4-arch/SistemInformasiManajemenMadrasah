@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Banknote,
@@ -16,6 +16,7 @@ import {
   downloadHonorariumSlipPng,
   type HonorariumSlipData,
 } from '@/lib/cards/honorarium-slip-png';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
 
 const MONTH_NAMES = [
@@ -42,8 +43,17 @@ export function HonorariumSlipModal({
   onClose: () => void;
 }) {
   const school = useInstitutionSettings();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [downloading, setDownloading] = useState<'png' | 'pdf' | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadErrorState, setDownloadErrorState] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
+
+  useFocusTrap(dialogRef, true);
+
+  const downloadError =
+    downloadErrorState && downloadErrorState.id === slip.id ? downloadErrorState.message : null;
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -74,7 +84,7 @@ export function HonorariumSlipModal({
   async function handleDownload(fmt: 'png' | 'pdf') {
     if (downloading !== null) return;
     setDownloading(fmt);
-    setDownloadError(null);
+    setDownloadErrorState(null);
     try {
       const name = school.name || 'SiM-M — Administrasi Keuangan';
       if (fmt === 'png') {
@@ -83,9 +93,11 @@ export function HonorariumSlipModal({
         await downloadHonorariumSlipPdf(slip, name);
       }
     } catch (err) {
-      setDownloadError(
-        err instanceof Error ? err.message : `Gagal mengunduh slip ${fmt.toUpperCase()}.`
-      );
+      setDownloadErrorState({
+        id: slip.id,
+        message:
+          err instanceof Error ? err.message : `Gagal mengunduh slip ${fmt.toUpperCase()}.`,
+      });
     } finally {
       setDownloading(null);
     }
@@ -101,9 +113,12 @@ export function HonorariumSlipModal({
           onClose();
         }
       }}
-      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
     >
-      <div className="bg-white rounded-3xl max-w-lg w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto"
+      >
         {/* Header */}
         <div className="p-5 sm:p-6 text-white relative bg-gradient-to-br from-slate-900 to-emerald-800 shrink-0">
           <button
@@ -111,18 +126,18 @@ export function HonorariumSlipModal({
             onClick={onClose}
             disabled={downloading !== null}
             aria-label="Tutup modal slip honorarium"
-            className="absolute top-4 right-4 p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white transition disabled:opacity-50"
+            className="absolute top-3.5 right-3.5 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 text-white transition disabled:opacity-50"
             title="Tutup"
           >
             <X className="w-4 h-4" />
           </button>
 
-          <p className="text-[10px] font-bold uppercase tracking-widest text-white/75 pr-8 break-words">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-white/75 pr-11 break-words">
             {school.name || 'Administrasi Keuangan'}
           </p>
           <h3
             id="honorarium-slip-modal-title"
-            className="text-base sm:text-lg font-black mt-1 flex items-center gap-2 pr-8"
+            className="text-base sm:text-lg font-black mt-1 flex items-center gap-2 pr-11"
           >
             <Banknote className="w-5 h-5 text-emerald-300 shrink-0" />
             <span>Slip Honorarium GTK</span>
@@ -239,48 +254,52 @@ export function HonorariumSlipModal({
           </div>
 
           {downloadError && (
-            <p className="text-[11px] font-medium text-rose-600 flex items-center gap-1.5">
+            <p
+              role="alert"
+              className="text-[11px] font-medium text-rose-600 flex items-center gap-1.5 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2"
+            >
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               <span>{downloadError}</span>
             </p>
           )}
+        </div>
 
-          <div className="pt-1 grid grid-cols-2 sm:flex sm:items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleDownload('png')}
-              disabled={downloading !== null}
-              className="sm:flex-1 inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl text-xs transition"
-            >
-              {downloading === 'png' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Download className="w-4 h-4" />
-              )}
-              Unduh PNG
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDownload('pdf')}
-              disabled={downloading !== null}
-              className="sm:flex-1 inline-flex items-center justify-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl text-xs transition"
-            >
-              {downloading === 'pdf' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <FileText className="w-4 h-4" />
-              )}
-              Unduh PDF
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={downloading !== null}
-              className="col-span-2 sm:col-span-1 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition disabled:opacity-50"
-            >
-              Tutup
-            </button>
-          </div>
+        {/* Footer */}
+        <div className="p-4 sm:p-5 border-t border-slate-100 bg-slate-50/70 shrink-0 grid grid-cols-2 sm:flex sm:items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleDownload('png')}
+            disabled={downloading !== null}
+            className="sm:flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl text-xs transition"
+          >
+            {downloading === 'png' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Download className="w-4 h-4" />
+            )}
+            Unduh PNG
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDownload('pdf')}
+            disabled={downloading !== null}
+            className="sm:flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl text-xs transition"
+          >
+            {downloading === 'pdf' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FileText className="w-4 h-4" />
+            )}
+            Unduh PDF
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={downloading !== null}
+            className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[40px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition disabled:opacity-50"
+          >
+            Tutup
+          </button>
         </div>
       </div>
     </div>

@@ -52,11 +52,24 @@ const RAB_REVIEWER_ROLES = [
 
 const FundingSourceEnum = z.enum(ALL_FUNDING_SOURCES as [FinanceFundingSource, ...FinanceFundingSource[]]);
 
+const ALLOWED_STATUS_FILTERS = [
+  'ALL',
+  'DRAFT',
+  'PENDING_TREASURER',
+  'REVISION_REQUESTED',
+  'PENDING_HEADMASTER',
+  'APPROVED',
+  'REJECTED',
+  'DISBURSED',
+  'LPJ_SUBMITTED',
+  'CLOSED_POSTED',
+] as const;
+
 const RabItemSchema = z.object({
-  name: z.string().trim().min(1),
-  qty: z.number().positive(),
-  unit: z.string().trim().min(1).default('paket'),
-  unit_price: z.number().min(0),
+  name: z.string().trim().min(1).max(200),
+  qty: z.number().finite().positive().max(100_000),
+  unit: z.string().trim().min(1).max(40).default('paket'),
+  unit_price: z.number().finite().min(0).max(1_000_000_000_000),
 });
 
 function getCurrentWibYear(): number {
@@ -76,7 +89,10 @@ export async function GET(request: Request) {
   const isHeadmaster = canUserActAsHeadmaster(roles);
 
   const { searchParams } = new URL(request.url);
-  const statusFilter = (searchParams.get('status') || 'ALL').toUpperCase();
+  const rawStatus = (searchParams.get('status') || 'ALL').toUpperCase();
+  const statusFilter = (ALLOWED_STATUS_FILTERS as readonly string[]).includes(rawStatus)
+    ? rawStatus
+    : 'ALL';
 
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({
@@ -166,12 +182,16 @@ export async function POST(request: Request) {
           fiscal_year: z.number().int().min(2020).max(2100).default(getCurrentWibYear()),
           funding_source: FundingSourceEnum.default('BOS'),
           budget_plan_id: z.string().uuid().optional().nullable(),
-          unit_label: z.string().trim().min(2, 'Unit/bidang pengaju minimal 2 karakter.'),
-          title: z.string().trim().min(3, 'Judul kegiatan RAB minimal 3 karakter.'),
-          description: z.string().trim().optional().nullable(),
+          unit_label: z.string().trim().min(2, 'Unit/bidang pengaju minimal 2 karakter.').max(120, 'Unit/bidang maksimal 120 karakter.'),
+          title: z.string().trim().min(3, 'Judul kegiatan RAB minimal 3 karakter.').max(250, 'Judul kegiatan maksimal 250 karakter.'),
+          description: z.string().trim().max(1000).optional().nullable(),
           planned_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal rencana tidak valid.'),
-          items: z.array(RabItemSchema).default([]),
-          requested_amount: z.number().positive('Nominal pengajuan harus lebih dari 0.'),
+          items: z.array(RabItemSchema).max(100, 'Maksimal 100 baris item RAB.').default([]),
+          requested_amount: z
+            .number()
+            .finite('Nominal pengajuan harus berupa angka valid.')
+            .positive('Nominal pengajuan harus lebih dari 0.')
+            .max(1_000_000_000_000, 'Nominal pengajuan melebihi batas maksimum.'),
           save_as_draft: z.boolean().optional().default(false),
         })
         .safeParse(body);
@@ -219,6 +239,22 @@ export async function POST(request: Request) {
         .single();
 
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_KAS_RKAS',
+        action: 'RAB_CREATED',
+        entityType: 'budget_requests',
+        entityId: data.id,
+        summary: `Pengajuan RAB [${data.request_number}] ${data.title} dibuat (Rp ${Math.round(p.data.requested_amount).toLocaleString('id-ID')}).`,
+        metadata: {
+          funding_source: p.data.funding_source,
+          unit_label: p.data.unit_label,
+          requested_amount: Math.round(p.data.requested_amount),
+        },
+      });
+
       return NextResponse.json({ request: data });
     }
 
@@ -238,16 +274,38 @@ export async function POST(request: Request) {
           'VERIFY_LPJ',
         ]),
         request_id: z.string().uuid(),
-        notes: z.string().trim().optional().nullable(),
-        approved_amount: z.number().positive().optional(),
+        notes: z.string().trim().max(1000, 'Catatan maksimal 1000 karakter.').optional().nullable(),
+        approved_amount: z
+          .number()
+          .finite()
+          .positive()
+          .max(1_000_000_000_000)
+          .optional(),
         disbursement_channel: z.enum(['TUNAI', 'BANK', 'NON_TUNAI']).optional(),
-        lpj_actual_amount: z.number().positive().optional(),
-        lpj_receipt_url: z.string().trim().optional().nullable(),
+        lpj_actual_amount: z
+          .number()
+          .finite()
+          .positive()
+          .max(1_000_000_000_000)
+          .optional(),
+        lpj_receipt_url: z
+          .string()
+          .trim()
+          .max(1000)
+          .refine(
+            (val) => !val || /^https?:\/\//i.test(val) || val.startsWith('/'),
+            'Tautan berkas LPJ harus diawali http://, https://, atau path internal (/).'
+          )
+          .optional()
+          .nullable(),
       })
       .safeParse(body);
 
     if (!transitionParse.success) {
-      return NextResponse.json({ error: 'Aksi workflow RAB tidak valid.' }, { status: 400 });
+      return NextResponse.json(
+        { error: transitionParse.error.issues[0]?.message || 'Aksi workflow RAB tidak valid.' },
+        { status: 400 }
+      );
     }
 
     const { data: rabRow, error: fetchErr } = await supabase
