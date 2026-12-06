@@ -25,6 +25,7 @@ type SiswaListSectionProps = {
   filteredCount: number;
   pagedItems: StudentItem[];
   loading: boolean;
+  refreshing: boolean;
   canManage: boolean;
   search: string;
   filterStatus: string;
@@ -32,15 +33,12 @@ type SiswaListSectionProps = {
   currentPage: number;
   totalPages: number;
   pageStart: number;
-  confirmDeleteId: string | null;
-  deletingId: string | null;
   onSearchChange: (value: string) => void;
   onFilterStatusChange: (value: string) => void;
   onResetFilters: () => void;
   onPageChange: (updater: (prev: number) => number) => void;
   onEdit: (item: StudentItem) => void;
-  onRequestDelete: (id: string | null) => void;
-  onConfirmDelete: (item: StudentItem) => void;
+  onRequestDelete: (item: StudentItem) => void;
 };
 
 export function SiswaListSection({
@@ -49,6 +47,7 @@ export function SiswaListSection({
   filteredCount,
   pagedItems,
   loading,
+  refreshing,
   canManage,
   search,
   filterStatus,
@@ -56,15 +55,12 @@ export function SiswaListSection({
   currentPage,
   totalPages,
   pageStart,
-  confirmDeleteId,
-  deletingId,
   onSearchChange,
   onFilterStatusChange,
   onResetFilters,
   onPageChange,
   onEdit,
   onRequestDelete,
-  onConfirmDelete,
 }: SiswaListSectionProps) {
   return (
     <>
@@ -124,7 +120,7 @@ export function SiswaListSection({
                 type="button"
                 onClick={() => onSearchChange('')}
                 aria-label="Hapus pencarian"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -146,7 +142,7 @@ export function SiswaListSection({
             <button
               type="button"
               onClick={onResetFilters}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Reset
@@ -160,19 +156,28 @@ export function SiswaListSection({
             Memuat data siswa...
           </div>
         ) : pagedItems.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-400">
-            {itemsCount === 0
-              ? 'Belum ada data siswa terdaftar.'
-              : 'Belum ada data siswa yang sesuai filter.'}
+          <div className="py-10 text-center space-y-2.5">
+            <p className="text-sm text-slate-500">
+              {itemsCount === 0
+                ? 'Belum ada data siswa terdaftar.'
+                : 'Belum ada data siswa yang sesuai filter.'}
+            </p>
+            {hasCustomFilter && (
+              <button
+                type="button"
+                onClick={onResetFilters}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset Filter
+              </button>
+            )}
           </div>
         ) : (
-          <>
+          <div className={`space-y-4 transition-opacity ${refreshing ? 'opacity-60 pointer-events-none' : ''}`}>
             {/* Mobile Card List */}
             <div className="md:hidden space-y-3">
-              {pagedItems.map((item) => {
-                const isConfirming = confirmDeleteId === item.id;
-                const isDeleting = deletingId === item.id;
-                return (
+              {pagedItems.map((item) => (
                   <div
                     key={item.id}
                     className="rounded-2xl border border-slate-200/90 bg-slate-50/40 p-3.5 space-y-3 text-xs"
@@ -209,59 +214,36 @@ export function SiswaListSection({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-200/70">
+                    <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-slate-200/70">
                       <Link
                         href={`/portal/sdm/siswa/${item.id}`}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition"
+                        className="px-3 py-1.5 min-h-[36px] inline-flex items-center rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition"
                       >
                         Detail
                       </Link>
-                      {canManage &&
-                        (isConfirming ? (
-                          <>
-                            <button
-                              type="button"
-                              aria-busy={isDeleting || undefined}
-                              disabled={isDeleting}
-                              onClick={() => onConfirmDelete(item)}
-                              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold disabled:opacity-50 inline-flex items-center gap-1 transition"
-                            >
-                              {isDeleting && <Loader2 className="w-3 h-3 animate-spin" />}
-                              Hapus
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isDeleting}
-                              onClick={() => onRequestDelete(null)}
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition"
-                            >
-                              Batal
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => onEdit(item)}
-                              className="p-1.5 rounded-lg text-slate-600 bg-white border border-slate-200 hover:bg-slate-100"
-                              aria-label={`Edit ${item.full_name}`}
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onRequestDelete(item.id)}
-                              className="p-1.5 rounded-lg text-rose-600 bg-white border border-rose-200 hover:bg-rose-50"
-                              aria-label={`Hapus ${item.full_name}`}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
-                        ))}
+                      {canManage && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onEdit(item)}
+                            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 transition cursor-pointer"
+                            aria-label={`Edit ${item.full_name}`}
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRequestDelete(item)}
+                            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-rose-600 bg-white border border-rose-200 hover:bg-rose-50 transition cursor-pointer"
+                            aria-label={`Hapus ${item.full_name}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
-                );
-              })}
+              ))}
             </div>
 
             {/* Desktop Table */}
@@ -278,10 +260,7 @@ export function SiswaListSection({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {pagedItems.map((item) => {
-                    const isConfirming = confirmDeleteId === item.id;
-                    const isDeleting = deletingId === item.id;
-                    return (
+                  {pagedItems.map((item) => (
                       <tr key={item.id} className="hover:bg-slate-50 transition-colors">
                         <td className="py-3 px-3">
                           <p className="font-semibold text-slate-900">{item.full_name}</p>
@@ -318,58 +297,36 @@ export function SiswaListSection({
                           <div className="inline-flex items-center gap-1">
                             <Link
                               href={`/portal/sdm/siswa/${item.id}`}
-                              className="px-2.5 py-1 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition"
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition"
                             >
                               Detail
                             </Link>
-                            {canManage &&
-                              (isConfirming ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={isDeleting}
-                                    onClick={() => onConfirmDelete(item)}
-                                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1 transition"
-                                  >
-                                    {isDeleting && <Loader2 className="w-3 h-3 animate-spin" />}
-                                    Hapus
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isDeleting}
-                                    onClick={() => onRequestDelete(null)}
-                                    className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs transition"
-                                  >
-                                    Batal
-                                  </button>
-                                </>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => onEdit(item)}
-                                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition"
-                                    title="Edit"
-                                    aria-label={`Edit ${item.full_name}`}
-                                  >
-                                    <Edit3 className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onRequestDelete(item.id)}
-                                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 transition"
-                                    title="Hapus"
-                                    aria-label={`Hapus ${item.full_name}`}
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </>
-                              ))}
+                            {canManage && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onEdit(item)}
+                                  className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
+                                  title="Edit"
+                                  aria-label={`Edit ${item.full_name}`}
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onRequestDelete(item)}
+                                  className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 transition cursor-pointer"
+                                  title="Hapus"
+                                  aria-label={`Hapus ${item.full_name}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
-                    );
-                  })}
+                  ))}
                 </tbody>
               </table>
             </div>
@@ -386,7 +343,7 @@ export function SiswaListSection({
                     onClick={() => onPageChange((p) => Math.max(1, p - 1))}
                     disabled={currentPage <= 1}
                     aria-label="Halaman sebelumnya"
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
@@ -398,14 +355,14 @@ export function SiswaListSection({
                     onClick={() => onPageChange((p) => Math.min(totalPages, p + 1))}
                     disabled={currentPage >= totalPages}
                     aria-label="Halaman berikutnya"
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
                   >
                     <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             )}
-          </>
+          </div>
         )}
       </div>
     </>

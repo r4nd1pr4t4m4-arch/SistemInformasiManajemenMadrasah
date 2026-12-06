@@ -1,3 +1,5 @@
+import { getWibTodayDateString } from '@/lib/domain/jtm-late-penalty';
+
 export type RekapAbsensiSection = 'guru' | 'siswa-harian' | 'siswa-mapel';
 
 export interface TeacherRecapRow {
@@ -92,10 +94,7 @@ export const SECTION_META: Record<
 };
 
 export function getCurrentMonthValue(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}`;
+  return getWibTodayDateString().slice(0, 7);
 }
 
 export function getMonthRange(ym: string): { start: string; end: string } {
@@ -106,7 +105,7 @@ export function getMonthRange(ym: string): { start: string; end: string } {
   const [yStr, mStr] = ym.split('-');
   const y = Number(yStr);
   const m = Number(mStr);
-  const lastDay = new Date(y, m, 0).getDate();
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
   return {
     start: `${yStr}-${mStr}-01`,
     end: `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}`,

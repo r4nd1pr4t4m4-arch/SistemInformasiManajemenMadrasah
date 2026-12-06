@@ -9,10 +9,12 @@ import {
   ALL_ALUMNI_ACTIVITIES,
   ALL_ENTRY_PATHWAYS,
 } from '@/lib/alumni/education-level';
-import { ALUMNI_GRADUATION_DOC_TYPES } from '@/lib/alumni/graduation-documents';
+import { ALUMNI_DOC_MANAGER_ROLES, ALUMNI_GRADUATION_DOC_TYPES } from '@/lib/alumni/graduation-documents';
+
+const UuidParamSchema = z.string().uuid('ID data tidak valid.');
 
 const GtkCreateSchema = z.object({
-  full_name: z.string().min(2),
+  full_name: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter.').max(160),
   staff_type: z.enum(['GURU', 'TATA_USAHA', 'LAINNYA']).default('GURU'),
   nip: z.string().optional().nullable(),
   nuptk: z.string().optional().nullable(),
@@ -43,7 +45,7 @@ const GtkUpdateSchema = GtkCreateSchema.partial().extend({
 });
 
 const SiswaCreateSchema = z.object({
-  full_name: z.string().min(2),
+  full_name: z.string().trim().min(2, 'Nama lengkap siswa minimal 2 karakter.').max(160),
   nis: z.string().optional().nullable(),
   nisn: z.string().optional().nullable(),
   nik: z.string().optional().nullable(),
@@ -76,7 +78,7 @@ const GuardianCreateSchema = z.object({
   student_id: z.string().uuid(),
   profile_id: z.string().uuid().optional().nullable(),
   relationship: z.enum(['AYAH', 'IBU', 'WALI']).default('WALI'),
-  full_name: z.string().min(2),
+  full_name: z.string().trim().min(2, 'Nama lengkap orang tua/wali minimal 2 karakter.').max(160),
   nik: z.string().optional().nullable(),
   phone: z.string().optional().nullable(),
   email: z.string().optional().nullable(),
@@ -92,7 +94,7 @@ const GuardianUpdateSchema = GuardianCreateSchema.partial().extend({
 
 const AlumniTracerSchema = z.object({
   student_id: z.string().uuid().optional().nullable(),
-  full_name: z.string().min(2),
+  full_name: z.string().trim().min(2, 'Nama lengkap alumni minimal 2 karakter.').max(160),
   nisn: z.string().optional().nullable(),
   graduation_year: z.coerce.number().int().min(1980).max(2100),
   phone: z.string().optional().nullable(),
@@ -120,7 +122,12 @@ const AlumniTracerUpdateSchema = AlumniTracerSchema.partial().extend({
 function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
   const result: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(obj)) {
-    result[key] = val === '' ? null : val;
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      result[key] = trimmed === '' ? null : trimmed;
+    } else {
+      result[key] = val;
+    }
   }
   return result as T;
 }
@@ -159,36 +166,37 @@ export async function GET(request: NextRequest) {
   const supabase = createSupabaseAdminClient();
 
   if (scope === 'gtk') {
+    const canManage = hasAnyRole(guard.session, PERMISSIONS.SDM_MANAGE);
     const [gtkRes, activeAccounts] = await Promise.all([
       supabase
         .from('teachers_staff')
         .select('*, profile:profiles(id, full_name, email, phone)')
         .order('full_name', { ascending: true }),
-      fetchActiveAccounts(supabase),
-      supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
+      canManage ? fetchActiveAccounts(supabase) : Promise.resolve([]),
     ]);
     if (gtkRes.error) {
-      return NextResponse.json({ error: gtkRes.error.message }, { status: 500 });
+      return NextResponse.json({ error: sanitizeApiError(gtkRes.error) }, { status: 500 });
     }
-    return NextResponse.json({ items: gtkRes.data || [], activeAccounts });
+    return NextResponse.json({ items: gtkRes.data || [], activeAccounts, canManage });
   }
 
   if (scope === 'siswa') {
+    const canManage = hasAnyRole(guard.session, PERMISSIONS.SDM_MANAGE);
     const [siswaRes, activeAccounts] = await Promise.all([
       supabase
         .from('students')
         .select('*, profile:profiles(id, full_name, email, phone)')
         .order('full_name', { ascending: true }),
-      fetchActiveAccounts(supabase),
-      supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
+      canManage ? fetchActiveAccounts(supabase) : Promise.resolve([]),
     ]);
     if (siswaRes.error) {
-      return NextResponse.json({ error: siswaRes.error.message }, { status: 500 });
+      return NextResponse.json({ error: sanitizeApiError(siswaRes.error) }, { status: 500 });
     }
-    return NextResponse.json({ items: siswaRes.data || [], activeAccounts });
+    return NextResponse.json({ items: siswaRes.data || [], activeAccounts, canManage });
   }
 
   if (scope === 'orang-tua') {
+    const canManage = hasAnyRole(guard.session, PERMISSIONS.SDM_MANAGE);
     const [guardiansRes, studentsRes, activeAccounts] = await Promise.all([
       supabase
         .from('student_guardians')
@@ -196,25 +204,31 @@ export async function GET(request: NextRequest) {
           '*, student:students(id, full_name, nis, nisn, status), profile:profiles(id, full_name, email, phone)'
         )
         .order('full_name', { ascending: true }),
-      supabase
-        .from('students')
-        .select('id, full_name, nis, nisn, status')
-        .order('full_name', { ascending: true }),
-      fetchActiveAccounts(supabase),
-      supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
+      canManage
+        ? supabase
+            .from('students')
+            .select('id, full_name, nis, nisn, status')
+            .order('full_name', { ascending: true })
+        : Promise.resolve({ data: [], error: null }),
+      canManage ? fetchActiveAccounts(supabase) : Promise.resolve([]),
     ]);
 
     if (guardiansRes.error) {
-      return NextResponse.json({ error: guardiansRes.error.message }, { status: 500 });
+      return NextResponse.json({ error: sanitizeApiError(guardiansRes.error) }, { status: 500 });
     }
     return NextResponse.json({
       items: guardiansRes.data || [],
       students: studentsRes.data || [],
       activeAccounts,
+      canManage,
     });
   }
 
   if (scope === 'alumni') {
+    const canManageLulusan = hasAnyRole(guard.session, PERMISSIONS.SDM_MANAGE);
+    const canManageGraduationDocs = hasAnyRole(guard.session, [...ALUMNI_DOC_MANAGER_ROLES]);
+    const canManageTracer = hasAnyRole(guard.session, PERMISSIONS.SDM_ALUMNI_MANAGE);
+
     const [alumniStudentsRes, tracersRes, activeStudentsRes, activeAccounts, settingsRes, gradDocsRes] = await Promise.all([
       supabase
         .from('students')
@@ -227,12 +241,14 @@ export async function GET(request: NextRequest) {
         .select('*, student:students(id, full_name, nis, nisn)')
         .order('graduation_year', { ascending: false })
         .order('created_at', { ascending: false }),
-      supabase
-        .from('students')
-        .select('id, full_name, nis, nisn, entry_year')
-        .eq('status', 'AKTIF')
-        .order('full_name', { ascending: true }),
-      fetchActiveAccounts(supabase),
+      canManageLulusan
+        ? supabase
+            .from('students')
+            .select('id, full_name, nis, nisn, entry_year')
+            .eq('status', 'AKTIF')
+            .order('full_name', { ascending: true })
+        : Promise.resolve({ data: [], error: null }),
+      canManageLulusan ? fetchActiveAccounts(supabase) : Promise.resolve([]),
       supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
       supabase
         .from('student_documents')
@@ -241,10 +257,10 @@ export async function GET(request: NextRequest) {
     ]);
 
     if (alumniStudentsRes.error) {
-      return NextResponse.json({ error: alumniStudentsRes.error.message }, { status: 500 });
+      return NextResponse.json({ error: sanitizeApiError(alumniStudentsRes.error) }, { status: 500 });
     }
     if (tracersRes.error) {
-      return NextResponse.json({ error: tracersRes.error.message }, { status: 500 });
+      return NextResponse.json({ error: sanitizeApiError(tracersRes.error) }, { status: 500 });
     }
 
     const gradDocsMap = new Map<string, { SKL: boolean; IJAZAH: boolean; TRANSKRIP_NILAI: boolean }>();
@@ -274,6 +290,9 @@ export async function GET(request: NextRequest) {
       activeStudents: activeStudentsRes.data || [],
       activeAccounts,
       educationLevel: (settingsRes.data?.education_level as string) || 'MA',
+      canManageLulusan,
+      canManageGraduationDocs,
+      canManageTracer,
     });
   }
 
@@ -289,7 +308,12 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const body = await request.json();
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: 'Payload JSON tidak valid.' }, { status: 400 });
+    }
     const scope = body?.scope as string;
     const requiredRoles =
       scope === 'alumni-tracer' ? PERMISSIONS.SDM_ALUMNI_MANAGE : PERMISSIONS.SDM_MANAGE;
@@ -374,11 +398,16 @@ export async function POST(request: NextRequest) {
     }
 
     if (scope === 'alumni-graduate') {
-      const studentId = body?.student_id as string | undefined;
+      const parsedStudentId = UuidParamSchema.safeParse(body?.student_id);
       const graduationYear = Number(body?.graduation_year);
-      if (!studentId || !Number.isFinite(graduationYear)) {
+      if (
+        !parsedStudentId.success ||
+        !Number.isInteger(graduationYear) ||
+        graduationYear < 1980 ||
+        graduationYear > 2100
+      ) {
         return NextResponse.json(
-          { error: 'Pilih siswa dan tahun lulus yang valid.' },
+          { error: 'Pilih siswa valid dan tahun lulus antara 1980 hingga 2100.' },
           { status: 400 }
         );
       }
@@ -389,10 +418,13 @@ export async function POST(request: NextRequest) {
           graduation_year: graduationYear,
           updated_at: new Date().toISOString(),
         })
-        .eq('id', studentId)
+        .eq('id', parsedStudentId.data)
         .select('*')
-        .single();
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!data) {
+        return NextResponse.json({ error: 'Data siswa tidak ditemukan.' }, { status: 404 });
+      }
       return NextResponse.json({ item: data });
     }
 
@@ -411,7 +443,12 @@ export async function PATCH(request: NextRequest) {
   }
 
   try {
-    const body = await request.json();
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: 'Payload JSON tidak valid.' }, { status: 400 });
+    }
     const scope = body?.scope as string;
     const requiredRoles =
       scope === 'alumni-tracer' ? PERMISSIONS.SDM_ALUMNI_MANAGE : PERMISSIONS.SDM_MANAGE;
@@ -444,8 +481,9 @@ export async function PATCH(request: NextRequest) {
         .update(updatePayload)
         .eq('id', id)
         .select('*')
-        .single();
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!data) return NextResponse.json({ error: 'Data GTK tidak ditemukan.' }, { status: 404 });
       return NextResponse.json({ item: data });
     }
 
@@ -463,8 +501,9 @@ export async function PATCH(request: NextRequest) {
         .update({ ...rest, updated_at: new Date().toISOString() })
         .eq('id', id)
         .select('*')
-        .single();
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!data) return NextResponse.json({ error: 'Data siswa tidak ditemukan.' }, { status: 404 });
       return NextResponse.json({ item: data });
     }
 
@@ -482,8 +521,11 @@ export async function PATCH(request: NextRequest) {
         .update({ ...rest, updated_at: new Date().toISOString() })
         .eq('id', id)
         .select('*')
-        .single();
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!data) {
+        return NextResponse.json({ error: 'Data orang tua/wali tidak ditemukan.' }, { status: 404 });
+      }
       return NextResponse.json({ item: data });
     }
 
@@ -508,8 +550,11 @@ export async function PATCH(request: NextRequest) {
         .update({ ...rest, ...verificationMeta, updated_at: new Date().toISOString() })
         .eq('id', id)
         .select('*')
-        .single();
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!data) {
+        return NextResponse.json({ error: 'Data tracer alumni tidak ditemukan.' }, { status: 404 });
+      }
       return NextResponse.json({ item: data });
     }
 
@@ -531,6 +576,11 @@ export async function DELETE(request: NextRequest) {
   const id = request.nextUrl.searchParams.get('id');
   if (!scope || !id) {
     return NextResponse.json({ error: 'Parameter scope dan id wajib diisi.' }, { status: 400 });
+  }
+
+  const parsedId = UuidParamSchema.safeParse(id);
+  if (!parsedId.success) {
+    return NextResponse.json({ error: 'Parameter id tidak valid.' }, { status: 400 });
   }
 
   const requiredRoles =
@@ -555,7 +605,15 @@ export async function DELETE(request: NextRequest) {
   }
 
   const supabase = createSupabaseAdminClient();
-  const { error } = await supabase.from(table).delete().eq('id', id);
+  const { data, error } = await supabase
+    .from(table)
+    .delete()
+    .eq('id', parsedId.data)
+    .select('id')
+    .maybeSingle();
   if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+  if (!data) {
+    return NextResponse.json({ error: 'Data tidak ditemukan atau sudah dihapus.' }, { status: 404 });
+  }
   return NextResponse.json({ ok: true });
 }

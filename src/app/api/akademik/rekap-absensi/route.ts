@@ -3,15 +3,34 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { hasAnyRole } from '@/lib/auth/session';
 import { getWibTodayDateString } from '@/lib/domain/jtm-late-penalty';
+import { sanitizeApiError } from '@/lib/security/api-error';
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function firstOfMonthWib(): string {
   const today = getWibTodayDateString();
   return `${today.slice(0, 7)}-01`;
 }
 
+const REKAP_API_ALLOWED_ROLES = Array.from(
+  new Set([...PERMISSIONS.REKAP_ABSENSI_VIEW, 'GURU_WALI' as const])
+);
+
 export async function GET(request: NextRequest) {
-  const guard = await requireApiRoles(PERMISSIONS.REKAP_ABSENSI_VIEW);
+  const guard = await requireApiRoles(REKAP_API_ALLOWED_ROLES);
   if (guard.errorResponse) return guard.errorResponse;
+
+  const isGlobalRecapViewer = hasAnyRole(guard.session, [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'WAKA_KESISWAAN',
+    'KEPALA_TU',
+    'STAF_TU',
+    'GURU_BK',
+  ]);
+  const isPicketTeacher = Boolean(guard.session.teacherAssignments?.isPicketTeacher);
 
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({
@@ -19,22 +38,37 @@ export async function GET(request: NextRequest) {
       dailyStudentRecap: [],
       subjectStudentRecap: [],
       filters: { classrooms: [], subjects: [], teachers: [] },
+      isGlobalRecapViewer,
+      isPicketTeacher,
     });
   }
 
   const sp = request.nextUrl.searchParams;
-  const startDate = sp.get('startDate') || firstOfMonthWib();
-  const endDate = sp.get('endDate') || getWibTodayDateString();
-  const classroomId = sp.get('classroomId') || '';
-  const subjectId = sp.get('subjectId') || '';
-  const teacherId = sp.get('teacherId') || '';
+  const startDate = (sp.get('startDate') || firstOfMonthWib()).trim();
+  const endDate = (sp.get('endDate') || getWibTodayDateString()).trim();
+  const classroomId = (sp.get('classroomId') || '').trim();
+  const subjectId = (sp.get('subjectId') || '').trim();
+  const teacherId = (sp.get('teacherId') || '').trim();
+
+  if (!ISO_DATE_RE.test(startDate) || !ISO_DATE_RE.test(endDate)) {
+    return NextResponse.json(
+      { error: 'Format tanggal tidak valid. Gunakan format YYYY-MM-DD.' },
+      { status: 400 }
+    );
+  }
+  if (startDate > endDate) {
+    return NextResponse.json(
+      { error: 'Tanggal mulai tidak boleh lebih besar dari tanggal akhir.' },
+      { status: 400 }
+    );
+  }
 
   const supabase = createSupabaseAdminClient();
 
   const [
-    { data: teacherAtts },
+    { data: teacherAtts, error: teacherAttsErr },
     { data: shortLeaves },
-    { data: studentAtts },
+    { data: studentAtts, error: studentAttsErr },
     { data: classrooms },
     { data: subjects },
     { data: teachers },
@@ -62,8 +96,8 @@ export async function GET(request: NextRequest) {
       .gte('attendance_date', startDate)
       .lte('attendance_date', endDate),
     supabase.from('classrooms').select('id, name').order('name'),
-    supabase.from('subjects').select('id, name, code').order('name'),
-    supabase.from('teachers_staff').select('id, full_name, nip').eq('is_active', true).order('full_name'),
+    supabase.from('subjects').select('id, name').order('name'),
+    supabase.from('teachers_staff').select('id, full_name').eq('is_active', true).order('full_name'),
     supabase.from('schedules').select('teacher_id, day_of_week'),
     supabase.from('picket_schedules').select('teacher_id, day_of_week'),
     supabase
@@ -73,6 +107,13 @@ export async function GET(request: NextRequest) {
       .lte('event_date', endDate)
       .in('category', ['LIBUR_BERBAYAR', 'LIBUR_TIDAK_BERBAYAR']),
   ]);
+
+  if (teacherAttsErr) {
+    return NextResponse.json({ error: sanitizeApiError(teacherAttsErr) }, { status: 500 });
+  }
+  if (studentAttsErr) {
+    return NextResponse.json({ error: sanitizeApiError(studentAttsErr) }, { status: 500 });
+  }
 
   // Hitung jumlah kemunculan setiap hari (1=Senin..6=Sabtu) pada rentang tanggal di luar hari libur kalender
   const holidaySet = new Set((calendarHolidays || []).map((h) => String(h.event_date)));
@@ -103,16 +144,6 @@ export async function GET(request: NextRequest) {
     teacherScheduledDaysMap.get(s.teacher_id)!.add(Number(s.day_of_week));
   }
 
-  const isGlobalRecapViewer = hasAnyRole(guard.session, [
-    'SUPERADMIN',
-    'OPERATOR',
-    'KEPALA_LEMBAGA',
-    'WAKA_KURIKULUM',
-    'WAKA_KESISWAAN',
-    'KEPALA_TU',
-    'STAF_TU',
-    'GURU_BK',
-  ]);
   const ta = guard.session.teacherAssignments;
   const myTeacherId = ta?.teacherId || null;
   const homeroomSet = new Set(ta?.homeroomClassroomIds || []);
@@ -354,9 +385,13 @@ export async function GET(request: NextRequest) {
         a.full_name.localeCompare(b.full_name)
     );
 
-  const allowedFilterClassIds = new Set([...homeroomSet, ...taughtClassSet]);
+  const allowedFilterClassIds = new Set([
+    ...homeroomSet,
+    ...taughtClassSet,
+    ...dailyStudentRecap.map((d) => d.classroom_id),
+  ]);
   const scopedFilterClassrooms =
-    isGlobalRecapViewer || ta?.isPicketTeacher
+    isGlobalRecapViewer || isPicketTeacher
       ? classrooms || []
       : (classrooms || []).filter((c) => allowedFilterClassIds.has(c.id));
 
@@ -364,9 +399,19 @@ export async function GET(request: NextRequest) {
     ? subjects || []
     : (subjects || []).filter((s) => taughtSubjectSet.has(s.id) || homeroomSet.size > 0);
 
+  const allowedTeacherIds = new Set<string>();
+  if (myTeacherId) allowedTeacherIds.add(myTeacherId);
+  if (homeroomSet.size > 0) {
+    for (const s of subjectStudentRecap) {
+      if (s.teacher_id && s.teacher_id !== 'UNKNOWN') {
+        allowedTeacherIds.add(s.teacher_id);
+      }
+    }
+  }
+
   const scopedFilterTeachers = !isGlobalRecapViewer
-    ? myTeacherId
-      ? (teachers || []).filter((t) => t.id === myTeacherId)
+    ? allowedTeacherIds.size > 0
+      ? (teachers || []).filter((t) => allowedTeacherIds.has(t.id))
       : []
     : teachers || [];
 
@@ -381,5 +426,7 @@ export async function GET(request: NextRequest) {
       subjects: scopedFilterSubjects,
       teachers: scopedFilterTeachers,
     },
+    isGlobalRecapViewer,
+    isPicketTeacher,
   });
 }

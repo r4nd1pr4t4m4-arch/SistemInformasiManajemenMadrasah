@@ -10,19 +10,28 @@ import { sanitizeApiError } from '@/lib/security/api-error';
 const CreateCalendarSchema = z.object({
   action: z.literal('CREATE_CALENDAR_EVENT'),
   event_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal harus YYYY-MM-DD.'),
-  title: z.string().min(3, 'Judul agenda/libur minimal 3 karakter.'),
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Judul agenda/libur minimal 3 karakter.')
+    .max(160, 'Judul agenda/libur maksimal 160 karakter.'),
   category: z.enum([
     'LIBUR_BERBAYAR',
     'LIBUR_TIDAK_BERBAYAR',
     'HARI_EFEKTIF',
     'AGENDA_KHUSUS',
   ]),
-  description: z.string().optional().nullable(),
+  description: z
+    .string()
+    .trim()
+    .max(1000, 'Keterangan maksimal 1000 karakter.')
+    .optional()
+    .nullable(),
 });
 
 const DeleteCalendarSchema = z.object({
   action: z.literal('DELETE_CALENDAR_EVENT'),
-  event_id: z.string().uuid(),
+  event_id: z.string().uuid('ID agenda tidak valid.'),
 });
 
 const RunAutoJtmSchema = z.object({
@@ -38,6 +47,16 @@ export async function GET() {
   if (guard.errorResponse) return guard.errorResponse;
 
   const canManageCalendar = hasAnyRole(guard.session, PERMISSIONS.KALENDER_MANAGE);
+  const isGlobalLogsViewer = hasAnyRole(guard.session, [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'WAKA_KESISWAAN',
+    'KEPALA_TU',
+    'STAF_TU',
+    'BENDAHARA',
+  ]);
 
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({
@@ -45,11 +64,12 @@ export async function GET() {
       logs: [],
       todayDate: getWibTodayDateString(),
       canManageCalendar,
+      isGlobalLogsViewer,
     });
   }
 
   const supabase = createSupabaseAdminClient();
-  const [{ data: events }, { data: logs }] = await Promise.all([
+  const [{ data: events, error: eventsErr }, { data: logs, error: logsErr }] = await Promise.all([
     supabase
       .from('academic_calendar_events')
       .select('*')
@@ -62,16 +82,13 @@ export async function GET() {
       .limit(150),
   ]);
 
-  const isGlobalLogsViewer = hasAnyRole(guard.session, [
-    'SUPERADMIN',
-    'OPERATOR',
-    'KEPALA_LEMBAGA',
-    'WAKA_KURIKULUM',
-    'WAKA_KESISWAAN',
-    'KEPALA_TU',
-    'STAF_TU',
-    'BENDAHARA',
-  ]);
+  if (eventsErr) {
+    return NextResponse.json({ error: sanitizeApiError(eventsErr) }, { status: 500 });
+  }
+  if (logsErr) {
+    return NextResponse.json({ error: sanitizeApiError(logsErr) }, { status: 500 });
+  }
+
   const myTeacherId = guard.session.teacherAssignments?.teacherId;
   const scopedLogs = !isGlobalLogsViewer
     ? myTeacherId
@@ -84,6 +101,7 @@ export async function GET() {
     logs: scopedLogs,
     todayDate: getWibTodayDateString(),
     canManageCalendar,
+    isGlobalLogsViewer,
   });
 }
 
@@ -113,9 +131,9 @@ export async function POST(request: Request) {
         .upsert(
           {
             event_date: parsed.data.event_date,
-            title: parsed.data.title.trim(),
+            title: parsed.data.title,
             category: parsed.data.category,
-            description: parsed.data.description?.trim() || null,
+            description: parsed.data.description || null,
             created_by: guard.session.userId,
           },
           { onConflict: 'event_date' }
@@ -130,14 +148,22 @@ export async function POST(request: Request) {
     if (body.action === 'DELETE_CALENDAR_EVENT') {
       const parsed = DeleteCalendarSchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'ID agenda tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'ID agenda tidak valid.' },
+          { status: 400 }
+        );
       }
-      const { error } = await supabase
+      const { data: deleted, error } = await supabase
         .from('academic_calendar_events')
         .delete()
-        .eq('id', parsed.data.event_id);
+        .eq('id', parsed.data.event_id)
+        .select('id')
+        .maybeSingle();
 
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!deleted) {
+        return NextResponse.json({ error: 'Agenda kalender tidak ditemukan.' }, { status: 404 });
+      }
       return NextResponse.json({ ok: true });
     }
 

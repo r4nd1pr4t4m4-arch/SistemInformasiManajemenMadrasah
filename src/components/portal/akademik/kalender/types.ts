@@ -24,6 +24,7 @@ export interface PaidHolidayLogRow {
   total_jtm: number;
   email_sent: boolean;
   details: string | null;
+  created_at?: string | null;
   teacher?: { full_name: string } | null;
   calendar_event?: { title: string } | null;
 }

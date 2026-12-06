@@ -150,14 +150,27 @@ export function AkademikModal({
   open,
   onClose,
   title,
+  disableClose = false,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
+  disableClose?: boolean;
   children: React.ReactNode;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  const disableCloseRef = useRef(disableClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    disableCloseRef.current = disableClose;
+  }, [disableClose]);
+
   useFocusTrap(dialogRef, open);
 
   useEffect(() => {
@@ -166,14 +179,17 @@ export function AkademikModal({
     document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !disableCloseRef.current) {
+        e.preventDefault();
+        onCloseRef.current();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -184,25 +200,32 @@ export function AkademikModal({
       aria-modal="true"
       aria-label={title}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !disableClose) onClose();
       }}
     >
       <div
         ref={dialogRef}
-        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-4 shadow-xl border border-slate-200"
+        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-xl border border-slate-200"
       >
-        <div className="flex items-start justify-between gap-3">
-          <h3 className="text-base font-bold text-slate-900 leading-snug">{title}</h3>
+        <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-3 sm:px-6 sm:pt-6 border-b border-slate-100 shrink-0">
+          <h3 className="text-base font-bold text-slate-900 leading-snug break-words min-w-0">
+            {title}
+          </h3>
           <button
             type="button"
-            onClick={onClose}
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 transition"
+            disabled={disableClose}
+            onClick={() => {
+              if (!disableClose) onClose();
+            }}
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 disabled:pointer-events-none shrink-0 transition cursor-pointer"
             aria-label="Tutup dialog"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        {children}
+        <div className="overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:pb-6 space-y-4">
+          {children}
+        </div>
       </div>
     </div>
   );

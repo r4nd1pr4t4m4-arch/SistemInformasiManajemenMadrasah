@@ -122,8 +122,10 @@ export function buildStudentPayload(
     return { ok: false, error: 'Nama lengkap siswa minimal 2 karakter.' };
   }
 
-  const entryYearNum = form.entry_year ? Number(form.entry_year) : null;
-  const gradYearNum = form.graduation_year ? Number(form.graduation_year) : null;
+  const entryYearTrimmed = form.entry_year.trim();
+  const gradYearTrimmed = form.graduation_year.trim();
+  const entryYearNum = entryYearTrimmed ? Number(entryYearTrimmed) : null;
+  const gradYearNum = gradYearTrimmed ? Number(gradYearTrimmed) : null;
   if (
     entryYearNum !== null &&
     (!Number.isInteger(entryYearNum) || entryYearNum < 1980 || entryYearNum > 2100)
@@ -135,6 +137,9 @@ export function buildStudentPayload(
     (!Number.isInteger(gradYearNum) || gradYearNum < 1980 || gradYearNum > 2100)
   ) {
     return { ok: false, error: 'Tahun lulus harus antara 1980 dan 2100.' };
+  }
+  if (entryYearNum !== null && gradYearNum !== null && gradYearNum < entryYearNum) {
+    return { ok: false, error: 'Tahun lulus tidak boleh lebih awal dari tahun masuk.' };
   }
 
   return {

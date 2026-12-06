@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -14,6 +14,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   ALUMNI_GRADUATION_DOC_LABELS,
   ALUMNI_GRADUATION_DOC_TYPES,
@@ -39,9 +41,20 @@ interface AlumniGraduationDocsModalProps {
   canManage: boolean;
   onClose: () => void;
   onChanged: () => Promise<void>;
+  onAuthError?: (status: 401 | 403) => void;
 }
 
 const ACCEPTED_EXT = '.pdf,.jpg,.jpeg,.png,.webp';
+
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = await res.json();
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+    return {};
+  } catch {
+    return {};
+  }
+}
 
 function formatFileSize(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return '';
@@ -55,6 +68,7 @@ export function AlumniGraduationDocsModal({
   canManage,
   onClose,
   onChanged,
+  onAuthError,
 }: AlumniGraduationDocsModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,65 +84,134 @@ export function AlumniGraduationDocsModal({
   });
   const [uploadingType, setUploadingType] = useState<AlumniGraduationDocType | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
   const [togglingAccess, setTogglingAccess] = useState(false);
 
-  const loadDocs = useCallback(async (studentId: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/sdm/alumni/documents?studentId=${encodeURIComponent(studentId)}`,
-        { cache: 'no-store' }
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal memuat dokumen kelulusan alumni.');
+  const containerRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  const busyRef = useRef(false);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const isBusy = Boolean(uploadingType || deletingId || togglingAccess);
+  const isBusyRef = useRef(isBusy);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    isBusyRef.current = isBusy;
+  }, [isBusy]);
+
+  useFocusTrap(containerRef, Boolean(student));
+
+  const loadDocs = useCallback(
+    async (studentId: string) => {
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(
+          `/api/sdm/alumni/documents?studentId=${encodeURIComponent(studentId)}`,
+          { cache: 'no-store', signal: controller.signal }
+        );
+        const data = await parseJsonSafe(res);
+        if (controller.signal.aborted) return;
+
+        if (res.status === 401) {
+          clearPortalSessionCache();
+          onAuthError?.(401);
+          onCloseRef.current();
+          return;
+        }
+        if (res.status === 403) {
+          onAuthError?.(403);
+          throw new Error(
+            typeof data.error === 'string'
+              ? data.error
+              : 'Anda tidak memiliki izin melihat dokumen kelulusan alumni.'
+          );
+        }
+        if (!res.ok) {
+          throw new Error(
+            typeof data.error === 'string'
+              ? data.error
+              : 'Gagal memuat dokumen kelulusan alumni.'
+          );
+        }
+        const stData = data.student as
+          | {
+              can_access_graduation_docs?: boolean;
+              birth_date?: string | null;
+              mother_name?: string | null;
+            }
+          | undefined;
+        setCanAccess(Boolean(stData?.can_access_graduation_docs));
+        setBirthDate(stData?.birth_date ?? null);
+        setMotherName(stData?.mother_name ?? null);
+        const docs = Array.isArray(data.documents)
+          ? (data.documents as GraduationDocRow[])
+          : [];
+        setDocuments(docs);
+        setDocNumbers({
+          SKL: docs.find((d) => d.document_type === 'SKL')?.document_number || '',
+          IJAZAH: docs.find((d) => d.document_type === 'IJAZAH')?.document_number || '',
+          TRANSKRIP_NILAI:
+            docs.find((d) => d.document_type === 'TRANSKRIP_NILAI')?.document_number || '',
+        });
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        setError(e instanceof Error ? e.message : 'Gagal memuat dokumen kelulusan alumni.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
-      setCanAccess(Boolean(data.student?.can_access_graduation_docs));
-      setBirthDate(data.student?.birth_date ?? null);
-      setMotherName(data.student?.mother_name ?? null);
-      const docs = (data.documents || []) as GraduationDocRow[];
-      setDocuments(docs);
-      setDocNumbers({
-        SKL: docs.find((d) => d.document_type === 'SKL')?.document_number || '',
-        IJAZAH: docs.find((d) => d.document_type === 'IJAZAH')?.document_number || '',
-        TRANSKRIP_NILAI:
-          docs.find((d) => d.document_type === 'TRANSKRIP_NILAI')?.document_number || '',
-      });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [onAuthError]
+  );
 
   useEffect(() => {
     if (!student) return;
     const studentId = student.id;
     const timer = window.setTimeout(() => {
       setNotice(null);
+      setConfirmDeleteDocId(null);
       void loadDocs(studentId);
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      loadAbortRef.current?.abort();
+    };
   }, [student, loadDocs]);
 
   useEffect(() => {
     if (!student) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !uploadingType && !deletingId && !togglingAccess) {
-        onClose();
+      if (e.key === 'Escape' && !isBusyRef.current) {
+        e.preventDefault();
+        onCloseRef.current();
       }
     }
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [student, uploadingType, deletingId, togglingAccess, onClose]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [student]);
 
   if (!student) return null;
 
   const missingPublicIdentity = !birthDate?.trim() || !motherName?.trim();
 
   async function handleToggleAccess() {
-    if (!student || !canManage) return;
+    if (!student || !canManage || busyRef.current) return;
+    busyRef.current = true;
     setTogglingAccess(true);
     setError(null);
     setNotice(null);
@@ -143,8 +226,18 @@ export function AlumniGraduationDocsModal({
           allowed: nextAllowed,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal mengubah izin akses.');
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        onAuthError?.(401);
+        onClose();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal mengubah izin akses.'
+        );
+      }
       setCanAccess(nextAllowed);
       setNotice(
         nextAllowed
@@ -153,8 +246,9 @@ export function AlumniGraduationDocsModal({
       );
       await onChanged();
     } catch (e) {
-      setError((e as Error).message);
+      setError(e instanceof Error ? e.message : 'Gagal mengubah izin akses.');
     } finally {
+      busyRef.current = false;
       setTogglingAccess(false);
     }
   }
@@ -165,13 +259,14 @@ export function AlumniGraduationDocsModal({
   ) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !student || !canManage) return;
+    if (!file || !student || !canManage || busyRef.current) return;
 
     if (file.size > ALUMNI_MAX_DOC_SIZE_BYTES) {
       setError('Ukuran file maksimal 5 MB.');
       return;
     }
 
+    busyRef.current = true;
     setUploadingType(docType);
     setError(null);
     setNotice(null);
@@ -188,20 +283,36 @@ export function AlumniGraduationDocsModal({
         method: 'POST',
         body: fd,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal mengunggah dokumen.');
-      setNotice(data.message || `${ALUMNI_GRADUATION_DOC_LABELS[docType]} berhasil diunggah.`);
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        onAuthError?.(401);
+        onClose();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal mengunggah dokumen.'
+        );
+      }
+      setNotice(
+        typeof data.message === 'string'
+          ? data.message
+          : `${ALUMNI_GRADUATION_DOC_LABELS[docType]} berhasil diunggah.`
+      );
       await loadDocs(student.id);
       await onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(err instanceof Error ? err.message : 'Gagal mengunggah dokumen.');
     } finally {
+      busyRef.current = false;
       setUploadingType(null);
     }
   }
 
   async function handleDelete(doc: GraduationDocRow) {
-    if (!student || !canManage) return;
+    if (!student || !canManage || busyRef.current) return;
+    busyRef.current = true;
     setDeletingId(doc.id);
     setError(null);
     setNotice(null);
@@ -210,27 +321,55 @@ export function AlumniGraduationDocsModal({
         `/api/sdm/alumni/documents?id=${encodeURIComponent(doc.id)}`,
         { method: 'DELETE' }
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menghapus dokumen.');
-      setNotice(data.message || 'Dokumen berhasil dihapus.');
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        onAuthError?.(401);
+        onClose();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal menghapus dokumen.'
+        );
+      }
+      setConfirmDeleteDocId(null);
+      setNotice(typeof data.message === 'string' ? data.message : 'Dokumen berhasil dihapus.');
       await loadDocs(student.id);
       await onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(err instanceof Error ? err.message : 'Gagal menghapus dokumen.');
     } finally {
+      busyRef.current = false;
       setDeletingId(null);
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl my-auto overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="alumni-grad-docs-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isBusy) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
+    >
+      <div
+        ref={containerRef}
+        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden"
+      >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-100 bg-slate-50/70">
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-100 bg-slate-50/70 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <FileText className="w-4.5 h-4.5 text-emerald-700 shrink-0" />
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+              <h3
+                id="alumni-grad-docs-modal-title"
+                className="text-sm sm:text-base font-bold text-slate-900 truncate"
+              >
                 Dokumen Kelulusan Alumni
               </h3>
             </div>
@@ -241,8 +380,9 @@ export function AlumniGraduationDocsModal({
           </div>
           <button
             type="button"
+            disabled={isBusy}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 transition"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 disabled:opacity-40 transition cursor-pointer shrink-0"
             aria-label="Tutup modal dokumen alumni"
           >
             <X className="w-4 h-4" />
@@ -250,7 +390,7 @@ export function AlumniGraduationDocsModal({
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+        <div className="p-5 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           {error && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
@@ -399,21 +539,39 @@ export function AlumniGraduationDocsModal({
                               <Download className="w-3.5 h-3.5" />
                               Unduh
                             </a>
-                            {canManage && (
-                              <button
-                                type="button"
-                                disabled={isDeleting}
-                                onClick={() => void handleDelete(existing)}
-                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-semibold text-rose-700 disabled:opacity-50"
-                                title="Hapus dokumen"
-                              >
-                                {isDeleting ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
+                            {canManage &&
+                              (confirmDeleteDocId === existing.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={isDeleting}
+                                    onClick={() => void handleDelete(existing)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[32px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold disabled:opacity-50 transition cursor-pointer"
+                                  >
+                                    {isDeleting && <Loader2 className="w-3 h-3 animate-spin" />}
+                                    Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isDeleting}
+                                    onClick={() => setConfirmDeleteDocId(null)}
+                                    className="px-2 py-1.5 min-h-[32px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-semibold disabled:opacity-50 transition cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmDeleteDocId(existing.id)}
+                                  className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center px-2 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-semibold text-rose-700 disabled:opacity-50 transition cursor-pointer"
+                                  title="Hapus dokumen"
+                                  aria-label={`Hapus ${ALUMNI_GRADUATION_DOC_LABELS[docType]}`}
+                                >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            )}
+                                </button>
+                              ))}
                           </div>
                         )}
                       </div>

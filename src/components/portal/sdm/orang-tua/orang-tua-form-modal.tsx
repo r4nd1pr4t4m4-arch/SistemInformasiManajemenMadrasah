@@ -1,10 +1,13 @@
 'use client';
 
-import { useEffect, type FormEvent } from 'react';
-import { AlertTriangle, Loader2, X } from 'lucide-react';
+import { useEffect, useRef, type FormEvent } from 'react';
+import { AlertTriangle, Loader2, Trash2, X } from 'lucide-react';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { AkademikModal } from '@/components/portal/akademik/akademik-ui';
 import {
   ActiveAccount,
   GuardianFormState,
+  GuardianItem,
   GuardianRelationship,
   StudentRef,
 } from './types';
@@ -34,16 +37,37 @@ export function OrangTuaFormModal({
   onClose,
   onSubmit,
 }: OrangTuaFormModalProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  const savingRef = useRef(saving);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    savingRef.current = saving;
+  }, [saving]);
+
+  useFocusTrap(containerRef, open);
+
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !saving) {
-        onClose();
+      if (e.key === 'Escape' && !savingRef.current) {
+        e.preventDefault();
+        onCloseRef.current();
       }
     }
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, saving, onClose]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -59,9 +83,12 @@ export function OrangTuaFormModal({
       }}
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
     >
-      <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-          <h2 id="ortu-modal-title" className="text-lg font-bold text-slate-900">
+      <div
+        ref={containerRef}
+        className="bg-white rounded-2xl max-w-2xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-xl"
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 sm:px-6 shrink-0">
+          <h2 id="ortu-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
             {editingId ? 'Edit Data Orang Tua / Wali' : 'Tambah Data Orang Tua / Wali'}
           </h2>
           <button
@@ -69,26 +96,25 @@ export function OrangTuaFormModal({
             disabled={saving}
             onClick={onClose}
             aria-label="Tutup modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-40 transition"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 transition cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {modalError && (
-          <div
-            role="alert"
-            className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
-          >
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-            <span className="break-words">{modalError}</span>
-          </div>
-        )}
+        <form onSubmit={onSubmit} className="flex flex-col flex-1 min-h-0">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 space-y-4">
+            {modalError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="break-words">{modalError}</span>
+              </div>
+            )}
 
-        <form
-          onSubmit={onSubmit}
-          className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 text-sm"
-        >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 text-sm">
           <div className="sm:col-span-2">
             <label
               htmlFor="ortu-student"
@@ -274,19 +300,22 @@ export function OrangTuaFormModal({
             </label>
           </div>
 
-          <div className="sm:col-span-2 flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 px-5 py-3.5 sm:px-6 border-t border-slate-200 bg-slate-50/60 shrink-0">
             <button
               type="button"
               disabled={saving}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 disabled:opacity-40 transition"
+              className="px-4 py-2 min-h-[38px] rounded-xl border border-slate-200 bg-white text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 transition"
+              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
               {saving ? 'Menyimpan...' : 'Simpan Data'}
@@ -295,5 +324,80 @@ export function OrangTuaFormModal({
         </form>
       </div>
     </div>
+  );
+}
+
+type OrangTuaDeleteModalProps = {
+  target: GuardianItem | null;
+  deleting: boolean;
+  error: string | null;
+  onClose: () => void;
+  onConfirm: () => void;
+};
+
+export function OrangTuaDeleteModal({
+  target,
+  deleting,
+  error,
+  onClose,
+  onConfirm,
+}: OrangTuaDeleteModalProps) {
+  return (
+    <AkademikModal
+      open={Boolean(target)}
+      onClose={onClose}
+      disableClose={deleting}
+      title="Hapus Data Orang Tua/Wali?"
+    >
+      {target && (
+        <div className="space-y-4">
+          {error && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span className="break-words">{error}</span>
+            </div>
+          )}
+
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-full bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0">
+              <Trash2 className="w-5 h-5 text-rose-600" />
+            </div>
+            <div className="min-w-0 text-sm text-slate-600 leading-relaxed">
+              <p>
+                Data orang tua/wali{' '}
+                <strong className="text-slate-900 break-words">{target.full_name}</strong> akan
+                dihapus permanen dari relasi siswa.
+              </p>
+              <p className="text-xs text-slate-500 mt-1.5">
+                Tindakan ini tidak dapat dibatalkan.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={onClose}
+              className="px-4 py-2 min-h-[38px] rounded-xl border border-slate-200 text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={onConfirm}
+              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-rose-600 text-white text-xs sm:text-sm font-semibold hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer"
+            >
+              {deleting && <Loader2 className="w-4 h-4 animate-spin" />}
+              {deleting ? 'Menghapus...' : 'Ya, Hapus Data'}
+            </button>
+          </div>
+        </div>
+      )}
+    </AkademikModal>
   );
 }

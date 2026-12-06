@@ -6,18 +6,55 @@ import { hasAnyRole } from '@/lib/auth/session';
 import { calculateLateJtm } from '@/lib/domain/jtm-late-penalty';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_HM_RE = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+
+const GLOBAL_EVENT_ADMIN_ROLES = [
+  'SUPERADMIN',
+  'OPERATOR',
+  'WAKA_KURIKULUM',
+  'WAKA_KESISWAAN',
+  'KEPALA_TU',
+  'STAF_TU',
+] as const;
+
 const CreateEventSchema = z.object({
   action: z.literal('CREATE_EVENT'),
-  title: z.string().min(3, 'Judul acara minimal 3 karakter.'),
-  description: z.string().optional().nullable(),
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Judul acara minimal 3 karakter.')
+    .max(160, 'Judul acara maksimal 160 karakter.'),
+  description: z.string().trim().max(1000, 'Deskripsi maksimal 1000 karakter.').optional().nullable(),
   event_type: z.enum(['RUTIN_MINGGUAN', 'INSIDENTAL']),
-  day_of_week: z.number().min(1).max(7).optional().nullable(),
-  start_date: z.string().optional().nullable(),
-  end_date: z.string().optional().nullable(),
-  start_time: z.string().optional().nullable(),
-  end_time: z.string().optional().nullable(),
-  location: z.string().optional().nullable(),
-  jtm_allocated: z.number().min(1).max(24).default(2),
+  day_of_week: z.number().int().min(1).max(7).optional().nullable(),
+  start_date: z
+    .string()
+    .regex(ISO_DATE_RE, 'Format tanggal mulai tidak valid (YYYY-MM-DD).')
+    .optional()
+    .nullable(),
+  end_date: z
+    .string()
+    .regex(ISO_DATE_RE, 'Format tanggal selesai tidak valid (YYYY-MM-DD).')
+    .optional()
+    .nullable(),
+  start_time: z
+    .string()
+    .regex(TIME_HM_RE, 'Format jam mulai tidak valid (HH:MM).')
+    .optional()
+    .nullable(),
+  end_time: z
+    .string()
+    .regex(TIME_HM_RE, 'Format jam selesai tidak valid (HH:MM).')
+    .optional()
+    .nullable(),
+  location: z.string().trim().max(160, 'Lokasi maksimal 160 karakter.').optional().nullable(),
+  jtm_allocated: z
+    .number()
+    .int('Alokasi JTM harus berupa bilangan bulat.')
+    .min(1, 'Alokasi JTM minimal 1.')
+    .max(24, 'Alokasi JTM maksimal 24.')
+    .default(2),
 });
 
 const ToggleEventSchema = z.object({
@@ -28,40 +65,54 @@ const ToggleEventSchema = z.object({
 
 const ConfirmEventAttendanceSchema = z.object({
   action: z.literal('CONFIRM_EVENT_ATTENDANCE'),
-  event_id: z.string().uuid(),
-  teacher_id: z.string().uuid(),
-  event_date: z.string(),
-  picket_attendance_id: z.string().uuid().optional().nullable(),
-  notes: z.string().optional().nullable(),
+  event_id: z.string().uuid('ID acara tidak valid.'),
+  teacher_id: z.string().uuid('ID guru tidak valid.'),
+  event_date: z.string().regex(ISO_DATE_RE, 'Format tanggal acara tidak valid (YYYY-MM-DD).'),
+  picket_attendance_id: z.string().uuid('ID presensi guru piket tidak valid.').optional().nullable(),
+  notes: z.string().trim().max(500, 'Catatan maksimal 500 karakter.').optional().nullable(),
 });
 
 const SubmitEventJournalSchema = z.object({
   action: z.literal('SUBMIT_EVENT_JOURNAL'),
-  confirmation_id: z.string().uuid(),
-  summary: z.string().min(5, 'Ringkasan kegiatan acara minimal 5 karakter.'),
-  outcomes: z.string().optional().nullable(),
+  confirmation_id: z.string().uuid('ID konfirmasi kehadiran tidak valid.'),
+  summary: z
+    .string()
+    .trim()
+    .min(5, 'Ringkasan kegiatan acara minimal 5 karakter.')
+    .max(2000, 'Ringkasan kegiatan acara maksimal 2000 karakter.'),
+  outcomes: z
+    .string()
+    .trim()
+    .max(1000, 'Catatan tindak lanjut maksimal 1000 karakter.')
+    .optional()
+    .nullable(),
 });
 
 const CreateCeremonySchema = z.object({
   action: z.literal('CREATE_CEREMONY'),
-  ceremony_date: z.string(),
-  teacher_id: z.string().uuid(),
-  jtm_allocated: z.number().min(1).max(12).default(2),
-  notes: z.string().optional().nullable(),
+  ceremony_date: z.string().regex(ISO_DATE_RE, 'Format tanggal upacara tidak valid (YYYY-MM-DD).'),
+  teacher_id: z.string().uuid('ID guru pembina tidak valid.'),
+  jtm_allocated: z
+    .number()
+    .int('Alokasi JTM harus berupa bilangan bulat.')
+    .min(1, 'Alokasi JTM minimal 1.')
+    .max(12, 'Alokasi JTM maksimal 12.')
+    .default(2),
+  notes: z.string().trim().max(500, 'Catatan maksimal 500 karakter.').optional().nullable(),
 });
 
 const SubstituteCeremonyLeaderSchema = z.object({
   action: z.literal('SUBSTITUTE_CEREMONY_LEADER'),
-  ceremony_id: z.string().uuid(),
-  substitute_teacher_id: z.string().uuid(),
-  picket_attendance_id: z.string().uuid().optional().nullable(),
-  reason: z.string().optional().nullable(),
+  ceremony_id: z.string().uuid('ID jadwal upacara tidak valid.'),
+  substitute_teacher_id: z.string().uuid('ID guru pembina pengganti tidak valid.'),
+  picket_attendance_id: z.string().uuid('ID presensi guru piket tidak valid.').optional().nullable(),
+  reason: z.string().trim().max(500, 'Alasan maksimal 500 karakter.').optional().nullable(),
 });
 
 const ConfirmCeremonySchema = z.object({
   action: z.literal('CONFIRM_CEREMONY'),
-  ceremony_id: z.string().uuid(),
-  picket_attendance_id: z.string().uuid().optional().nullable(),
+  ceremony_id: z.string().uuid('ID jadwal upacara tidak valid.'),
+  picket_attendance_id: z.string().uuid('ID presensi guru piket tidak valid.').optional().nullable(),
 });
 
 function getIsoDayOfWeek(dateStr: string): number {
@@ -70,11 +121,18 @@ function getIsoDayOfWeek(dateStr: string): number {
   return day === 0 ? 7 : day; // 1=Senin .. 7=Minggu
 }
 
+const ACARA_OR_JURNAL_VIEW_ROLES = Array.from(
+  new Set([...PERMISSIONS.ACARA_VIEW, ...PERMISSIONS.JURNAL_ACARA_VIEW])
+);
+
 export async function GET() {
-  const guard = await requireApiRoles(PERMISSIONS.ACARA_VIEW);
+  const guard = await requireApiRoles(ACARA_OR_JURNAL_VIEW_ROLES);
   if (guard.errorResponse) return guard.errorResponse;
 
   const canManageEvents = hasAnyRole(guard.session, PERMISSIONS.ACARA_MANAGE);
+  const isGlobalEventAdmin = hasAnyRole(guard.session, GLOBAL_EVENT_ADMIN_ROLES);
+  const canViewJurnalAcara = hasAnyRole(guard.session, PERMISSIONS.JURNAL_ACARA_VIEW);
+  const canSubmitEventJournal = hasAnyRole(guard.session, PERMISSIONS.JURNAL_ACARA_SUBMIT);
 
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({
@@ -86,12 +144,17 @@ export async function GET() {
       teachers: [],
       currentTeacher: null,
       canManageEvents,
+      isGlobalEventAdmin,
+      currentUserId: guard.session.userId,
+      canViewJurnalAcara,
+      canSubmitEventJournal,
+      isPicketTeacher: Boolean(guard.session.teacherAssignments?.isPicketTeacher),
     });
   }
 
   const supabase = createSupabaseAdminClient();
   const [
-    { data: events },
+    { data: events, error: eventsError },
     { data: confirmations },
     { data: journals },
     { data: confirmedPicketAttendances },
@@ -129,13 +192,17 @@ export async function GET() {
       )
       .order('ceremony_date', { ascending: false })
       .limit(60),
-    supabase.from('teachers_staff').select('id, full_name, profile_id').order('full_name').limit(200),
+    supabase.from('teachers_staff').select('id, full_name').order('full_name').limit(200),
     supabase
       .from('teachers_staff')
       .select('id, full_name')
       .eq('profile_id', guard.session.userId)
       .maybeSingle(),
   ]);
+
+  if (eventsError) {
+    return NextResponse.json({ error: sanitizeApiError(eventsError) }, { status: 500 });
+  }
 
   const isPicketTeacher = Boolean(guard.session.teacherAssignments?.isPicketTeacher);
   const canConfirmOrManage = canManageEvents || isPicketTeacher;
@@ -161,20 +228,34 @@ export async function GET() {
         : []
       : teachers || [];
 
+  const currentTeacherId =
+    guard.session.teacherAssignments?.teacherId || currentTeacher?.id || null;
+
+  const filteredPickets = canManageEvents
+    ? confirmedPicketAttendances || []
+    : isPicketTeacher && currentTeacherId
+      ? (confirmedPicketAttendances || []).filter((p) => p.teacher_id === currentTeacherId)
+      : [];
+
   return NextResponse.json({
     events: events || [],
     confirmations: filteredConfirmations,
     journals: filteredJournals,
     ceremonies: ceremonies || [],
-    confirmedPicketAttendances: canConfirmOrManage ? confirmedPicketAttendances || [] : [],
+    confirmedPicketAttendances: filteredPickets,
     teachers: filteredTeachers,
     currentTeacher: currentTeacher || null,
     canManageEvents,
+    isGlobalEventAdmin,
+    currentUserId: guard.session.userId,
+    canViewJurnalAcara,
+    canSubmitEventJournal,
+    isPicketTeacher,
   });
 }
 
 export async function POST(request: Request) {
-  const guard = await requireApiRoles(PERMISSIONS.ACARA_VIEW);
+  const guard = await requireApiRoles(ACARA_OR_JURNAL_VIEW_ROLES);
   if (guard.errorResponse) return guard.errorResponse;
 
   if (!isSupabaseAdminConfigured()) {
@@ -185,6 +266,14 @@ export async function POST(request: Request) {
     const body = await request.json();
     const supabase = createSupabaseAdminClient();
     const isAdmin = hasAnyRole(guard.session, PERMISSIONS.ACARA_MANAGE);
+    const canAccessAcara = hasAnyRole(guard.session, PERMISSIONS.ACARA_VIEW);
+
+    if (body?.action !== 'SUBMIT_EVENT_JOURNAL' && !canAccessAcara) {
+      return NextResponse.json(
+        { error: 'Akses ditolak. Peran akun Anda tidak memiliki izin untuk aksi manajemen acara ini.' },
+        { status: 403 }
+      );
+    }
 
     if (body.action === 'CREATE_EVENT') {
       if (!isAdmin) {
@@ -225,19 +314,25 @@ export async function POST(request: Request) {
         }
       }
 
+      if (d.start_time && d.end_time && d.end_time.slice(0, 5) <= d.start_time.slice(0, 5)) {
+        return NextResponse.json(
+          { error: 'Jam selesai harus lebih besar dari jam mulai.' },
+          { status: 400 }
+        );
+      }
+
       const { data, error } = await supabase
         .from('school_events')
         .insert({
-          title: d.title.trim(),
-          description: d.description?.trim() || null,
+          title: d.title,
+          description: d.description || null,
           event_type: d.event_type,
           day_of_week: d.event_type === 'RUTIN_MINGGUAN' ? d.day_of_week : null,
-          start_date: d.event_type === 'INSIDENTAL' ? d.start_date : d.start_date || null,
-          end_date:
-            d.event_type === 'INSIDENTAL' ? d.end_date || d.start_date : d.end_date || null,
+          start_date: d.event_type === 'INSIDENTAL' ? d.start_date : null,
+          end_date: d.event_type === 'INSIDENTAL' ? d.end_date || d.start_date : null,
           start_time: d.start_time || null,
           end_time: d.end_time || null,
-          location: d.location?.trim() || null,
+          location: d.location || null,
           jtm_allocated: d.jtm_allocated,
           is_active: true,
           created_by: guard.session.userId,
@@ -257,26 +352,27 @@ export async function POST(request: Request) {
       if (!parsed.success) {
         return NextResponse.json({ error: 'Permintaan tidak valid.' }, { status: 400 });
       }
-      const isGlobalEventAdmin = hasAnyRole(guard.session, [
-        'SUPERADMIN',
-        'OPERATOR',
-        'WAKA_KURIKULUM',
-        'WAKA_KESISWAAN',
-        'KEPALA_TU',
-        'STAF_TU',
-      ]);
-      if (!isGlobalEventAdmin) {
-        const { data: ev } = await supabase
-          .from('school_events')
-          .select('created_by')
-          .eq('id', parsed.data.event_id)
-          .maybeSingle();
-        if (ev?.created_by && ev.created_by !== guard.session.userId) {
-          return NextResponse.json(
-            { error: 'Anda hanya dapat mengubah status acara/kegiatan yang Anda buat.' },
-            { status: 403 }
-          );
-        }
+      const isGlobalEventAdmin = hasAnyRole(guard.session, GLOBAL_EVENT_ADMIN_ROLES);
+      const { data: ev, error: evErr } = await supabase
+        .from('school_events')
+        .select('id, created_by')
+        .eq('id', parsed.data.event_id)
+        .maybeSingle();
+
+      if (evErr) {
+        return NextResponse.json({ error: sanitizeApiError(evErr) }, { status: 500 });
+      }
+      if (!ev) {
+        return NextResponse.json(
+          { error: 'Acara/kegiatan tidak ditemukan.' },
+          { status: 404 }
+        );
+      }
+      if (!isGlobalEventAdmin && (!ev.created_by || ev.created_by !== guard.session.userId)) {
+        return NextResponse.json(
+          { error: 'Anda hanya dapat mengubah status acara/kegiatan yang Anda buat.' },
+          { status: 403 }
+        );
       }
       const { data, error } = await supabase
         .from('school_events')
@@ -292,7 +388,10 @@ export async function POST(request: Request) {
     if (body.action === 'CONFIRM_EVENT_ATTENDANCE') {
       const parsed = ConfirmEventAttendanceSchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'Data konfirmasi kehadiran acara tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'Data konfirmasi kehadiran acara tidak valid.' },
+          { status: 400 }
+        );
       }
 
       const { event_id, teacher_id, event_date, picket_attendance_id, notes } = parsed.data;
@@ -336,14 +435,30 @@ export async function POST(request: Request) {
         );
       }
 
-      const { data: event } = await supabase
-        .from('school_events')
-        .select('*')
-        .eq('id', event_id)
-        .single();
+      const [{ data: event, error: eventErr }, { data: teacherRow, error: teacherErr }] =
+        await Promise.all([
+          supabase.from('school_events').select('*').eq('id', event_id).maybeSingle(),
+          supabase.from('teachers_staff').select('id').eq('id', teacher_id).maybeSingle(),
+        ]);
 
+      if (eventErr) {
+        return NextResponse.json({ error: sanitizeApiError(eventErr) }, { status: 500 });
+      }
       if (!event || !event.is_active) {
-        return NextResponse.json({ error: 'Acara tidak ditemukan atau sedang nonaktif.' }, { status: 404 });
+        return NextResponse.json(
+          { error: 'Acara tidak ditemukan atau sedang nonaktif.' },
+          { status: 404 }
+        );
+      }
+
+      if (teacherErr) {
+        return NextResponse.json({ error: sanitizeApiError(teacherErr) }, { status: 500 });
+      }
+      if (!teacherRow) {
+        return NextResponse.json(
+          { error: 'Data guru tidak ditemukan di Buku Induk.' },
+          { status: 404 }
+        );
       }
 
       if (event.event_type === 'RUTIN_MINGGUAN') {
@@ -375,7 +490,7 @@ export async function POST(request: Request) {
           confirmed_by_role: confirmedByRole,
           confirmed_by_profile_id: guard.session.userId,
           picket_attendance_id: picket_attendance_id || null,
-          notes: notes?.trim() || null,
+          notes: notes || null,
         })
         .select('*')
         .single();
@@ -394,6 +509,13 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'SUBMIT_EVENT_JOURNAL') {
+      if (!hasAnyRole(guard.session, PERMISSIONS.JURNAL_ACARA_SUBMIT)) {
+        return NextResponse.json(
+          { error: 'Peran akun Anda tidak memiliki izin untuk mengirim Jurnal Acara.' },
+          { status: 403 }
+        );
+      }
+
       const parsed = SubmitEventJournalSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
@@ -406,9 +528,12 @@ export async function POST(request: Request) {
         .from('event_teacher_confirmations')
         .select('*, event:school_events(id, title, jtm_allocated)')
         .eq('id', parsed.data.confirmation_id)
-        .single();
+        .maybeSingle();
 
-      if (confErr || !confirmation) {
+      if (confErr) {
+        return NextResponse.json({ error: sanitizeApiError(confErr) }, { status: 500 });
+      }
+      if (!confirmation) {
         return NextResponse.json(
           {
             error:
@@ -510,8 +635,8 @@ export async function POST(request: Request) {
           event_id: confirmation.event_id,
           teacher_id: confirmation.teacher_id,
           journal_date: confirmation.event_date,
-          summary: parsed.data.summary.trim(),
-          outcomes: parsed.data.outcomes?.trim() || null,
+          summary: parsed.data.summary,
+          outcomes: parsed.data.outcomes || null,
           jtm_credited: jtmCredited,
           delay_days: lateCalc.delayDays,
           jtm_percentage: lateCalc.percentage,
@@ -521,8 +646,14 @@ export async function POST(request: Request) {
         .single();
 
       if (journalErr || !journal) {
+        if (journalErr?.code === '23505') {
+          return NextResponse.json(
+            { error: 'Jurnal Acara untuk jadwal kehadiran ini sudah pernah diisi.' },
+            { status: 400 }
+          );
+        }
         return NextResponse.json(
-          { error: journalErr?.message || 'Gagal menyimpan Jurnal Acara.' },
+          { error: journalErr ? sanitizeApiError(journalErr) : 'Gagal menyimpan Jurnal Acara.' },
           { status: 500 }
         );
       }
@@ -544,12 +675,31 @@ export async function POST(request: Request) {
       }
       const parsed = CreateCeremonySchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'Data jadwal upacara tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'Data jadwal upacara tidak valid.' },
+          { status: 400 }
+        );
       }
       if (getIsoDayOfWeek(parsed.data.ceremony_date) !== 1) {
         return NextResponse.json(
           { error: 'Jadwal Upacara Bendera harus pada hari Senin.' },
           { status: 400 }
+        );
+      }
+
+      const { data: teacherRow, error: teacherErr } = await supabase
+        .from('teachers_staff')
+        .select('id')
+        .eq('id', parsed.data.teacher_id)
+        .maybeSingle();
+
+      if (teacherErr) {
+        return NextResponse.json({ error: sanitizeApiError(teacherErr) }, { status: 500 });
+      }
+      if (!teacherRow) {
+        return NextResponse.json(
+          { error: 'Data guru pembina tidak ditemukan di Buku Induk.' },
+          { status: 404 }
         );
       }
 
@@ -559,7 +709,7 @@ export async function POST(request: Request) {
           ceremony_date: parsed.data.ceremony_date,
           teacher_id: parsed.data.teacher_id,
           jtm_allocated: parsed.data.jtm_allocated,
-          notes: parsed.data.notes?.trim() || null,
+          notes: parsed.data.notes || null,
           status: 'TERJADWAL',
           created_by: guard.session.userId,
         })
@@ -581,17 +731,40 @@ export async function POST(request: Request) {
     if (body.action === 'SUBSTITUTE_CEREMONY_LEADER') {
       const parsed = SubstituteCeremonyLeaderSchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'Data pembina upacara pengganti tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'Data pembina upacara pengganti tidak valid.' },
+          { status: 400 }
+        );
       }
 
-      const { data: ceremony, error: cerErr } = await supabase
-        .from('ceremony_schedules')
-        .select('*')
-        .eq('id', parsed.data.ceremony_id)
-        .single();
+      const [{ data: ceremony, error: cerErr }, { data: subTeacher, error: subTeacherErr }] =
+        await Promise.all([
+          supabase
+            .from('ceremony_schedules')
+            .select('*')
+            .eq('id', parsed.data.ceremony_id)
+            .maybeSingle(),
+          supabase
+            .from('teachers_staff')
+            .select('id')
+            .eq('id', parsed.data.substitute_teacher_id)
+            .maybeSingle(),
+        ]);
 
-      if (cerErr || !ceremony) {
+      if (cerErr) {
+        return NextResponse.json({ error: sanitizeApiError(cerErr) }, { status: 500 });
+      }
+      if (!ceremony) {
         return NextResponse.json({ error: 'Jadwal upacara tidak ditemukan.' }, { status: 404 });
+      }
+      if (subTeacherErr) {
+        return NextResponse.json({ error: sanitizeApiError(subTeacherErr) }, { status: 500 });
+      }
+      if (!subTeacher) {
+        return NextResponse.json(
+          { error: 'Data guru pembina pengganti tidak ditemukan di Buku Induk.' },
+          { status: 404 }
+        );
       }
       if (ceremony.status !== 'TERJADWAL') {
         return NextResponse.json(
@@ -610,7 +783,7 @@ export async function POST(request: Request) {
       if (parsed.data.picket_attendance_id) {
         const { data: picketAtt } = await supabase
           .from('teacher_attendances')
-          .select('id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
+          .select('id, teacher_id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
           .eq('id', parsed.data.picket_attendance_id)
           .maybeSingle();
 
@@ -625,6 +798,12 @@ export async function POST(request: Request) {
               error:
                 'Guru Piket / Piket Pengganti wajib presensi geofencing dan dikonfirmasi Admin terlebih dahulu.',
             },
+            { status: 403 }
+          );
+        }
+        if (!isAdmin && picketAtt.teacher_id !== guard.session.teacherAssignments?.teacherId) {
+          return NextResponse.json(
+            { error: 'Presensi Guru Piket bukan milik akun Anda.' },
             { status: 403 }
           );
         }
@@ -655,7 +834,7 @@ export async function POST(request: Request) {
           substituted_by_role: substitutedByRole,
           substituted_by_profile_id: guard.session.userId,
           picket_attendance_id: parsed.data.picket_attendance_id || null,
-          substitution_reason: parsed.data.reason?.trim() || null,
+          substitution_reason: parsed.data.reason || null,
           substituted_at: new Date().toISOString(),
         })
         .eq('id', ceremony.id)
@@ -669,21 +848,33 @@ export async function POST(request: Request) {
     if (body.action === 'CONFIRM_CEREMONY') {
       const parsed = ConfirmCeremonySchema.safeParse(body);
       if (!parsed.success) {
-        return NextResponse.json({ error: 'Data konfirmasi upacara tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || 'Data konfirmasi upacara tidak valid.' },
+          { status: 400 }
+        );
       }
 
-      const { data: ceremony } = await supabase
+      const { data: ceremony, error: cerErr } = await supabase
         .from('ceremony_schedules')
         .select('*')
         .eq('id', parsed.data.ceremony_id)
-        .single();
+        .maybeSingle();
 
+      if (cerErr) {
+        return NextResponse.json({ error: sanitizeApiError(cerErr) }, { status: 500 });
+      }
       if (!ceremony) {
         return NextResponse.json({ error: 'Jadwal upacara tidak ditemukan.' }, { status: 404 });
       }
       if (ceremony.status === 'TERLAKSANA') {
         return NextResponse.json(
           { error: 'Pelaksanaan upacara ini sudah dikonfirmasi sebelumnya.' },
+          { status: 400 }
+        );
+      }
+      if (ceremony.status !== 'TERJADWAL') {
+        return NextResponse.json(
+          { error: 'Hanya jadwal upacara berstatus TERJADWAL yang dapat dikonfirmasi terlaksana.' },
           { status: 400 }
         );
       }

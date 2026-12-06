@@ -1,11 +1,20 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Plus, RefreshCw, X } from 'lucide-react';
-import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import Link from 'next/link';
+import { Lock, LogIn, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
+import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
+import {
+  AkademikErrorBanner,
+  AkademikToast,
+  useAkademikToast,
+} from '@/components/portal/akademik/akademik-ui';
 import { GtkListSection } from '@/components/portal/sdm/gtk/gtk-list-section';
-import { GtkFormModal } from '@/components/portal/sdm/gtk/gtk-form-and-delete-modals';
+import {
+  GtkDeleteModal,
+  GtkFormModal,
+} from '@/components/portal/sdm/gtk/gtk-form-and-delete-modals';
 import {
   EMPTY_FORM,
   PAGE_SIZE,
@@ -14,51 +23,105 @@ import {
   type GtkItem,
 } from '@/components/portal/sdm/gtk/types';
 
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = await res.json();
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
 export default function ManajemenGtkPage() {
   const { hasPermission } = usePortalSession();
-  const canManage = hasPermission(PERMISSIONS.SDM_MANAGE);
+  const sessionCanManage = hasPermission(PERMISSIONS.SDM_MANAGE);
+  const [serverCanManage, setServerCanManage] = useState<boolean | null>(null);
+  const canManage = serverCanManage ?? sessionCanManage;
+
+  const { toast, showToast, dismissToast } = useAkademikToast();
 
   const [items, setItems] = useState<GtkItem[]>([]);
   const [accounts, setAccounts] = useState<ActiveAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<null | 'unauthenticated' | 'forbidden'>(null);
+
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<GtkItem | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<string>('ALL');
   const [filterActive, setFilterActive] = useState<string>('ALL');
   const [page, setPage] = useState(1);
 
-  const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<GtkFormState>(EMPTY_FORM);
 
   const requestIdRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const hasLoadedOnceRef = useRef(false);
+  const savingRef = useRef(false);
+  const togglingRef = useRef(false);
+  const deletingRef = useRef(false);
 
-  const loadData = useCallback(async (isManualRefresh = false, signal?: AbortSignal) => {
+  const loadData = useCallback(async (isManualRefresh = false) => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const reqId = ++requestIdRef.current;
     if (isManualRefresh || hasLoadedOnceRef.current) {
       setRefreshing(true);
     } else {
       setLoading(true);
     }
+    setLoadError(null);
+
     try {
-      const res = await fetch('/api/sdm?scope=gtk', { cache: 'no-store', signal });
-      const data = await res.json();
-      if (reqId !== requestIdRef.current) return;
-      if (!res.ok) throw new Error(data.error || 'Gagal memuat data GTK.');
+      const res = await fetch('/api/sdm?scope=gtk', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const data = await parseJsonSafe(res);
+      if (reqId !== requestIdRef.current || controller.signal.aborted) return;
+
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        setAuthStatus('unauthenticated');
+        return;
+      }
+      if (res.status === 403) {
+        setAuthStatus('forbidden');
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal memuat data GTK.'
+        );
+      }
+
       hasLoadedOnceRef.current = true;
-      setItems(data.items || []);
-      setAccounts(data.activeAccounts || []);
+      setAuthStatus(null);
+      setItems(Array.isArray(data.items) ? (data.items as GtkItem[]) : []);
+      setAccounts(
+        Array.isArray(data.activeAccounts) ? (data.activeAccounts as ActiveAccount[]) : []
+      );
+      if (typeof data.canManage === 'boolean') {
+        setServerCanManage(data.canManage);
+      }
     } catch (e) {
-      if (signal?.aborted || reqId !== requestIdRef.current) return;
-      setMessage({ type: 'err', text: (e as Error).message });
+      if (controller.signal.aborted || reqId !== requestIdRef.current) return;
+      const msg = e instanceof Error ? e.message : 'Gagal memuat data GTK.';
+      setLoadError(msg);
     } finally {
       if (reqId === requestIdRef.current) {
         setLoading(false);
@@ -68,26 +131,14 @@ export default function ManajemenGtkPage() {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
     const timer = setTimeout(() => {
-      void loadData(false, controller.signal);
+      void loadData(false);
     }, 0);
     return () => {
       clearTimeout(timer);
-      controller.abort();
+      abortControllerRef.current?.abort();
     };
   }, [loadData]);
-
-  useEffect(() => {
-    if (!modalOpen) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !saving) {
-        setModalOpen(false);
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen, saving]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -132,6 +183,10 @@ export default function ManajemenGtkPage() {
   }
 
   function openCreate() {
+    if (!canManage) {
+      showToast('error', 'Anda hanya memiliki akses lihat untuk data GTK.');
+      return;
+    }
     setEditingId(null);
     setModalError(null);
     setForm(EMPTY_FORM);
@@ -139,6 +194,10 @@ export default function ManajemenGtkPage() {
   }
 
   function openEdit(item: GtkItem) {
+    if (!canManage) {
+      showToast('error', 'Anda hanya memiliki akses lihat untuk data GTK.');
+      return;
+    }
     setEditingId(item.id);
     setModalError(null);
     setForm({
@@ -170,9 +229,22 @@ export default function ManajemenGtkPage() {
     setModalOpen(true);
   }
 
+  function requestDelete(item: GtkItem) {
+    if (!canManage) {
+      showToast('error', 'Anda hanya memiliki akses lihat untuk data GTK.');
+      return;
+    }
+    setDeleteError(null);
+    setDeleteTarget(item);
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (saving) return;
+    if (!canManage) {
+      setModalError('Akses ditolak. Peran Anda tidak memiliki izin mengelola data GTK.');
+      return;
+    }
+    if (savingRef.current) return;
 
     const trimmedName = form.full_name.trim();
     if (trimmedName.length < 2) {
@@ -191,14 +263,21 @@ export default function ManajemenGtkPage() {
       parsedGradYear = yr;
     }
 
+    const trimmedArticleUrl = form.thesis_article_url.trim();
+    if (trimmedArticleUrl && !/^https?:\/\//i.test(trimmedArticleUrl)) {
+      setModalError('URL artikel ilmiah harus diawali dengan http:// atau https://.');
+      return;
+    }
+
     const parsedKeywords = form.thesis_keywords
       .split(',')
       .map((kw) => kw.trim().replace(/^#+/, '').trim())
       .filter(Boolean);
 
+    savingRef.current = true;
     setSaving(true);
     setModalError(null);
-    setMessage(null);
+
     try {
       const res = await fetch('/api/sdm', {
         method: editingId ? 'PATCH' : 'POST',
@@ -222,27 +301,56 @@ export default function ManajemenGtkPage() {
           thesis_title: form.thesis_title.trim(),
           thesis_abstract: form.thesis_abstract.trim(),
           thesis_keywords: parsedKeywords,
-          thesis_article_url: form.thesis_article_url.trim(),
+          thesis_article_url: trimmedArticleUrl,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menyimpan data GTK.');
+      const data = await parseJsonSafe(res);
+
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        setModalOpen(false);
+        setAuthStatus('unauthenticated');
+        return;
+      }
+      if (res.status === 403) {
+        setServerCanManage(false);
+        setModalError(
+          typeof data.error === 'string'
+            ? data.error
+            : 'Akses ditolak. Peran Anda tidak memiliki izin mengelola data GTK.'
+        );
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal menyimpan data GTK.'
+        );
+      }
+
       setModalOpen(false);
-      setMessage({
-        type: 'ok',
-        text: editingId ? 'Data GTK berhasil diperbarui.' : 'Data GTK baru berhasil ditambahkan.',
-      });
+      showToast(
+        'success',
+        editingId ? 'Data GTK berhasil diperbarui.' : 'Data GTK baru berhasil ditambahkan.'
+      );
       await loadData(true);
     } catch (e) {
-      setModalError((e as Error).message);
+      setModalError(e instanceof Error ? e.message : 'Gagal menyimpan data GTK.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   async function toggleStatus(item: GtkItem) {
-    if (togglingId) return;
+    if (!canManage) {
+      showToast('error', 'Anda hanya memiliki akses lihat untuk data GTK.');
+      return;
+    }
+    if (togglingRef.current) return;
+
+    togglingRef.current = true;
     setTogglingId(item.id);
+
     try {
       const res = await fetch('/api/sdm', {
         method: 'PATCH',
@@ -253,41 +361,151 @@ export default function ManajemenGtkPage() {
           is_active: !item.is_active,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal mengubah status GTK.');
-      setMessage({ type: 'ok', text: `Status ${item.full_name} berhasil diperbarui.` });
+      const data = await parseJsonSafe(res);
+
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        setAuthStatus('unauthenticated');
+        return;
+      }
+      if (res.status === 403) {
+        setServerCanManage(false);
+        showToast(
+          'error',
+          typeof data.error === 'string'
+            ? data.error
+            : 'Akses ditolak. Peran Anda tidak memiliki izin mengubah status GTK.'
+        );
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal mengubah status GTK.'
+        );
+      }
+
+      showToast('success', `Status ${item.full_name} berhasil diperbarui.`);
       await loadData(true);
     } catch (e) {
-      setMessage({ type: 'err', text: (e as Error).message });
+      showToast('error', e instanceof Error ? e.message : 'Gagal mengubah status GTK.');
     } finally {
+      togglingRef.current = false;
       setTogglingId(null);
     }
   }
 
-  async function handleDelete(item: GtkItem) {
-    if (deletingId) return;
-    setDeletingId(item.id);
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    if (!canManage) {
+      setDeleteError('Akses ditolak. Peran Anda tidak memiliki izin menghapus data GTK.');
+      return;
+    }
+    if (deletingRef.current) return;
+
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError(null);
+
+    const target = deleteTarget;
     try {
-      const res = await fetch(`/api/sdm?scope=gtk&id=${item.id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menghapus data GTK.');
-      setConfirmDeleteId(null);
-      setMessage({ type: 'ok', text: `Data ${item.full_name} berhasil dihapus.` });
+      const res = await fetch(
+        `/api/sdm?scope=gtk&id=${encodeURIComponent(target.id)}`,
+        { method: 'DELETE' }
+      );
+      const data = await parseJsonSafe(res);
+
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        setDeleteTarget(null);
+        setAuthStatus('unauthenticated');
+        return;
+      }
+      if (res.status === 403) {
+        setServerCanManage(false);
+        setDeleteError(
+          typeof data.error === 'string'
+            ? data.error
+            : 'Akses ditolak. Peran Anda tidak memiliki izin menghapus data GTK.'
+        );
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal menghapus data GTK.'
+        );
+      }
+
+      setDeleteTarget(null);
+      showToast('success', `Data ${target.full_name} berhasil dihapus.`);
       await loadData(true);
     } catch (e) {
-      setMessage({ type: 'err', text: (e as Error).message });
+      setDeleteError(e instanceof Error ? e.message : 'Gagal menghapus data GTK.');
     } finally {
-      setDeletingId(null);
+      deletingRef.current = false;
+      setDeleting(false);
     }
   }
 
+  if (authStatus === 'unauthenticated') {
+    return (
+      <div className="max-w-lg mx-auto my-12 bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 text-center space-y-4 shadow-sm">
+        <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+          <LogIn className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <h1 className="text-lg font-bold text-slate-900">Sesi Berakhir</h1>
+          <p className="text-sm text-slate-500">
+            Sesi login Anda telah habis. Silakan masuk kembali untuk mengakses data GTK.
+          </p>
+        </div>
+        <Link
+          href="/login?next=/portal/sdm/gtk"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 transition"
+        >
+          <LogIn className="w-4 h-4" />
+          Masuk Kembali
+        </Link>
+      </div>
+    );
+  }
+
+  if (authStatus === 'forbidden') {
+    return (
+      <div className="max-w-lg mx-auto my-12 bg-white rounded-2xl border border-rose-200 p-6 sm:p-8 text-center space-y-4 shadow-sm">
+        <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <h1 className="text-lg font-bold text-slate-900">Akses Ditolak</h1>
+          <p className="text-sm text-slate-500">
+            Peran akun Anda tidak memiliki izin untuk melihat halaman Manajemen GTK.
+          </p>
+        </div>
+        <Link
+          href="/portal"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50 transition"
+        >
+          Kembali ke Beranda Portal
+        </Link>
+      </div>
+    );
+  }
+
   return (
-    <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6">
+    <div className="w-full min-w-0 max-w-7xl mx-auto space-y-5 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-            Manajemen GTK
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+              Manajemen GTK
+            </h1>
+            {!canManage && !loading && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                <Lock className="w-3 h-3" />
+                Mode Lihat Saja
+              </span>
+            )}
+          </div>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5 leading-relaxed">
             Kelola data Guru dan Tenaga Kependidikan, status kepegawaian, dan penautan akun
             portal.
@@ -298,7 +516,7 @@ export default function ManajemenGtkPage() {
             type="button"
             onClick={() => void loadData(true)}
             disabled={loading || refreshing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-50 transition"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 min-h-[40px] rounded-xl border border-slate-200 bg-white text-slate-700 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-50 transition cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
             Muat Ulang
@@ -307,7 +525,7 @@ export default function ManajemenGtkPage() {
             <button
               type="button"
               onClick={openCreate}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-700 transition-colors shadow-sm"
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[40px] rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-700 transition-colors shadow-sm cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Tambah GTK
@@ -316,30 +534,14 @@ export default function ManajemenGtkPage() {
         </div>
       </div>
 
-      {message && (
-        <div
-          role={message.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl text-xs font-medium border flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${message.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-            }`}
-        >
-          <span className="break-words leading-relaxed">{message.text}</span>
-          <button
-            type="button"
-            onClick={() => setMessage(null)}
-            aria-label="Tutup pesan"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0 transition"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      <AkademikToast toast={toast} onDismiss={dismissToast} />
+
+      <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
 
       <GtkListSection
         stats={stats}
         loading={loading}
+        refreshing={refreshing}
         totalItemsCount={items.length}
         filteredCount={filtered.length}
         pagedItems={pagedItems}
@@ -351,8 +553,6 @@ export default function ManajemenGtkPage() {
         filterActive={filterActive}
         hasCustomFilter={hasCustomFilter}
         canManage={canManage}
-        confirmDeleteId={confirmDeleteId}
-        deletingId={deletingId}
         togglingId={togglingId}
         onSearchChange={(value) => {
           setSearch(value);
@@ -370,22 +570,38 @@ export default function ManajemenGtkPage() {
         onPageChange={setPage}
         onToggleStatus={(item) => void toggleStatus(item)}
         onOpenEdit={openEdit}
-        onConfirmDeleteChange={setConfirmDeleteId}
-        onDelete={(item) => void handleDelete(item)}
+        onRequestDelete={requestDelete}
       />
 
       {canManage && (
-        <GtkFormModal
-          open={modalOpen}
-          editingId={editingId}
-          form={form}
-          accounts={accounts}
-          saving={saving}
-          modalError={modalError}
-          onClose={() => setModalOpen(false)}
-          onFormChange={setForm}
-          onSubmit={handleSubmit}
-        />
+        <>
+          <GtkFormModal
+            open={modalOpen}
+            editingId={editingId}
+            form={form}
+            accounts={accounts}
+            saving={saving}
+            modalError={modalError}
+            onClose={() => {
+              if (!saving) setModalOpen(false);
+            }}
+            onFormChange={setForm}
+            onSubmit={handleSubmit}
+          />
+
+          <GtkDeleteModal
+            target={deleteTarget}
+            deleting={deleting}
+            error={deleteError}
+            onClose={() => {
+              if (!deleting) {
+                setDeleteTarget(null);
+                setDeleteError(null);
+              }
+            }}
+            onConfirm={() => void handleConfirmDelete()}
+          />
+        </>
       )}
     </div>
   );

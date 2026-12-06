@@ -13,6 +13,8 @@ export interface SchoolEvent {
   location: string | null;
   jtm_allocated: number;
   is_active: boolean;
+  created_by?: string | null;
+  created_at?: string | null;
 }
 
 export interface TeacherOpt {
@@ -29,10 +31,22 @@ export interface PicketAttOpt {
 
 export interface ConfirmationRow {
   id: string;
+  event_id?: string;
+  teacher_id?: string;
   event_date: string;
   confirmed_by_role: 'ADMIN' | 'GURU_PIKET';
-  event?: { title: string; jtm_allocated: number } | null;
-  teacher?: { full_name: string } | null;
+  notes?: string | null;
+  created_at?: string | null;
+  event?: {
+    id?: string;
+    title: string;
+    event_type?: 'RUTIN_MINGGUAN' | 'INSIDENTAL';
+    location?: string | null;
+    start_time?: string | null;
+    end_time?: string | null;
+    jtm_allocated: number;
+  } | null;
+  teacher?: { id?: string; full_name: string } | null;
 }
 
 export interface CeremonyRow {
@@ -42,8 +56,11 @@ export interface CeremonyRow {
   original_teacher_id: string | null;
   jtm_allocated: number;
   status: 'TERJADWAL' | 'TERLAKSANA' | 'DIBATALKAN';
+  notes?: string | null;
   substitution_reason: string | null;
   substituted_by_role: string | null;
+  substituted_at?: string | null;
+  confirmed_at?: string | null;
   teacher?: { full_name: string } | null;
   original_teacher?: { full_name: string } | null;
 }

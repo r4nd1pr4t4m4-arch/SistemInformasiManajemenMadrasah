@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -10,10 +10,12 @@ import {
   Link2,
   Loader2,
   Lock,
+  RotateCcw,
   Search,
   Unlock,
   X,
 } from 'lucide-react';
+import { AkademikModal } from '@/components/portal/akademik/akademik-ui';
 import { AlumniGraduationDocsModal } from './alumni-graduation-docs-modal';
 import {
   ALUMNI_GRADUATION_DOC_SHORT_LABELS,
@@ -27,17 +29,29 @@ import {
   type WorkspaceMessage,
 } from './types';
 
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = await res.json();
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+    return {};
+  } catch {
+    return {};
+  }
+}
+
 interface LulusanSectionProps {
   alumniStudents: AlumniStudent[];
   activeStudents: ActiveStudent[];
   accounts: ActiveAccount[];
   loading: boolean;
+  refreshing?: boolean;
   canManageLulusan: boolean;
   canManageGraduationDocs: boolean;
   graduateModalOpen: boolean;
   onCloseGraduateModal: () => void;
   onMessage: (message: WorkspaceMessage | null) => void;
   onReload: () => Promise<void>;
+  onAuthError?: (status: 401 | 403) => void;
 }
 
 export function LulusanSection({
@@ -45,12 +59,14 @@ export function LulusanSection({
   activeStudents,
   accounts,
   loading,
+  refreshing = false,
   canManageLulusan,
   canManageGraduationDocs,
   graduateModalOpen,
   onCloseGraduateModal,
   onMessage,
   onReload,
+  onAuthError,
 }: LulusanSectionProps) {
   const [search, setSearch] = useState('');
   const [yearFilter, setYearFilter] = useState<string>('ALL');
@@ -69,19 +85,18 @@ export function LulusanSection({
   const [linkModalStudent, setLinkModalStudent] = useState<AlumniStudent | null>(null);
   const [linkProfileId, setLinkProfileId] = useState('');
 
-  const anyModalOpen = graduateModalOpen || Boolean(linkModalStudent);
-  useEffect(() => {
-    if (!anyModalOpen) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !saving) {
-        setModalError(null);
-        onCloseGraduateModal();
-        setLinkModalStudent(null);
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [anyModalOpen, saving, onCloseGraduateModal]);
+  const savingRef = useRef(false);
+  const togglingRef = useRef(false);
+  const bulkRef = useRef(false);
+
+  const validStudentIdSet = useMemo(
+    () => new Set(alumniStudents.map((s) => s.id)),
+    [alumniStudents]
+  );
+  const validSelectedIds = useMemo(
+    () => selectedIds.filter((id) => validStudentIdSet.has(id)),
+    [selectedIds, validStudentIdSet]
+  );
 
   const graduationYears = useMemo(() => {
     const years = Array.from(
@@ -122,18 +137,20 @@ export function LulusanSection({
   );
 
   function closeGraduateModal() {
+    if (savingRef.current) return;
     setModalError(null);
     onCloseGraduateModal();
   }
 
   function closeLinkModal() {
+    if (savingRef.current) return;
     setModalError(null);
     setLinkModalStudent(null);
   }
 
   const pagedIds = useMemo(() => pagedLulusan.map((s) => s.id), [pagedLulusan]);
   const allPagedSelected =
-    pagedIds.length > 0 && pagedIds.every((id) => selectedIds.includes(id));
+    pagedIds.length > 0 && pagedIds.every((id) => validSelectedIds.includes(id));
 
   function toggleSelectOne(id: string) {
     setSelectedIds((prev) =>
@@ -150,7 +167,12 @@ export function LulusanSection({
   }
 
   async function handleToggleSingleAccess(student: AlumniStudent) {
-    if (!canManageGraduationDocs) return;
+    if (!canManageGraduationDocs) {
+      onMessage({ type: 'err', text: 'Anda tidak memiliki izin mengubah akses dokumen kelulusan.' });
+      return;
+    }
+    if (togglingRef.current) return;
+    togglingRef.current = true;
     setTogglingAccessId(student.id);
     onMessage(null);
     try {
@@ -164,16 +186,28 @@ export function LulusanSection({
           allowed: nextAllowed,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memperbarui izin akses.');
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        onAuthError?.(401);
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal memperbarui izin akses.'
+        );
+      }
       onMessage({
         type: 'ok',
         text: `Akses dokumen kelulusan ${student.full_name} berhasil ${nextAllowed ? 'dibuka' : 'dikunci'}.`,
       });
       await onReload();
     } catch (e) {
-      onMessage({ type: 'err', text: (e as Error).message });
+      onMessage({
+        type: 'err',
+        text: e instanceof Error ? e.message : 'Gagal memperbarui izin akses.',
+      });
     } finally {
+      togglingRef.current = false;
       setTogglingAccessId(null);
     }
   }
@@ -183,7 +217,12 @@ export function LulusanSection({
       | { mode: 'BULK_IDS'; student_ids: string[]; allowed: boolean }
       | { mode: 'BY_YEAR'; graduation_year: number; allowed: boolean }
   ) {
-    if (!canManageGraduationDocs) return;
+    if (!canManageGraduationDocs) {
+      onMessage({ type: 'err', text: 'Anda tidak memiliki izin mengubah akses dokumen kelulusan.' });
+      return;
+    }
+    if (bulkRef.current) return;
+    bulkRef.current = true;
     setBulkAccessLoading(true);
     onMessage(null);
     try {
@@ -192,28 +231,47 @@ export function LulusanSection({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memperbarui izin akses massal.');
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        onAuthError?.(401);
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal memperbarui izin akses massal.'
+        );
+      }
       if (payload.mode === 'BULK_IDS') {
         setSelectedIds([]);
       }
       onMessage({
         type: 'ok',
-        text: data.message || 'Izin akses dokumen kelulusan berhasil diperbarui.',
+        text:
+          typeof data.message === 'string'
+            ? data.message
+            : 'Izin akses dokumen kelulusan berhasil diperbarui.',
       });
       await onReload();
     } catch (e) {
-      onMessage({ type: 'err', text: (e as Error).message });
+      onMessage({
+        type: 'err',
+        text: e instanceof Error ? e.message : 'Gagal memperbarui izin akses massal.',
+      });
     } finally {
+      bulkRef.current = false;
       setBulkAccessLoading(false);
     }
   }
 
   async function handleGraduate(e: React.FormEvent) {
     e.preventDefault();
-    if (saving) return;
+    if (!canManageLulusan) {
+      setModalError('Akses ditolak. Peran Anda tidak memiliki izin meluluskan siswa.');
+      return;
+    }
+    if (savingRef.current) return;
 
-    const gradYearNum = Number(graduateYear);
+    const gradYearNum = Number(graduateYear.trim());
     if (!graduateStudentId) {
       setModalError('Pilih siswa aktif terlebih dahulu.');
       return;
@@ -223,6 +281,7 @@ export function LulusanSection({
       return;
     }
 
+    savingRef.current = true;
     setSaving(true);
     setModalError(null);
     onMessage(null);
@@ -236,22 +295,37 @@ export function LulusanSection({
           graduation_year: gradYearNum,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal meluluskan siswa.');
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        onCloseGraduateModal();
+        onAuthError?.(401);
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal meluluskan siswa.'
+        );
+      }
       onCloseGraduateModal();
       setGraduateStudentId('');
       onMessage({ type: 'ok', text: 'Siswa berhasil ditetapkan sebagai Alumni (LULUS).' });
       await onReload();
     } catch (e) {
-      setModalError((e as Error).message);
+      setModalError(e instanceof Error ? e.message : 'Gagal meluluskan siswa.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   async function handleSaveLink(e: React.FormEvent) {
     e.preventDefault();
-    if (!linkModalStudent || saving) return;
+    if (!canManageLulusan) {
+      setModalError('Akses ditolak. Peran Anda tidak memiliki izin menautkan akun alumni.');
+      return;
+    }
+    if (!linkModalStudent || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setModalError(null);
     onMessage(null);
@@ -265,14 +339,24 @@ export function LulusanSection({
           profile_id: linkProfileId || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menautkan akun alumni.');
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        setLinkModalStudent(null);
+        onAuthError?.(401);
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal menautkan akun alumni.'
+        );
+      }
       setLinkModalStudent(null);
       onMessage({ type: 'ok', text: 'Penautan akun alumni berhasil disimpan.' });
       await onReload();
     } catch (e) {
-      setModalError((e as Error).message);
+      setModalError(e instanceof Error ? e.message : 'Gagal menautkan akun alumni.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -336,13 +420,13 @@ export function LulusanSection({
         </div>
 
         {/* Toolbar Aksi Massal Izin Dokumen Kelulusan */}
-        {canManageGraduationDocs && (selectedIds.length > 0 || yearFilter !== 'ALL') && (
+        {canManageGraduationDocs && (validSelectedIds.length > 0 || yearFilter !== 'ALL') && (
           <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-2 text-indigo-950 font-semibold">
-              {selectedIds.length > 0 && (
-                <span>{selectedIds.length} alumni dipilih</span>
+              {validSelectedIds.length > 0 && (
+                <span>{validSelectedIds.length} alumni dipilih</span>
               )}
-              {selectedIds.length > 0 && yearFilter !== 'ALL' && (
+              {validSelectedIds.length > 0 && yearFilter !== 'ALL' && (
                 <span className="text-indigo-300">|</span>
               )}
               {yearFilter !== 'ALL' && (
@@ -350,7 +434,7 @@ export function LulusanSection({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {selectedIds.length > 0 && (
+              {validSelectedIds.length > 0 && (
                 <>
                   <button
                     type="button"
@@ -358,14 +442,14 @@ export function LulusanSection({
                     onClick={() =>
                       void handleBulkAccess({
                         mode: 'BULK_IDS',
-                        student_ids: selectedIds,
+                        student_ids: validSelectedIds,
                         allowed: true,
                       })
                     }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50 cursor-pointer"
                   >
                     <Unlock className="w-3.5 h-3.5" />
-                    Buka Akses Terpilih ({selectedIds.length})
+                    Buka Akses Terpilih ({validSelectedIds.length})
                   </button>
                   <button
                     type="button"
@@ -373,11 +457,11 @@ export function LulusanSection({
                     onClick={() =>
                       void handleBulkAccess({
                         mode: 'BULK_IDS',
-                        student_ids: selectedIds,
+                        student_ids: validSelectedIds,
                         allowed: false,
                       })
                     }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold disabled:opacity-50 cursor-pointer"
                   >
                     <Lock className="w-3.5 h-3.5" />
                     Kunci Akses Terpilih
@@ -385,7 +469,7 @@ export function LulusanSection({
                   <button
                     type="button"
                     onClick={() => setSelectedIds([])}
-                    className="px-2 py-1.5 rounded-lg text-slate-600 hover:bg-white/80 font-semibold"
+                    className="px-2.5 py-1.5 min-h-[34px] rounded-lg text-slate-600 hover:bg-white/80 font-semibold cursor-pointer"
                   >
                     Batal Pilih
                   </button>
@@ -435,13 +519,30 @@ export function LulusanSection({
             Memuat data alumni...
           </div>
         ) : pagedLulusan.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-400">
-            {alumniStudents.length === 0
-              ? 'Belum ada siswa berstatus LULUS.'
-              : 'Tidak ada data lulusan yang cocok dengan pencarian.'}
+          <div className="py-10 text-center space-y-2.5">
+            <p className="text-sm text-slate-500">
+              {alumniStudents.length === 0
+                ? 'Belum ada siswa berstatus LULUS.'
+                : 'Tidak ada data lulusan yang cocok dengan pencarian.'}
+            </p>
+            {(Boolean(search.trim()) || yearFilter !== 'ALL') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setYearFilter('ALL');
+                  setSelectedIds([]);
+                  setPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset Filter
+              </button>
+            )}
           </div>
         ) : (
-          <>
+          <div className={`transition-opacity ${refreshing ? 'opacity-60 pointer-events-none' : ''}`}>
             {/* Mobile Cards for Lulusan */}
             <div className="md:hidden space-y-3">
               {pagedLulusan.map((item) => (
@@ -734,7 +835,7 @@ export function LulusanSection({
                 </tbody>
               </table>
             </div>
-          </>
+          </div>
         )}
 
         {!loading && activeCount > PAGE_SIZE && (
@@ -749,7 +850,7 @@ export function LulusanSection({
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={currentPage <= 1}
                 aria-label="Halaman sebelumnya"
-                className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition"
+                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -761,7 +862,7 @@ export function LulusanSection({
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                 disabled={currentPage >= totalPages}
                 aria-label="Halaman berikutnya"
-                className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition"
+                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -770,136 +871,94 @@ export function LulusanSection({
         )}
       </div>
 
-      {graduateModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="graduate-modal-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !saving) {
-              closeGraduateModal();
-            }
-          }}
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
-        >
-          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h2 id="graduate-modal-title" className="text-lg font-bold text-slate-900">
-                Tetapkan Siswa sebagai Alumni
-              </h2>
+      <AkademikModal
+        open={canManageLulusan && graduateModalOpen}
+        onClose={closeGraduateModal}
+        disableClose={saving}
+        title="Tetapkan Siswa sebagai Alumni"
+      >
+        <div className="space-y-4">
+          {modalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span className="break-words">{modalError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleGraduate} className="space-y-4 text-sm">
+            <div>
+              <label
+                htmlFor="grad-student"
+                className="block text-xs font-semibold text-slate-600 mb-1"
+              >
+                Pilih Siswa Aktif *
+              </label>
+              <select
+                id="grad-student"
+                required
+                value={graduateStudentId}
+                onChange={(e) => setGraduateStudentId(e.target.value)}
+                className="w-full min-w-0 min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+              >
+                <option value="">-- Pilih Siswa --</option>
+                {activeStudents.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.full_name} {s.nis ? `(NIS: ${s.nis})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="grad-year"
+                className="block text-xs font-semibold text-slate-600 mb-1"
+              >
+                Tahun Lulus *
+              </label>
+              <input
+                id="grad-year"
+                required
+                min={1980}
+                max={2100}
+                type="number"
+                value={graduateYear}
+                onChange={(e) => setGraduateYear(e.target.value)}
+                className="w-full min-w-0 min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
               <button
                 type="button"
                 disabled={saving}
                 onClick={closeGraduateModal}
-                aria-label="Tutup modal"
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-40 transition"
+                className="px-4 py-2 min-h-[38px] rounded-xl border border-slate-200 text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                Batal
               </button>
-            </div>
-
-            {modalError && (
-              <div
-                role="alert"
-                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
-              >
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <span className="break-words">{modalError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleGraduate} className="space-y-4 text-sm">
-              <div>
-                <label
-                  htmlFor="grad-student"
-                  className="block text-xs font-semibold text-slate-600 mb-1"
-                >
-                  Pilih Siswa Aktif *
-                </label>
-                <select
-                  id="grad-student"
-                  required
-                  value={graduateStudentId}
-                  onChange={(e) => setGraduateStudentId(e.target.value)}
-                  className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
-                >
-                  <option value="">-- Pilih Siswa --</option>
-                  {activeStudents.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.full_name} {s.nis ? `(NIS: ${s.nis})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label
-                  htmlFor="grad-year"
-                  className="block text-xs font-semibold text-slate-600 mb-1"
-                >
-                  Tahun Lulus *
-                </label>
-                <input
-                  id="grad-year"
-                  required
-                  min={1980}
-                  max={2100}
-                  type="number"
-                  value={graduateYear}
-                  onChange={(e) => setGraduateYear(e.target.value)}
-                  className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={closeGraduateModal}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 disabled:opacity-40 transition"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 transition"
-                >
-                  {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                  {saving ? 'Memproses...' : 'Luluskan'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {linkModalStudent && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="link-modal-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !saving) {
-              closeLinkModal();
-            }
-          }}
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
-        >
-          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h2 id="link-modal-title" className="text-lg font-bold text-slate-900">
-                Tautkan Akun Alumni
-              </h2>
               <button
-                type="button"
+                type="submit"
                 disabled={saving}
-                onClick={closeLinkModal}
-                aria-label="Tutup modal"
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-40 transition"
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                {saving ? 'Memproses...' : 'Luluskan'}
               </button>
             </div>
+          </form>
+        </div>
+      </AkademikModal>
 
+      <AkademikModal
+        open={canManageLulusan && Boolean(linkModalStudent)}
+        onClose={closeLinkModal}
+        disableClose={saving}
+        title="Tautkan Akun Alumni"
+      >
+        {linkModalStudent && (
+          <div className="space-y-4">
             {modalError && (
               <div
                 role="alert"
@@ -926,7 +985,7 @@ export function LulusanSection({
                   id="link-profile"
                   value={linkProfileId}
                   onChange={(e) => setLinkProfileId(e.target.value)}
-                  className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  className="w-full min-w-0 min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
                 >
                   <option value="">-- Lepas Tautan --</option>
                   {accounts.map((acc) => (
@@ -936,19 +995,19 @@ export function LulusanSection({
                   ))}
                 </select>
               </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   disabled={saving}
                   onClick={closeLinkModal}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 disabled:opacity-40 transition"
+                  className="px-4 py-2 min-h-[38px] rounded-xl border border-slate-200 text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 transition"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer"
                 >
                   {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                   {saving ? 'Menyimpan...' : 'Simpan'}
@@ -956,13 +1015,15 @@ export function LulusanSection({
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </AkademikModal>
+
       <AlumniGraduationDocsModal
         student={docsModalStudent}
         canManage={canManageGraduationDocs}
         onClose={() => setDocsModalStudent(null)}
         onChanged={onReload}
+        onAuthError={onAuthError}
       />
     </>
   );

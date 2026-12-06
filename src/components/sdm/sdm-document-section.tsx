@@ -1,7 +1,8 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ExternalLink,
   FileText,
@@ -11,8 +12,9 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
+import { AkademikModal } from '@/components/portal/akademik/akademik-ui';
 import { FieldReviewControl } from '@/components/sdm/biodata-reviews/field-review-control';
 import {
   buildReviewMap,
@@ -63,6 +65,8 @@ export function SdmDocumentSection({
   supportsVerification = false,
   allowSelfManage = false,
   readOnly = false,
+  canManageOverride,
+  onAuthError,
   reviews = [],
   canReview = false,
   onReviewSaved,
@@ -76,13 +80,19 @@ export function SdmDocumentSection({
   supportsVerification?: boolean;
   allowSelfManage?: boolean;
   readOnly?: boolean;
+  canManageOverride?: boolean;
+  onAuthError?: (status: 401 | 403) => void;
   reviews?: BiodataReviewItem[];
   canReview?: boolean;
   onReviewSaved?: (reviewId?: string) => void;
   onNotifyToast?: (type: 'ok' | 'err', text: string) => void;
 }) {
   const { hasPermission } = usePortalSession();
-  const canManage = !readOnly && (hasPermission(PERMISSIONS.SDM_MANAGE) || allowSelfManage);
+  const baseCanManage =
+    canManageOverride !== undefined
+      ? canManageOverride
+      : hasPermission(PERMISSIONS.SDM_MANAGE) || allowSelfManage;
+  const canManage = !readOnly && baseCanManage;
   const reviewMap = useMemo(() => buildReviewMap(reviews), [reviews]);
   const reviewableEntityType =
     entityType === 'GTK' || entityType === 'ORANG_TUA' || entityType === 'SISWA'
@@ -93,10 +103,27 @@ export function SdmDocumentSection({
   const [docNumber, setDocNumber] = useState('');
   const [uploading, setUploading] = useState(false);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SdmDocumentItem | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const uploadingRef = useRef(false);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => {
+      setMessage(null);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [message]);
+
   async function handleUpload(file: File) {
+    if (!canManage) {
+      setMessage({ type: 'err', text: 'Anda tidak memiliki izin mengunggah dokumen.' });
+      return;
+    }
+    if (uploadingRef.current) return;
     if (file.type && !ALLOWED_MIME_TYPES.has(file.type)) {
       setMessage({ type: 'err', text: 'Format file harus JPG, PNG, WEBP, atau PDF.' });
       return;
@@ -105,6 +132,7 @@ export function SdmDocumentSection({
       setMessage({ type: 'err', text: 'Ukuran file maksimal 5 MB.' });
       return;
     }
+    uploadingRef.current = true;
     setUploading(true);
     setMessage(null);
     try {
@@ -121,20 +149,35 @@ export function SdmDocumentSection({
         body: fd,
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        onAuthError?.(401);
+        throw new Error('Sesi login telah berakhir. Silakan masuk kembali.');
+      }
+      if (res.status === 403) {
+        onAuthError?.(403);
+        throw new Error(data.error || 'Anda tidak memiliki izin mengunggah dokumen.');
+      }
       if (!res.ok) throw new Error(data.error || 'Gagal mengunggah dokumen.');
       setDocTitle('');
       setDocNumber('');
       setMessage({ type: 'ok', text: `Dokumen "${file.name}" berhasil diunggah.` });
       await onRefresh();
     } catch (e) {
-      setMessage({ type: 'err', text: (e as Error).message });
+      setMessage({ type: 'err', text: e instanceof Error ? e.message : 'Gagal mengunggah dokumen.' });
     } finally {
+      uploadingRef.current = false;
       setUploading(false);
     }
   }
 
   async function handleVerify(docId: string, status: 'TERVERIFIKASI' | 'DITOLAK') {
-    if (busyDocId) return;
+    if (!canManage || !supportsVerification) {
+      setMessage({ type: 'err', text: 'Anda tidak memiliki izin memverifikasi dokumen.' });
+      return;
+    }
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusyDocId(docId);
     try {
       const res = await fetch('/api/sdm/documents', {
@@ -143,31 +186,64 @@ export function SdmDocumentSection({
         body: JSON.stringify({ id: docId, verification_status: status }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        onAuthError?.(401);
+        throw new Error('Sesi login telah berakhir. Silakan masuk kembali.');
+      }
+      if (res.status === 403) {
+        onAuthError?.(403);
+        throw new Error(data.error || 'Anda tidak memiliki izin memperbarui verifikasi dokumen.');
+      }
       if (!res.ok) throw new Error(data.error || 'Gagal memperbarui status verifikasi.');
       await onRefresh();
     } catch (e) {
-      setMessage({ type: 'err', text: (e as Error).message });
+      setMessage({
+        type: 'err',
+        text: e instanceof Error ? e.message : 'Gagal memperbarui status verifikasi.',
+      });
     } finally {
+      busyRef.current = false;
       setBusyDocId(null);
     }
   }
 
-  async function handleDelete(doc: SdmDocumentItem) {
-    if (busyDocId) return;
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    if (!canManage) {
+      setDeleteError('Anda tidak memiliki izin menghapus dokumen.');
+      return;
+    }
+    if (busyRef.current) return;
+    const doc = deleteTarget;
+    busyRef.current = true;
     setBusyDocId(doc.id);
+    setDeleteError(null);
     try {
       const res = await fetch(
-        `/api/sdm/documents?entity_type=${entityType}&id=${doc.id}`,
+        `/api/sdm/documents?entity_type=${encodeURIComponent(entityType)}&id=${encodeURIComponent(doc.id)}`,
         { method: 'DELETE' }
       );
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        clearPortalSessionCache();
+        setDeleteTarget(null);
+        onAuthError?.(401);
+        return;
+      }
+      if (res.status === 403) {
+        onAuthError?.(403);
+        setDeleteError(data.error || 'Anda tidak memiliki izin menghapus dokumen.');
+        return;
+      }
       if (!res.ok) throw new Error(data.error || 'Gagal menghapus dokumen.');
-      setConfirmDeleteId(null);
+      setDeleteTarget(null);
       setMessage({ type: 'ok', text: `Dokumen "${doc.file_name}" dihapus.` });
       await onRefresh();
     } catch (e) {
-      setMessage({ type: 'err', text: (e as Error).message });
+      setDeleteError(e instanceof Error ? e.message : 'Gagal menghapus dokumen.');
     } finally {
+      busyRef.current = false;
       setBusyDocId(null);
     }
   }
@@ -246,7 +322,7 @@ export function SdmDocumentSection({
         />
 
         <label
-          className={`min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold transition ${
+          className={`min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold transition focus-within:ring-2 focus-within:ring-emerald-500/40 focus-within:ring-offset-1 ${
             uploading
               ? 'opacity-60 pointer-events-none'
               : 'hover:bg-emerald-700 cursor-pointer shadow-xs'
@@ -267,10 +343,10 @@ export function SdmDocumentSection({
             disabled={uploading}
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) handleUpload(f);
+              if (f) void handleUpload(f);
               e.target.value = '';
             }}
-            className="hidden"
+            className="sr-only"
           />
         </label>
       </div>
@@ -364,40 +440,21 @@ export function SdmDocumentSection({
                   >
                     <ExternalLink className="w-4 h-4" />
                   </a>
-                  {canManage &&
-                    (confirmDeleteId === doc.id ? (
-                      <>
-                        <button
-                          type="button"
-                          aria-busy={busyDocId === doc.id || undefined}
-                          disabled={busyDocId === doc.id}
-                          onClick={() => handleDelete(doc)}
-                          className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold disabled:opacity-50 inline-flex items-center gap-1 transition"
-                        >
-                          {busyDocId === doc.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                          Hapus
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyDocId === doc.id}
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-semibold transition"
-                        >
-                          Batal
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={Boolean(busyDocId)}
-                        onClick={() => setConfirmDeleteId(doc.id)}
-                        className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition"
-                        title="Hapus"
-                        aria-label={`Hapus ${doc.file_name}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    ))}
+                  {canManage && (
+                    <button
+                      type="button"
+                      disabled={Boolean(busyDocId)}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeleteTarget(doc);
+                      }}
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition cursor-pointer"
+                      title="Hapus"
+                      aria-label={`Hapus ${doc.file_name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -453,6 +510,68 @@ export function SdmDocumentSection({
           </div>
         </div>
       )}
+      <AkademikModal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!busyDocId) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+        disableClose={Boolean(busyDocId)}
+        title="Hapus Dokumen?"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            {deleteError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="break-words">{deleteError}</span>
+              </div>
+            )}
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-rose-600" />
+              </div>
+              <div className="min-w-0 text-sm text-slate-600 leading-relaxed">
+                <p>
+                  Dokumen{' '}
+                  <strong className="text-slate-900 break-all">{deleteTarget.file_name}</strong>{' '}
+                  akan dihapus permanen.
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Tindakan ini tidak dapat dibatalkan.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={Boolean(busyDocId)}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
+                className="px-4 py-2 min-h-[38px] rounded-xl border border-slate-200 text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(busyDocId)}
+                onClick={() => void handleConfirmDelete()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-rose-600 text-white text-xs sm:text-sm font-semibold hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer"
+              >
+                {Boolean(busyDocId) && <Loader2 className="w-4 h-4 animate-spin" />}
+                {Boolean(busyDocId) ? 'Menghapus...' : 'Ya, Hapus'}
+              </button>
+            </div>
+          </div>
+        )}
+      </AkademikModal>
     </div>
   );
 }

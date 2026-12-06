@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -9,11 +9,14 @@ import {
   Download,
   Edit3,
   Loader2,
+  RotateCcw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { AkademikModal } from '@/components/portal/akademik/akademik-ui';
 import { AlumniHistoryModal } from './alumni-history-modal';
 import {
   ACTIVITY_LABELS,
@@ -34,6 +37,16 @@ import {
   isContinuingStudyActivity,
 } from '@/lib/alumni/education-level';
 
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = await res.json();
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+    return {};
+  } catch {
+    return {};
+  }
+}
+
 interface TracerFormModalProps {
   editingTracer: AlumniTracer | null;
   alumniStudents: AlumniStudent[];
@@ -41,6 +54,7 @@ interface TracerFormModalProps {
   onClose: () => void;
   onMessage: (message: WorkspaceMessage | null) => void;
   onReload: () => Promise<void>;
+  onAuthError?: (status: 401 | 403) => void;
 }
 
 function buildInitialTracerForm(item: AlumniTracer | null, educationLevel: string): TracerFormState {
@@ -76,6 +90,7 @@ function TracerFormModal({
   onClose,
   onMessage,
   onReload,
+  onAuthError,
 }: TracerFormModalProps) {
   const editingTracerId = editingTracer?.id ?? null;
   const [tracerForm, setTracerForm] = useState<TracerFormState>(() =>
@@ -89,22 +104,39 @@ function TracerFormModal({
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
+  const containerRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  const savingRef = useRef(false);
+
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useFocusTrap(containerRef, true);
+
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !saving) {
-        onClose();
+      if (e.key === 'Escape' && !savingRef.current) {
+        e.preventDefault();
+        onCloseRef.current();
       }
     }
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saving, onClose]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   async function handleSubmitTracer(e: React.FormEvent) {
     e.preventDefault();
-    if (saving) return;
+    if (savingRef.current) return;
 
     const trimmedName = tracerForm.full_name.trim();
-    const gradYearNum = Number(tracerForm.graduation_year);
+    const gradYearNum = Number(tracerForm.graduation_year.trim());
     if (trimmedName.length < 2) {
       setModalError('Nama lengkap alumni minimal 2 karakter.');
       return;
@@ -114,6 +146,7 @@ function TracerFormModal({
       return;
     }
 
+    savingRef.current = true;
     setSaving(true);
     setModalError(null);
     onMessage(null);
@@ -139,8 +172,17 @@ function TracerFormModal({
           graduation_year: gradYearNum,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menyimpan tracer alumni.');
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        onClose();
+        onAuthError?.(401);
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal menyimpan tracer alumni.'
+        );
+      }
       onClose();
       onMessage({
         type: 'ok',
@@ -150,8 +192,9 @@ function TracerFormModal({
       });
       await onReload();
     } catch (e) {
-      setModalError((e as Error).message);
+      setModalError(e instanceof Error ? e.message : 'Gagal menyimpan tracer alumni.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -168,9 +211,12 @@ function TracerFormModal({
       }}
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
     >
-      <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-          <h2 id="tracer-modal-title" className="text-lg font-bold text-slate-900">
+      <div
+        ref={containerRef}
+        className="bg-white rounded-2xl max-w-2xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-xl"
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 sm:px-6 shrink-0">
+          <h2 id="tracer-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
             {editingTracerId ? 'Edit Tracer Alumni' : 'Tambah Tracer Alumni'}
           </h2>
           <button
@@ -178,26 +224,25 @@ function TracerFormModal({
             disabled={saving}
             onClick={onClose}
             aria-label="Tutup modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-40 transition"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 transition cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {modalError && (
-          <div
-            role="alert"
-            className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
-          >
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-            <span className="break-words">{modalError}</span>
-          </div>
-        )}
+        <form onSubmit={handleSubmitTracer} className="flex flex-col flex-1 min-h-0">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 space-y-4">
+            {modalError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="break-words">{modalError}</span>
+              </div>
+            )}
 
-        <form
-          onSubmit={handleSubmitTracer}
-          className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 text-sm"
-        >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 text-sm">
           <div>
             <label
               htmlFor="tracer-name"
@@ -463,19 +508,22 @@ function TracerFormModal({
               <span>Tampilkan di Direktori Publik Alumni</span>
             </label>
           </div>
-          <div className="sm:col-span-2 flex justify-end gap-2 pt-3 border-t border-slate-100">
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 px-5 py-3.5 sm:px-6 border-t border-slate-200 bg-slate-50/60 shrink-0">
             <button
               type="button"
               disabled={saving}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 disabled:opacity-40 transition"
+              className="px-4 py-2 min-h-[38px] rounded-xl border border-slate-200 bg-white text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 transition"
+              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
               {saving ? 'Menyimpan...' : 'Simpan Data'}
@@ -492,11 +540,13 @@ interface TracerSectionProps {
   alumniStudents: AlumniStudent[];
   educationLevel?: string;
   loading: boolean;
+  refreshing?: boolean;
   canManageTracer: boolean;
   createModalOpen: boolean;
   onCloseCreateModal: () => void;
   onMessage: (message: WorkspaceMessage | null) => void;
   onReload: () => Promise<void>;
+  onAuthError?: (status: 401 | 403) => void;
 }
 
 export function TracerSection({
@@ -504,11 +554,13 @@ export function TracerSection({
   alumniStudents,
   educationLevel = 'MA',
   loading,
+  refreshing = false,
   canManageTracer,
   createModalOpen,
   onCloseCreateModal,
   onMessage,
   onReload,
+  onAuthError,
 }: TracerSectionProps) {
   const [search, setSearch] = useState('');
   const [activityFilter, setActivityFilter] = useState<
@@ -522,8 +574,12 @@ export function TracerSection({
 
   const [editingTracer, setEditingTracer] = useState<AlumniTracer | null>(null);
   const [historyTracer, setHistoryTracer] = useState<AlumniTracer | null>(null);
-  const [deletingTracerId, setDeletingTracerId] = useState<string | null>(null);
-  const [confirmDeleteTracerId, setConfirmDeleteTracerId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AlumniTracer | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const verifyingRef = useRef(false);
+  const deletingRef = useRef(false);
 
   const filteredTracers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -612,7 +668,12 @@ export function TracerSection({
     item: AlumniTracer,
     status: 'APPROVED' | 'REJECTED'
   ) {
-    if (verifyingId) return;
+    if (!canManageTracer) {
+      onMessage({ type: 'err', text: 'Anda tidak memiliki izin memverifikasi data tracer.' });
+      return;
+    }
+    if (verifyingRef.current) return;
+    verifyingRef.current = true;
     setVerifyingId(item.id);
     try {
       const res = await fetch('/api/layanan/alumni', {
@@ -620,8 +681,16 @@ export function TracerSection({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: item.id, verification_status: status }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memverifikasi data tracer.');
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        onAuthError?.(401);
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal memverifikasi data tracer.'
+        );
+      }
       onMessage({
         type: 'ok',
         text:
@@ -631,8 +700,12 @@ export function TracerSection({
       });
       await onReload();
     } catch (e) {
-      onMessage({ type: 'err', text: (e as Error).message });
+      onMessage({
+        type: 'err',
+        text: e instanceof Error ? e.message : 'Gagal memverifikasi data tracer.',
+      });
     } finally {
+      verifyingRef.current = false;
       setVerifyingId(null);
     }
   }
@@ -652,22 +725,42 @@ export function TracerSection({
     onCloseCreateModal();
   }
 
-  async function handleDeleteTracer(item: AlumniTracer) {
-    if (deletingTracerId) return;
-    setDeletingTracerId(item.id);
+  async function handleConfirmDeleteTracer() {
+    if (!deleteTarget) return;
+    if (!canManageTracer) {
+      setDeleteError('Anda tidak memiliki izin menghapus data tracer.');
+      return;
+    }
+    if (deletingRef.current) return;
+
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError(null);
+    const target = deleteTarget;
     try {
-      const res = await fetch(`/api/sdm?scope=alumni-tracer&id=${item.id}`, {
-        method: 'DELETE',
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menghapus data tracer.');
-      setConfirmDeleteTracerId(null);
-      onMessage({ type: 'ok', text: `Data tracer ${item.full_name} berhasil dihapus.` });
+      const res = await fetch(
+        `/api/sdm?scope=alumni-tracer&id=${encodeURIComponent(target.id)}`,
+        { method: 'DELETE' }
+      );
+      const data = await parseJsonSafe(res);
+      if (res.status === 401) {
+        setDeleteTarget(null);
+        onAuthError?.(401);
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === 'string' ? data.error : 'Gagal menghapus data tracer.'
+        );
+      }
+      setDeleteTarget(null);
+      onMessage({ type: 'ok', text: `Data tracer ${target.full_name} berhasil dihapus.` });
       await onReload();
     } catch (e) {
-      onMessage({ type: 'err', text: (e as Error).message });
+      setDeleteError(e instanceof Error ? e.message : 'Gagal menghapus data tracer.');
     } finally {
-      setDeletingTracerId(null);
+      deletingRef.current = false;
+      setDeleting(false);
     }
   }
 
@@ -813,123 +906,118 @@ export function TracerSection({
             Memuat tracer study...
           </div>
         ) : pagedTracers.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-400">
-            {tracers.length === 0
-              ? 'Belum ada data tracer study alumni.'
-              : 'Tidak ada data tracer study yang cocok dengan pencarian.'}
+          <div className="py-10 text-center space-y-2.5">
+            <p className="text-sm text-slate-500">
+              {tracers.length === 0
+                ? 'Belum ada data tracer study alumni.'
+                : 'Tidak ada data tracer study yang cocok dengan pencarian.'}
+            </p>
+            {(Boolean(search.trim()) ||
+              activityFilter !== 'ALL' ||
+              verificationFilter !== 'ALL') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setActivityFilter('ALL');
+                  setVerificationFilter('ALL');
+                  setPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset Filter
+              </button>
+            )}
           </div>
         ) : (
-          <>
+          <div className={`transition-opacity ${refreshing ? 'opacity-60 pointer-events-none' : ''}`}>
             {/* Mobile Cards for Tracer */}
             <div className="md:hidden space-y-3">
-              {pagedTracers.map((item) => {
-                const isConfirming = confirmDeleteTracerId === item.id;
-                const isDeleting = deletingTracerId === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    className="rounded-2xl border border-slate-200/90 bg-slate-50/40 p-3.5 space-y-2.5 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="font-bold text-sm text-slate-900 break-words">
-                          {item.full_name}
-                        </p>
-                        <p className="text-slate-500 mt-0.5">
-                          Angkatan {item.graduation_year} · {item.city || '-'}
-                        </p>
-                      </div>
-                      <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-semibold">
-                        {ACTIVITY_LABELS[item.current_activity]}
-                      </span>
-                    </div>
-
-                    <div className="bg-white rounded-xl p-2 border border-slate-100 text-[11px] text-slate-600 space-y-0.5">
-                      <p className="font-medium text-slate-800 break-words">
-                        {item.institution_or_company || '-'}
+              {pagedTracers.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200/90 bg-slate-50/40 p-3.5 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm text-slate-900 break-words">
+                        {item.full_name}
                       </p>
-                      <p className="text-slate-400 break-words">
-                        {item.major_or_position || '-'}
+                      <p className="text-slate-500 mt-0.5">
+                        Angkatan {item.graduation_year} · {item.city || '-'}
                       </p>
                     </div>
+                    <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-semibold">
+                      {ACTIVITY_LABELS[item.current_activity]}
+                    </span>
+                  </div>
 
+                  <div className="bg-white rounded-xl p-2 border border-slate-100 text-[11px] text-slate-600 space-y-0.5">
+                    <p className="font-medium text-slate-800 break-words">
+                      {item.institution_or_company || '-'}
+                    </p>
+                    <p className="text-slate-400 break-words">
+                      {item.major_or_position || '-'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1.5 border-t border-slate-200/70">
+                    {canManageTracer && item.verification_status === 'PENDING_VERIFICATION' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={verifyingId === item.id}
+                          onClick={() => void handleVerifyTracer(item, 'APPROVED')}
+                          className="px-3 py-1.5 min-h-[34px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold disabled:opacity-50 transition cursor-pointer"
+                        >
+                          Setujui
+                        </button>
+                        <button
+                          type="button"
+                          disabled={verifyingId === item.id}
+                          onClick={() => void handleVerifyTracer(item, 'REJECTED')}
+                          className="px-3 py-1.5 min-h-[34px] rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold disabled:opacity-50 transition cursor-pointer"
+                        >
+                          Tolak
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setHistoryTracer(item)}
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-sky-700 bg-white border border-sky-200 hover:bg-sky-50 transition cursor-pointer"
+                      aria-label={`Riwayat ${item.full_name}`}
+                      title="Riwayat Multi-Tahap"
+                    >
+                      <Clock className="w-4 h-4" />
+                    </button>
                     {canManageTracer && (
-                      <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-200/70">
-                        {item.verification_status === 'PENDING_VERIFICATION' && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={verifyingId === item.id}
-                              onClick={() => void handleVerifyTracer(item, 'APPROVED')}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold"
-                            >
-                              Setujui
-                            </button>
-                            <button
-                              type="button"
-                              disabled={verifyingId === item.id}
-                              onClick={() => void handleVerifyTracer(item, 'REJECTED')}
-                              className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold"
-                            >
-                              Tolak
-                            </button>
-                          </>
-                        )}
-                        {isConfirming ? (
-                          <>
-                            <button
-                              type="button"
-                              aria-busy={isDeleting || undefined}
-                              disabled={isDeleting}
-                              onClick={() => void handleDeleteTracer(item)}
-                              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold disabled:opacity-50 inline-flex items-center gap-1 transition"
-                            >
-                              {isDeleting && <Loader2 className="w-3 h-3 animate-spin" />}
-                              Hapus
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isDeleting}
-                              onClick={() => setConfirmDeleteTracerId(null)}
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition"
-                            >
-                              Batal
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setHistoryTracer(item)}
-                              className="p-1.5 rounded-lg text-sky-700 bg-white border border-sky-200 hover:bg-sky-50"
-                              aria-label={`Riwayat ${item.full_name}`}
-                              title="Riwayat Multi-Tahap"
-                            >
-                              <Clock className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingTracer(item)}
-                              className="p-1.5 rounded-lg text-slate-600 bg-white border border-slate-200 hover:bg-slate-100"
-                              aria-label={`Edit ${item.full_name}`}
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteTracerId(item.id)}
-                              className="p-1.5 rounded-lg text-rose-600 bg-white border border-rose-200 hover:bg-rose-50"
-                              aria-label={`Hapus ${item.full_name}`}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
-                        )}
-                      </div>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setEditingTracer(item)}
+                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 transition cursor-pointer"
+                          aria-label={`Edit ${item.full_name}`}
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget(item);
+                          }}
+                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-rose-600 bg-white border border-rose-200 hover:bg-rose-50 transition cursor-pointer"
+                          aria-label={`Hapus ${item.full_name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
                     )}
                   </div>
-                );
-              })}
+                </div>
+              ))}
             </div>
 
             {/* Desktop Table for Tracer */}
@@ -945,111 +1033,88 @@ export function TracerSection({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {pagedTracers.map((item) => {
-                    const isConfirming = confirmDeleteTracerId === item.id;
-                    const isDeleting = deletingTracerId === item.id;
-                    return (
-                      <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3 px-3">
-                          <p className="font-semibold text-slate-900">{item.full_name}</p>
-                          <p className="text-xs text-slate-500">{item.city || '-'}</p>
-                        </td>
-                        <td className="py-3 px-3 font-semibold text-slate-700 tabular-nums">
-                          {item.graduation_year}
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className="inline-flex px-2 py-0.5 rounded-md text-xs font-semibold bg-blue-50 text-blue-700">
-                            {ACTIVITY_LABELS[item.current_activity]}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-xs text-slate-700">
-                          <p className="font-medium">{item.institution_or_company || '-'}</p>
-                          <p className="text-slate-400">{item.major_or_position || '-'}</p>
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          {canManageTracer && (
-                            <div className="inline-flex items-center gap-1">
-                              {item.verification_status === 'PENDING_VERIFICATION' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={verifyingId === item.id}
-                                    onClick={() => void handleVerifyTracer(item, 'APPROVED')}
-                                    className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold"
-                                  >
-                                    Setujui
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={verifyingId === item.id}
-                                    onClick={() => void handleVerifyTracer(item, 'REJECTED')}
-                                    className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold"
-                                  >
-                                    Tolak
-                                  </button>
-                                </>
-                              )}
+                  {pagedTracers.map((item) => (
+                    <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="py-3 px-3">
+                        <p className="font-semibold text-slate-900">{item.full_name}</p>
+                        <p className="text-xs text-slate-500">{item.city || '-'}</p>
+                      </td>
+                      <td className="py-3 px-3 font-semibold text-slate-700 tabular-nums">
+                        {item.graduation_year}
+                      </td>
+                      <td className="py-3 px-3">
+                        <span className="inline-flex px-2 py-0.5 rounded-md text-xs font-semibold bg-blue-50 text-blue-700">
+                          {ACTIVITY_LABELS[item.current_activity]}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-xs text-slate-700">
+                        <p className="font-medium">{item.institution_or_company || '-'}</p>
+                        <p className="text-slate-400">{item.major_or_position || '-'}</p>
+                      </td>
+                      <td className="py-3 px-3 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {canManageTracer && item.verification_status === 'PENDING_VERIFICATION' && (
+                            <>
                               <button
                                 type="button"
-                                onClick={() => setHistoryTracer(item)}
-                                className="p-1.5 rounded-lg text-sky-700 hover:bg-sky-50 transition"
-                                aria-label={`Riwayat ${item.full_name}`}
-                                title="Riwayat Multi-Tahap"
+                                disabled={verifyingId === item.id}
+                                onClick={() => void handleVerifyTracer(item, 'APPROVED')}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold disabled:opacity-50 transition cursor-pointer"
                               >
-                                <Clock className="w-4 h-4" />
+                                Setujui
                               </button>
-                              {isConfirming ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={isDeleting}
-                                    onClick={() => void handleDeleteTracer(item)}
-                                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1 transition"
-                                  >
-                                    {isDeleting && <Loader2 className="w-3 h-3 animate-spin" />}
-                                    Hapus
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isDeleting}
-                                    onClick={() => setConfirmDeleteTracerId(null)}
-                                    className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs transition"
-                                  >
-                                    Batal
-                                  </button>
-                                </>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingTracer(item)}
-                                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 transition"
-                                    title="Edit"
-                                    aria-label={`Edit ${item.full_name}`}
-                                  >
-                                    <Edit3 className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteTracerId(item.id)}
-                                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 transition"
-                                    title="Hapus"
-                                    aria-label={`Hapus ${item.full_name}`}
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
+                              <button
+                                type="button"
+                                disabled={verifyingId === item.id}
+                                onClick={() => void handleVerifyTracer(item, 'REJECTED')}
+                                className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold disabled:opacity-50 transition cursor-pointer"
+                              >
+                                Tolak
+                              </button>
+                            </>
                           )}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                          <button
+                            type="button"
+                            onClick={() => setHistoryTracer(item)}
+                            className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-sky-700 hover:bg-sky-50 transition cursor-pointer"
+                            aria-label={`Riwayat ${item.full_name}`}
+                            title="Riwayat Multi-Tahap"
+                          >
+                            <Clock className="w-4 h-4" />
+                          </button>
+                          {canManageTracer && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setEditingTracer(item)}
+                                className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 transition cursor-pointer"
+                                title="Edit"
+                                aria-label={`Edit ${item.full_name}`}
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeleteTarget(item);
+                                }}
+                                className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 transition cursor-pointer"
+                                title="Hapus"
+                                aria-label={`Hapus ${item.full_name}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
-          </>
+          </div>
         )}
 
         {!loading && activeCount > PAGE_SIZE && (
@@ -1064,7 +1129,7 @@ export function TracerSection({
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={currentPage <= 1}
                 aria-label="Halaman sebelumnya"
-                className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition"
+                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -1076,7 +1141,7 @@ export function TracerSection({
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                 disabled={currentPage >= totalPages}
                 aria-label="Halaman berikutnya"
-                className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition"
+                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -1092,10 +1157,11 @@ export function TracerSection({
           canEdit={canManageTracer}
           onClose={() => setHistoryTracer(null)}
           onUpdated={() => void onReload()}
+          onAuthError={onAuthError}
         />
       )}
 
-      {isModalOpen && (
+      {canManageTracer && isModalOpen && (
         <TracerFormModal
           key={editingTracer ? editingTracer.id : 'create'}
           editingTracer={editingTracer}
@@ -1104,7 +1170,77 @@ export function TracerSection({
           onClose={closeTracerModal}
           onMessage={onMessage}
           onReload={onReload}
+          onAuthError={onAuthError}
         />
+      )}
+
+      {canManageTracer && (
+        <AkademikModal
+          open={Boolean(deleteTarget)}
+          onClose={() => {
+            if (!deleting) {
+              setDeleteTarget(null);
+              setDeleteError(null);
+            }
+          }}
+          disableClose={deleting}
+          title="Hapus Data Tracer Alumni?"
+        >
+          {deleteTarget && (
+            <div className="space-y-4">
+              {deleteError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span className="break-words">{deleteError}</span>
+                </div>
+              )}
+
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-full bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5 text-rose-600" />
+                </div>
+                <div className="min-w-0 text-sm text-slate-600 leading-relaxed">
+                  <p>
+                    Data tracer study atas nama{' '}
+                    <strong className="text-slate-900 break-words">
+                      {deleteTarget.full_name}
+                    </strong>{' '}
+                    (Angkatan {deleteTarget.graduation_year}) akan dihapus permanen.
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1.5">
+                    Tindakan ini tidak dapat dibatalkan.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    setDeleteTarget(null);
+                    setDeleteError(null);
+                  }}
+                  className="px-4 py-2 min-h-[38px] rounded-xl border border-slate-200 text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleConfirmDeleteTracer()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-rose-600 text-white text-xs sm:text-sm font-semibold hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer"
+                >
+                  {deleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {deleting ? 'Menghapus...' : 'Ya, Hapus Data'}
+                </button>
+              </div>
+            </div>
+          )}
+        </AkademikModal>
       )}
     </>
   );

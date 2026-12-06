@@ -99,6 +99,7 @@ interface RecapFilterBarProps {
   classrooms: FilterOption[];
   subjects: FilterOption[];
   teachers: FilterOption[];
+  isGlobalRecapViewer?: boolean;
   isInvalidRange: boolean;
   isMissingDate: boolean;
   hasCustomFilter: boolean;
@@ -125,6 +126,7 @@ export function RecapFilterBar({
   classrooms,
   subjects,
   teachers,
+  isGlobalRecapViewer = true,
   isInvalidRange,
   isMissingDate,
   hasCustomFilter,
@@ -138,18 +140,24 @@ export function RecapFilterBar({
   onSearchChange,
   onResetFilters,
 }: RecapFilterBarProps) {
+  const showTeacherFilter = tab !== 'siswa-harian' && (isGlobalRecapViewer || teachers.length > 1);
+
   return (
     <div className="glass-card rounded-3xl p-4 sm:p-5 space-y-3.5 print:hidden">
       <div
         className={`grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs ${
           tab === 'guru'
-            ? 'lg:grid-cols-4'
+            ? showTeacherFilter
+              ? 'lg:grid-cols-4'
+              : 'lg:grid-cols-3'
             : tab === 'siswa-harian'
-            ? 'lg:grid-cols-4'
-            : 'lg:grid-cols-6'
+              ? 'lg:grid-cols-4'
+              : showTeacherFilter
+                ? 'lg:grid-cols-6'
+                : 'lg:grid-cols-5'
         }`}
       >
-        <div>
+        <div className="min-w-0">
           <label htmlFor="rekap-month" className="block font-semibold text-slate-600 mb-1">
             Preset Bulan
           </label>
@@ -166,10 +174,10 @@ export function RecapFilterBar({
                 onMonthChange('', startDate, endDate);
               }
             }}
-            className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+            className="w-full min-w-0 max-w-full min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
           />
         </div>
-        <div>
+        <div className="min-w-0">
           <label htmlFor="rekap-start" className="block font-semibold text-slate-600 mb-1">
             Tanggal Mulai
           </label>
@@ -178,23 +186,28 @@ export function RecapFilterBar({
             type="date"
             value={startDate}
             onChange={(e) => onStartDateChange(e.target.value)}
-            className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+            className="w-full min-w-0 max-w-full min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
           />
         </div>
-        <div>
+        <div className="min-w-0">
           <label htmlFor="rekap-end" className="block font-semibold text-slate-600 mb-1">
             Tanggal Akhir
           </label>
           <input
             id="rekap-end"
             type="date"
+            min={startDate || undefined}
             value={endDate}
             onChange={(e) => onEndDateChange(e.target.value)}
-            className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+            className={`w-full min-w-0 max-w-full min-h-[38px] px-3 py-2 rounded-xl border bg-white focus:outline-none focus:ring-2 transition ${
+              isInvalidRange
+                ? 'border-rose-400 focus:ring-rose-500/20 focus:border-rose-500'
+                : 'border-slate-200 focus:ring-emerald-500/20 focus:border-emerald-500'
+            }`}
           />
         </div>
         {tab !== 'guru' && (
-          <div>
+          <div className="min-w-0">
             <label htmlFor="rekap-class" className="block font-semibold text-slate-600 mb-1">
               Filter Kelas
             </label>
@@ -202,7 +215,7 @@ export function RecapFilterBar({
               id="rekap-class"
               value={classroomId}
               onChange={(e) => onClassroomChange(e.target.value)}
-              className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              className="w-full min-w-0 max-w-full min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
             >
               <option value="">Semua Kelas</option>
               {classrooms.map((c) => (
@@ -214,7 +227,7 @@ export function RecapFilterBar({
           </div>
         )}
         {tab === 'siswa-mapel' && (
-          <div>
+          <div className="min-w-0">
             <label htmlFor="rekap-subject" className="block font-semibold text-slate-600 mb-1">
               Filter Mapel
             </label>
@@ -222,7 +235,7 @@ export function RecapFilterBar({
               id="rekap-subject"
               value={subjectId}
               onChange={(e) => onSubjectChange(e.target.value)}
-              className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              className="w-full min-w-0 max-w-full min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
             >
               <option value="">Semua Mapel</option>
               {subjects.map((s) => (
@@ -233,8 +246,8 @@ export function RecapFilterBar({
             </select>
           </div>
         )}
-        {tab !== 'siswa-harian' && (
-          <div>
+        {showTeacherFilter && (
+          <div className="min-w-0">
             <label htmlFor="rekap-teacher" className="block font-semibold text-slate-600 mb-1">
               Filter Guru
             </label>
@@ -242,7 +255,7 @@ export function RecapFilterBar({
               id="rekap-teacher"
               value={teacherId}
               onChange={(e) => onTeacherChange(e.target.value)}
-              className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              className="w-full min-w-0 max-w-full min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
             >
               <option value="">Semua Guru</option>
               {teachers.map((t) => (
@@ -287,7 +300,7 @@ export function RecapFilterBar({
             <button
               type="button"
               onClick={onResetFilters}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-medium transition"
+              className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-semibold transition cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
               Reset Filter
@@ -309,14 +322,14 @@ export function RecapFilterBar({
                 : 'Cari nama, NIS, kelas, mapel...'
             }
             aria-label="Cari data rekap absensi"
-            className="w-full pl-9 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+            className="w-full min-w-0 min-h-[38px] pl-9 pr-9 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
           />
           {search && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
               aria-label="Hapus pencarian"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
