@@ -16,18 +16,18 @@ import {
 
 const CreateFeeTypeSchema = z.object({
   action: z.literal('CREATE_FEE_TYPE'),
-  name: z.string().min(2),
+  name: z.string().trim().min(2).max(120),
   category: z.enum(['SPP', 'KOMITE', 'UANG_GEDUNG', 'LAINNYA']),
-  default_amount: z.number().min(0),
+  default_amount: z.number().finite().min(0).max(999_999_999_999),
   is_recurring_monthly: z.boolean().default(true),
 });
 
 const UpdateFeeTypeSchema = z.object({
   action: z.literal('UPDATE_FEE_TYPE'),
   id: z.string().uuid(),
-  name: z.string().trim().min(2),
+  name: z.string().trim().min(2).max(120),
   category: z.enum(['SPP', 'KOMITE', 'UANG_GEDUNG', 'LAINNYA']),
-  default_amount: z.number().min(0),
+  default_amount: z.number().finite().min(0).max(999_999_999_999),
 });
 
 const DeleteFeeTypesSchema = z.object({
@@ -39,19 +39,19 @@ const CreateBillSchema = z.object({
   action: z.literal('CREATE_BILL'),
   student_id: z.string().uuid(),
   fee_type_id: z.string().uuid(),
-  billing_month: z.number().min(1).max(12).optional().nullable(),
-  billing_year: z.number().min(2020).max(2100).optional().nullable(),
-  amount: z.number().min(0),
+  billing_month: z.number().int().min(1).max(12).optional().nullable(),
+  billing_year: z.number().int().min(2020).max(2100).optional().nullable(),
+  amount: z.number().finite().min(0).max(999_999_999_999),
   due_date: z.string().optional().nullable(),
 });
 
 const UpdateBillSchema = z.object({
   action: z.literal('UPDATE_BILL'),
   id: z.string().uuid(),
-  amount: z.number().min(0),
-  billing_month: z.number().min(1).max(12).optional().nullable(),
-  billing_year: z.number().min(2020).max(2100).optional().nullable(),
-  notes: z.string().optional().nullable(),
+  amount: z.number().finite().min(0).max(999_999_999_999),
+  billing_month: z.number().int().min(1).max(12).optional().nullable(),
+  billing_year: z.number().int().min(2020).max(2100).optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
 });
 
 const DeleteBillsSchema = z.object({
@@ -62,18 +62,18 @@ const DeleteBillsSchema = z.object({
 const RecordPaymentSchema = z.object({
   action: z.literal('RECORD_PAYMENT'),
   bill_id: z.string().uuid(),
-  amount_paid: z.number().min(1),
+  amount_paid: z.number().finite().min(1).max(999_999_999_999),
   payment_method: z.enum(['TUNAI', 'TRANSFER', 'QRIS']).default('TUNAI'),
-  notes: z.string().optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
 });
 
 const SiblingGroupSchema = z.object({
   action: z.enum(['CREATE_SIBLING_GROUP', 'UPDATE_SIBLING_GROUP']),
   group_id: z.string().uuid().optional(),
-  name: z.string().min(2),
-  notes: z.string().optional().nullable(),
+  name: z.string().trim().min(2).max(120),
+  notes: z.string().max(500).optional().nullable(),
   is_active: z.boolean().optional().default(true),
-  student_ids: z.array(z.string().uuid()).min(1),
+  student_ids: z.array(z.string().uuid()).min(1).max(20),
   exempt_student_id: z.string().uuid().optional().nullable(),
 });
 
@@ -81,9 +81,9 @@ const GenerateGroupBillsSchema = z.object({
   action: z.literal('GENERATE_SIBLING_GROUP_BILLS'),
   group_id: z.string().uuid(),
   fee_type_id: z.string().uuid(),
-  billing_month: z.number().min(1).max(12),
-  billing_year: z.number().min(2020).max(2100),
-  amount: z.number().min(0),
+  billing_month: z.number().int().min(1).max(12),
+  billing_year: z.number().int().min(2020).max(2100),
+  amount: z.number().finite().min(0).max(999_999_999_999),
 });
 
 type GroupMemberRow = {
@@ -157,20 +157,32 @@ export async function GET() {
   }
 
   const supabase = createSupabaseAdminClient();
-  const [{ data: feeTypes }, { data: bills }, { data: groups }, { data: members }] =
-    await Promise.all([
-      supabase.from('fee_types').select('*').order('name'),
-      supabase
-        .from('student_bills')
-        .select('*, student:students(full_name, nis), fee_type:fee_types(name, category)')
-        .order('created_at', { ascending: false })
-        .limit(150),
-      supabase.from('sibling_groups').select('*').order('name', { ascending: true }),
-      supabase
-        .from('sibling_group_members')
-        .select('*, student:students(id, full_name, nis, nisn, status)')
-        .order('created_at', { ascending: true }),
-    ]);
+  const [
+    { data: feeTypes, error: feeTypesErr },
+    { data: bills, error: billsErr },
+    { data: groups, error: groupsErr },
+    { data: members, error: membersErr },
+  ] = await Promise.all([
+    supabase.from('fee_types').select('*').order('name'),
+    supabase
+      .from('student_bills')
+      .select('*, student:students(full_name, nis), fee_type:fee_types(name, category)')
+      .order('created_at', { ascending: false })
+      .limit(150),
+    supabase.from('sibling_groups').select('*').order('name', { ascending: true }),
+    supabase
+      .from('sibling_group_members')
+      .select('*, student:students(id, full_name, nis, nisn, status)')
+      .order('created_at', { ascending: true }),
+  ]);
+
+  const queryError = feeTypesErr || billsErr || groupsErr || membersErr;
+  if (queryError) {
+    return NextResponse.json(
+      { error: sanitizeApiError(queryError, 'Gagal memuat data SPP.', 'GET /api/keuangan/spp') },
+      { status: 500 }
+    );
+  }
 
   const membersByGroup = new Map<string, GroupMemberRow[]>();
   for (const m of (members || []) as GroupMemberRow[]) {
@@ -218,14 +230,31 @@ export async function POST(request: Request) {
       if (!parsed.success) {
         return NextResponse.json({ error: 'Data jenis biaya tidak valid.' }, { status: 400 });
       }
-      const payload = { ...parsed.data } as Record<string, unknown>;
-      delete payload.action;
+      const { name, category, default_amount, is_recurring_monthly } = parsed.data;
       const { data, error } = await supabase
         .from('fee_types')
-        .insert(payload)
+        .insert({ name, category, default_amount, is_recurring_monthly })
         .select('*')
         .single();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'CREATE_FEE_TYPE',
+        entityType: 'fee_type',
+        entityId: data.id,
+        summary: `Menambahkan jenis biaya "${data.name}" (${data.category}, Rp${Number(data.default_amount).toLocaleString('id-ID')})`,
+        metadata: {
+          id: data.id,
+          name: data.name,
+          category: data.category,
+          default_amount: data.default_amount,
+          is_recurring_monthly: data.is_recurring_monthly,
+        },
+      });
+
       return NextResponse.json({ feeType: data });
     }
 
@@ -294,26 +323,34 @@ export async function POST(request: Request) {
         );
       }
 
-      const { error: delErr } = await supabase
+      const { data: deletedRows, error: delErr } = await supabase
         .from('fee_types')
         .delete()
-        .in('id', uniqueIds);
+        .in('id', uniqueIds)
+        .select('id');
       if (delErr) {
         return NextResponse.json({ error: sanitizeApiError(delErr) }, { status: 500 });
       }
+      if (!deletedRows || deletedRows.length === 0) {
+        return NextResponse.json(
+          { error: 'Jenis biaya tidak ditemukan atau sudah dihapus.' },
+          { status: 404 }
+        );
+      }
 
+      const deletedIds = deletedRows.map((row) => row.id as string);
       await recordAuditLog({
         session: guard.session,
         request,
         module: 'KEUANGAN_SPP',
         action: 'DELETE_FEE_TYPES',
         entityType: 'fee_type',
-        entityId: uniqueIds.length === 1 ? uniqueIds[0] : null,
-        summary: `Menghapus ${uniqueIds.length} jenis biaya`,
-        metadata: { ids: uniqueIds, count: uniqueIds.length },
+        entityId: deletedIds.length === 1 ? deletedIds[0] : null,
+        summary: `Menghapus ${deletedIds.length} jenis biaya`,
+        metadata: { ids: deletedIds, count: deletedIds.length },
       });
 
-      return NextResponse.json({ ok: true, deletedCount: uniqueIds.length });
+      return NextResponse.json({ ok: true, deletedCount: deletedIds.length });
     }
 
     if (body.action === 'UPDATE_BILL') {
@@ -415,26 +452,34 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: sanitizeApiError(payDelErr) }, { status: 500 });
       }
 
-      const { error: billDelErr } = await supabase
+      const { data: deletedBills, error: billDelErr } = await supabase
         .from('student_bills')
         .delete()
-        .in('id', uniqueIds);
+        .in('id', uniqueIds)
+        .select('id');
       if (billDelErr) {
         return NextResponse.json({ error: sanitizeApiError(billDelErr) }, { status: 500 });
       }
+      if (!deletedBills || deletedBills.length === 0) {
+        return NextResponse.json(
+          { error: 'Tagihan siswa tidak ditemukan atau sudah dihapus.' },
+          { status: 404 }
+        );
+      }
 
+      const deletedIds = deletedBills.map((row) => row.id as string);
       await recordAuditLog({
         session: guard.session,
         request,
         module: 'KEUANGAN_SPP',
         action: 'DELETE_BILLS',
         entityType: 'student_bill',
-        entityId: uniqueIds.length === 1 ? uniqueIds[0] : null,
-        summary: `Menghapus ${uniqueIds.length} tagihan siswa`,
-        metadata: { ids: uniqueIds, count: uniqueIds.length },
+        entityId: deletedIds.length === 1 ? deletedIds[0] : null,
+        summary: `Menghapus ${deletedIds.length} tagihan siswa`,
+        metadata: { ids: deletedIds, count: deletedIds.length },
       });
 
-      return NextResponse.json({ ok: true, deletedCount: uniqueIds.length });
+      return NextResponse.json({ ok: true, deletedCount: deletedIds.length });
     }
 
     if (body.action === 'CREATE_BILL') {
@@ -442,29 +487,39 @@ export async function POST(request: Request) {
       if (!parsed.success) {
         return NextResponse.json({ error: 'Data tagihan tidak valid.' }, { status: 400 });
       }
-      const payload = { ...parsed.data } as Record<string, unknown>;
-      delete payload.action;
+      const { student_id, fee_type_id, billing_month, billing_year, amount, due_date } =
+        parsed.data;
 
-      const { data: feeType } = await supabase
-        .from('fee_types')
-        .select('id, category')
-        .eq('id', parsed.data.fee_type_id)
-        .single();
+      const [{ data: student }, { data: feeType }] = await Promise.all([
+        supabase.from('students').select('id, full_name').eq('id', student_id).maybeSingle(),
+        supabase.from('fee_types').select('id, name, category').eq('id', fee_type_id).maybeSingle(),
+      ]);
+
+      if (!student) {
+        return NextResponse.json({ error: 'Siswa tidak ditemukan.' }, { status: 404 });
+      }
+      if (!feeType) {
+        return NextResponse.json({ error: 'Jenis biaya tidak ditemukan.' }, { status: 404 });
+      }
 
       let siblingInfo: Awaited<ReturnType<typeof resolveStudentSiblingExemption>> = null;
-      if (feeType && isSiblingDiscountCategory(feeType.category)) {
-        siblingInfo = await resolveStudentSiblingExemption(supabase, parsed.data.student_id);
+      if (isSiblingDiscountCategory(feeType.category)) {
+        siblingInfo = await resolveStudentSiblingExemption(supabase, student_id);
       }
 
       const isExempt = Boolean(siblingInfo?.isExempt);
-      const originalAmount = parsed.data.amount;
+      const originalAmount = amount;
       const discountAmount = isExempt ? originalAmount : 0;
       const finalAmount = isExempt ? 0 : originalAmount;
 
       const { data, error } = await supabase
         .from('student_bills')
         .insert({
-          ...payload,
+          student_id,
+          fee_type_id,
+          billing_month: billing_month ?? null,
+          billing_year: billing_year ?? null,
+          due_date: due_date ?? null,
           amount: finalAmount,
           original_amount: originalAmount,
           discount_amount: discountAmount,
@@ -480,9 +535,30 @@ export async function POST(request: Request) {
         .single();
 
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'CREATE_BILL',
+        entityType: 'student_bill',
+        entityId: data.id,
+        summary: `Menerbitkan tagihan ${feeType.name} untuk ${student.full_name} sebesar Rp${finalAmount.toLocaleString('id-ID')}${isExempt ? ' (Gratis Saudara)' : ''}`,
+        metadata: {
+          billId: data.id,
+          studentId: student_id,
+          feeTypeId: fee_type_id,
+          billingMonth: billing_month ?? null,
+          billingYear: billing_year ?? null,
+          originalAmount,
+          finalAmount,
+          isExempt,
+        },
+      });
+
       if (!isExempt && finalAmount > 0) {
         await notifyStudentFamilyEvent({
-          studentId: parsed.data.student_id,
+          studentId: student_id,
           categoryKey: 'KEUANGAN_SPP',
           title: 'Tagihan SPP Baru Diterbitkan',
           body: `Tagihan baru untuk {studentName} sebesar Rp${finalAmount.toLocaleString('id-ID')} telah diterbitkan.`,
@@ -539,11 +615,15 @@ export async function POST(request: Request) {
       if (updBillErr || !updatedBill) {
         return NextResponse.json(
           {
-            error:
-              updBillErr?.message ||
-              'Status tagihan berubah karena pembayaran bersamaan. Silakan muat ulang dan coba lagi.',
+            error: updBillErr
+              ? sanitizeApiError(
+                  updBillErr,
+                  'Gagal memperbarui status pembayaran tagihan.',
+                  'RECORD_PAYMENT'
+                )
+              : 'Status tagihan berubah karena pembayaran bersamaan. Silakan muat ulang dan coba lagi.',
           },
-          { status: 409 }
+          { status: updBillErr ? 500 : 409 }
         );
       }
 
@@ -649,7 +729,11 @@ export async function POST(request: Request) {
           .single();
         if (grpErr || !grp) {
           return NextResponse.json(
-            { error: grpErr?.message || 'Gagal membuat kelompok saudara.' },
+            {
+              error: grpErr
+                ? sanitizeApiError(grpErr, 'Gagal membuat kelompok saudara.', 'CREATE_SIBLING_GROUP')
+                : 'Gagal membuat kelompok saudara.',
+            },
             { status: 500 }
           );
         }
@@ -685,6 +769,23 @@ export async function POST(request: Request) {
       const { error: memErr } = await supabase.from('sibling_group_members').insert(memberRows);
       if (memErr) return NextResponse.json({ error: sanitizeApiError(memErr) }, { status: 500 });
 
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: parsed.data.action,
+        entityType: 'sibling_group',
+        entityId: groupId || null,
+        summary: `${parsed.data.action === 'CREATE_SIBLING_GROUP' ? 'Membuat' : 'Memperbarui'} kelompok saudara "${parsed.data.name}" (${uniqueStudents.length} anggota)`,
+        metadata: {
+          groupId,
+          name: parsed.data.name,
+          isActive: parsed.data.is_active,
+          studentCount: uniqueStudents.length,
+          exemptStudentId: summary.exemptStudentId,
+        },
+      });
+
       return NextResponse.json({ ok: true, group_id: groupId, billingSummary: summary });
     }
 
@@ -693,8 +794,31 @@ export async function POST(request: Request) {
       if (!groupId || !z.string().uuid().safeParse(groupId).success) {
         return NextResponse.json({ error: 'ID kelompok saudara tidak valid.' }, { status: 400 });
       }
-      const { error } = await supabase.from('sibling_groups').delete().eq('id', groupId);
+      const { data: deletedGroup, error } = await supabase
+        .from('sibling_groups')
+        .delete()
+        .eq('id', groupId)
+        .select('id, name')
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!deletedGroup) {
+        return NextResponse.json(
+          { error: 'Kelompok saudara tidak ditemukan atau sudah dihapus.' },
+          { status: 404 }
+        );
+      }
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'DELETE_SIBLING_GROUP',
+        entityType: 'sibling_group',
+        entityId: groupId,
+        summary: `Menghapus kelompok saudara "${deletedGroup.name}"`,
+        metadata: { groupId, name: deletedGroup.name },
+      });
+
       return NextResponse.json({ ok: true });
     }
 
@@ -793,6 +917,25 @@ export async function POST(request: Request) {
       const { error: insErr } = await supabase.from('student_bills').insert(toInsert);
       if (insErr) return NextResponse.json({ error: sanitizeApiError(insErr) }, { status: 500 });
 
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'GENERATE_SIBLING_GROUP_BILLS',
+        entityType: 'sibling_group',
+        entityId: grp.id,
+        summary: `Menerbitkan ${toInsert.length} tagihan ${feeType.name} untuk kelompok saudara "${grp.name}" (${parsed.data.billing_month}/${parsed.data.billing_year})`,
+        metadata: {
+          groupId: grp.id,
+          feeTypeId: feeType.id,
+          billingMonth: parsed.data.billing_month,
+          billingYear: parsed.data.billing_year,
+          amount: parsed.data.amount,
+          insertedCount: toInsert.length,
+          discountApplied: applyDiscount,
+        },
+      });
+
       return NextResponse.json({
         ok: true,
         insertedCount: toInsert.length,
@@ -807,7 +950,7 @@ export async function POST(request: Request) {
         classroom_id: z.string().uuid().optional().nullable(),
         billing_month: z.number().int().min(1).max(12),
         billing_year: z.number().int().min(2020).max(2100),
-        amount: z.number().positive(),
+        amount: z.number().finite().positive().max(999_999_999_999),
         due_date: z.string().optional().nullable(),
       });
       const parsed = BulkBillSchema.safeParse(body);
@@ -930,11 +1073,34 @@ export async function POST(request: Request) {
       const { error: insErr } = await supabase.from('student_bills').insert(toInsert);
       if (insErr) return NextResponse.json({ error: sanitizeApiError(insErr) }, { status: 500 });
 
+      const exemptCount = toInsert.filter((r) => r.is_sibling_exempt).length;
+      const skippedCount = targetStudentIds.length - toInsert.length;
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'GENERATE_BULK_BILLS',
+        entityType: 'student_bill',
+        entityId: null,
+        summary: `Menerbitkan ${toInsert.length} tagihan massal ${feeType.name} (${parsed.data.billing_month}/${parsed.data.billing_year})`,
+        metadata: {
+          feeTypeId: feeType.id,
+          classroomId: parsed.data.classroom_id || null,
+          billingMonth: parsed.data.billing_month,
+          billingYear: parsed.data.billing_year,
+          amount: parsed.data.amount,
+          insertedCount: toInsert.length,
+          skippedCount,
+          exemptCount,
+        },
+      });
+
       return NextResponse.json({
         ok: true,
         insertedCount: toInsert.length,
-        skippedCount: targetStudentIds.length - toInsert.length,
-        exemptCount: toInsert.filter((r) => r.is_sibling_exempt).length,
+        skippedCount,
+        exemptCount,
       });
     }
 

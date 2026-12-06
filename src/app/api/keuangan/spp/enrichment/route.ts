@@ -42,7 +42,7 @@ export async function GET() {
   const canPayFromSavings = hasAnyRole(session, [...SAVINGS_PAY_ROLES]);
   const isEwsViewer = hasAnyRole(session, [...EWS_VIEW_ROLES]);
 
-  if (!isSppView && !isEwsViewer) {
+  if (!isSppView && !isEwsViewer && !canPayFromSavings) {
     return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
   }
 
@@ -198,7 +198,7 @@ export async function GET() {
 
   const ewsStudents = computeHumaneEwsFinanceRisks(normalizedUnpaidForEws, todayIso);
 
-  // Jika hanya Guru BK / Wali Kelas (bukan staf keuangan), kembalikan data EWS terbatas
+  // Jika bukan staf SPP_VIEW (mis. Guru BK, Wali Kelas, atau Pengelola Tabungan), kembalikan data sesuai izin masing-masing
   if (!isSppView) {
     return NextResponse.json({
       permissions: { isSppView, isSppManage, canReviewDispensation, canPayFromSavings, isEwsViewer },
@@ -209,9 +209,16 @@ export async function GET() {
       feeTypes: [],
       classrooms: [],
       activeStudents: [],
-      unpaidBillsWithSavings: [],
-      agingSummary,
-      ewsStudents,
+      unpaidBillsWithSavings: canPayFromSavings ? unpaidBillsWithSavings : [],
+      agingSummary: isEwsViewer
+        ? agingSummary
+        : {
+            belumJatuhTempo: { count: 0, amount: 0 },
+            lewat1_30: { count: 0, amount: 0 },
+            lewat31_90: { count: 0, amount: 0 },
+            lewat90Plus: { count: 0, amount: 0 },
+          },
+      ewsStudents: isEwsViewer ? ewsStudents : [],
     });
   }
 
@@ -263,16 +270,20 @@ export async function POST(request: Request) {
       if (!isSppManage) return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
       const p = z
         .object({
-          name: z.string().trim().min(2, 'Nama skema minimal 2 karakter.'),
+          name: z.string().trim().min(2, 'Nama skema minimal 2 karakter.').max(120),
           scheme_type: z
             .enum(['BEASISWA', 'KERINGANAN', 'SUBSIDI_ORANG_TUA_ASUH', 'PIP_KIP'])
             .default('BEASISWA'),
           discount_type: z.enum(['PERCENT', 'FIXED']).default('PERCENT'),
-          discount_value: z.number().min(0),
+          discount_value: z.number().finite().min(0).max(999_999_999_999),
           applies_to_categories: z.array(z.string()).default(['SPP', 'KOMITE']),
-          description: z.string().trim().optional().nullable(),
+          description: z.string().trim().max(500).optional().nullable(),
           is_public_visible: z.boolean().default(true),
         })
+        .refine(
+          (val) => (val.discount_type === 'PERCENT' ? val.discount_value <= 100 : true),
+          { message: 'Persentase potongan maksimal 100%.' }
+        )
         .safeParse(body);
       if (!p.success) {
         return NextResponse.json({ error: p.error.issues[0]?.message || 'Data skema tidak valid.' }, { status: 400 });
@@ -283,6 +294,17 @@ export async function POST(request: Request) {
         .select('*')
         .single();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      await recordAuditLog({
+        session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'CREATE_SCHOLARSHIP_SCHEME',
+        entityType: 'scholarship_scheme',
+        entityId: data.id,
+        summary: `Menambahkan skema beasiswa "${data.name}" (${data.discount_type === 'PERCENT' ? `${data.discount_value}%` : `Rp${Number(data.discount_value).toLocaleString('id-ID')}`})`,
+      });
+
       return NextResponse.json({ scheme: data });
     }
 
@@ -295,8 +317,8 @@ export async function POST(request: Request) {
           scheme_id: z.string().uuid(),
           valid_from: z.string().default(todayIso),
           valid_until: z.string().optional().nullable(),
-          custom_discount_value: z.number().min(0).optional().nullable(),
-          notes: z.string().trim().optional().nullable(),
+          custom_discount_value: z.number().finite().min(0).max(999_999_999_999).optional().nullable(),
+          notes: z.string().trim().max(500).optional().nullable(),
         })
         .safeParse(body);
       if (!p.success) {
@@ -317,19 +339,51 @@ export async function POST(request: Request) {
         .select('*')
         .single();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      await recordAuditLog({
+        session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'ASSIGN_SCHOLARSHIP',
+        entityType: 'student_scholarship',
+        entityId: data.id,
+        summary: `Menetapkan skema beasiswa ke siswa (${p.data.student_id})`,
+        metadata: { studentId: p.data.student_id, schemeId: p.data.scheme_id },
+      });
+
       return NextResponse.json({ studentScholarship: data });
     }
 
     // 3. CABUT BEASISWA SISWA
     if (body.action === 'REVOKE_SCHOLARSHIP') {
       if (!isSppManage) return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
-      const id = String(body.id || '');
-      if (!id) return NextResponse.json({ error: 'ID tidak valid.' }, { status: 400 });
-      const { error } = await supabase
+      const parsedId = z.string().uuid().safeParse(body.id);
+      if (!parsedId.success) return NextResponse.json({ error: 'ID beasiswa tidak valid.' }, { status: 400 });
+      const { data: revokedRow, error } = await supabase
         .from('student_scholarships')
         .update({ status: 'DICABUT' })
-        .eq('id', id);
+        .eq('id', parsedId.data)
+        .eq('status', 'AKTIF')
+        .select('id, student_id')
+        .maybeSingle();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (!revokedRow) {
+        return NextResponse.json(
+          { error: 'Beasiswa siswa tidak ditemukan atau sudah dicabut.' },
+          { status: 404 }
+        );
+      }
+
+      await recordAuditLog({
+        session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'REVOKE_SCHOLARSHIP',
+        entityType: 'student_scholarship',
+        entityId: revokedRow.id,
+        summary: `Mencabut beasiswa siswa (${revokedRow.student_id})`,
+      });
+
       return NextResponse.json({ revoked: true });
     }
 
@@ -744,7 +798,7 @@ export async function POST(request: Request) {
         .object({
           id: z.string().uuid(),
           decision: z.enum(['DISETUJUI', 'DITOLAK']),
-          reviewer_notes: z.string().trim().optional().nullable(),
+          reviewer_notes: z.string().trim().max(500).optional().nullable(),
         })
         .safeParse(body);
       if (!p.success) {
@@ -758,6 +812,12 @@ export async function POST(request: Request) {
         .maybeSingle();
 
       if (!disp) return NextResponse.json({ error: 'Permohonan dispensasi tidak ditemukan.' }, { status: 404 });
+      if (disp.status !== 'MENUNGGU') {
+        return NextResponse.json(
+          { error: 'Permohonan dispensasi ini sudah diproses sebelumnya.' },
+          { status: 409 }
+        );
+      }
 
       const nowIso = new Date().toISOString();
       const { data: updated, error: updErr } = await supabase
@@ -770,9 +830,16 @@ export async function POST(request: Request) {
           updated_at: nowIso,
         })
         .eq('id', disp.id)
+        .eq('status', 'MENUNGGU')
         .select('*')
-        .single();
+        .maybeSingle();
       if (updErr) return NextResponse.json({ error: sanitizeApiError(updErr) }, { status: 500 });
+      if (!updated) {
+        return NextResponse.json(
+          { error: 'Permohonan dispensasi baru saja diproses pengguna lain.' },
+          { status: 409 }
+        );
+      }
 
       if (
         p.data.decision === 'DISETUJUI' &&
@@ -784,6 +851,22 @@ export async function POST(request: Request) {
           .update({ due_date: disp.requested_due_date })
           .eq('id', disp.bill_id);
       }
+
+      await recordAuditLog({
+        session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: p.data.decision === 'DISETUJUI' ? 'APPROVE_DISPENSATION' : 'REJECT_DISPENSATION',
+        entityType: 'spp_dispensation_request',
+        entityId: disp.id,
+        summary: `${p.data.decision === 'DISETUJUI' ? 'Menyetujui' : 'Menolak'} dispensasi ${disp.request_type}`,
+        metadata: {
+          dispensationId: disp.id,
+          billId: disp.bill_id,
+          decision: p.data.decision,
+          reviewerNotes: p.data.reviewer_notes || null,
+        },
+      });
 
       await notifyStudentFamilyEvent({
         studentId: disp.student_id as string,
@@ -808,21 +891,35 @@ export async function POST(request: Request) {
       if (!isSppManage) return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
       const p = z
         .object({
-          channels: z.array(
-            z.object({
-              id: z.string().min(1),
-              bank_name: z.string().trim().min(2),
-              account_number: z.string().trim().min(4),
-              account_holder: z.string().trim().min(2),
-              purpose: z.enum(['SPP', 'KOMITE', 'SEMUA']).default('SEMUA'),
-              qris_image_url: z.string().trim().optional().nullable(),
-              notes: z.string().trim().optional().nullable(),
-            })
-          ),
+          channels: z
+            .array(
+              z.object({
+                id: z.string().min(1).max(64),
+                bank_name: z.string().trim().min(2).max(100),
+                account_number: z.string().trim().min(4).max(60),
+                account_holder: z.string().trim().min(2).max(120),
+                purpose: z.enum(['SPP', 'KOMITE', 'SEMUA']).default('SEMUA'),
+                qris_image_url: z
+                  .string()
+                  .trim()
+                  .max(2048)
+                  .refine(
+                    (val) => !val || /^https?:\/\//i.test(val) || val.startsWith('/'),
+                    'URL gambar QRIS harus diawali https://, http://, atau /.'
+                  )
+                  .optional()
+                  .nullable(),
+                notes: z.string().trim().max(300).optional().nullable(),
+              })
+            )
+            .max(30),
         })
         .safeParse(body);
       if (!p.success) {
-        return NextResponse.json({ error: 'Data kanal pembayaran tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: p.error.issues[0]?.message || 'Data kanal pembayaran tidak valid.' },
+          { status: 400 }
+        );
       }
 
       const { data: existingSettings } = await supabase
@@ -840,6 +937,16 @@ export async function POST(request: Request) {
         .update({ finance_payment_channels: p.data.channels })
         .eq('id', existingSettings.id);
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+
+      await recordAuditLog({
+        session,
+        request,
+        module: 'KEUANGAN_SPP',
+        action: 'SAVE_PAYMENT_CHANNELS',
+        entityType: 'institution_settings',
+        entityId: existingSettings.id,
+        summary: `Memperbarui daftar kanal pembayaran SPP/Komite (${p.data.channels.length} kanal aktif)`,
+      });
 
       return NextResponse.json({ channels: p.data.channels });
     }

@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Download, Loader2, Receipt, X } from 'lucide-react';
 import { formatRupiah } from '@/lib/domain/honorarium';
 import { downloadSppSlipPng, type SppSlipData } from '@/lib/cards/spp-slip-png';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 export function SppSlipModal({
   slip,
@@ -16,14 +17,24 @@ export function SppSlipModal({
   const school = useInstitutionSettings();
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(dialogRef, true);
+
+  const handleSafeClose = useCallback(() => {
+    if (downloading) return;
+    onClose();
+  }, [downloading, onClose]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !downloading) {
+        onClose();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [downloading, onClose]);
 
   const isLunas = slip.status === 'LUNAS' || Boolean(slip.isSiblingExempt);
   const isKomite = (slip.feeCategory || slip.feeName || '').toUpperCase().includes('KOMITE');
@@ -31,6 +42,7 @@ export function SppSlipModal({
   const refCode = slip.referenceNumber || `SPP-${slip.billId.slice(0, 8).toUpperCase()}`;
 
   async function handleDownload() {
+    if (downloading) return;
     setDownloading(true);
     setDownloadError(null);
     try {
@@ -47,16 +59,18 @@ export function SppSlipModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="spp-slip-modal-title"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleSafeClose();
+      }}
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
     >
       <div
-        onClick={(e) => e.stopPropagation()}
-        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 my-auto"
+        ref={dialogRef}
+        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
       >
         {/* Header */}
         <div
-          className={`p-5 sm:p-6 text-white relative ${
+          className={`p-5 sm:p-6 text-white relative shrink-0 ${
             isLunas
               ? 'bg-gradient-to-br from-slate-900 to-emerald-800'
               : 'bg-gradient-to-br from-slate-900 to-amber-800'
@@ -64,20 +78,21 @@ export function SppSlipModal({
         >
           <button
             type="button"
-            onClick={onClose}
+            disabled={downloading}
+            onClick={handleSafeClose}
             aria-label="Tutup modal slip SPP"
-            className="absolute top-4 right-4 p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white transition"
+            className="absolute top-4 right-4 p-2 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white transition"
             title="Tutup"
           >
             <X className="w-4 h-4" />
           </button>
 
-          <p className="text-[10px] font-bold uppercase tracking-widest text-white/75 pr-8 break-words">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-white/75 pr-10 break-words">
             {school.name || 'Administrasi Keuangan'}
           </p>
           <h3
             id="spp-slip-modal-title"
-            className="text-lg font-black mt-1 flex items-center gap-2 pr-8"
+            className="text-lg font-black mt-1 flex items-center gap-2 pr-10"
           >
             <Receipt className="w-5 h-5 text-emerald-300 shrink-0" />
             <span>{isKomite ? 'Slip Pembayaran Iuran Komite' : 'Slip Pembayaran SPP'}</span>
@@ -93,7 +108,7 @@ export function SppSlipModal({
         </div>
 
         {/* Body */}
-        <div className="p-5 sm:p-6 space-y-4 text-xs">
+        <div className="p-5 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1 min-h-0">
           <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <p className="text-[10px] font-semibold uppercase text-slate-400">Nama Siswa</p>
@@ -114,7 +129,7 @@ export function SppSlipModal({
           <div className="space-y-2.5">
             <div className="flex flex-wrap justify-between gap-2 py-1.5 border-b border-slate-100">
               <span className="text-slate-500">Nominal Tagihan</span>
-              <strong className="text-slate-900">
+              <strong className="text-slate-900 tabular-nums">
                 {slip.isSiblingExempt && slip.originalAmount ? (
                   <>
                     <span className="line-through text-slate-400 mr-1.5">
@@ -130,14 +145,14 @@ export function SppSlipModal({
 
             <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 flex flex-wrap items-center justify-between gap-2">
               <span className="font-bold text-emerald-900">Total Sudah Dibayar</span>
-              <span className="text-base font-black text-emerald-700">
+              <span className="text-base font-black text-emerald-700 tabular-nums">
                 {formatRupiah(Number(slip.paidAmount) || 0)}
               </span>
             </div>
 
             <div className="flex flex-wrap justify-between gap-2 py-1.5">
               <span className="text-slate-500 font-medium">Sisa Tagihan</span>
-              <strong className={remaining > 0 ? 'text-amber-700' : 'text-slate-900'}>
+              <strong className={`tabular-nums ${remaining > 0 ? 'text-amber-700' : 'text-slate-900'}`}>
                 {formatRupiah(remaining)}
               </strong>
             </div>
@@ -158,32 +173,35 @@ export function SppSlipModal({
               <span>{downloadError}</span>
             </div>
           )}
+        </div>
 
-          <div className="pt-2 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[40px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition"
-            >
-              Tutup
-            </button>
-            <button
-              type="button"
-              onClick={handleDownload}
-              disabled={downloading}
-              className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition shadow-sm"
-            >
-              {downloading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> Menyiapkan PNG...
-                </>
-              ) : (
-                <>
-                  <Download className="w-4 h-4" /> Unduh Slip PNG
-                </>
-              )}
-            </button>
-          </div>
+        {/* Footer */}
+        <div className="px-5 py-4 sm:px-6 border-t border-slate-100 bg-slate-50/70 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={handleSafeClose}
+            className="min-h-[44px] sm:min-h-[40px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold text-xs transition"
+          >
+            Tutup
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={downloading}
+            aria-busy={downloading || undefined}
+            className="flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition shadow-xs"
+          >
+            {downloading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" /> Menyiapkan PNG...
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4" /> Unduh Slip PNG
+              </>
+            )}
+          </button>
         </div>
       </div>
     </div>

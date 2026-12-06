@@ -6,6 +6,7 @@ import { PERMISSIONS } from '@/lib/auth/rbac';
 import { notifyStudentFamilyEvent } from '@/lib/notifications/event-hooks';
 import { canUserAccessStudentFinance } from '@/lib/auth/finance-ownership';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { recordAuditLog } from '@/lib/security/audit-log';
 import {
   enqueueFinancePosting,
   mapPaymentMethodToChannel,
@@ -13,17 +14,17 @@ import {
 
 const SubmitProofSchema = z.object({
   bill_id: z.string().uuid(),
-  amount_claimed: z.number().positive('Nominal transfer harus lebih dari 0.'),
+  amount_claimed: z.number().finite().positive('Nominal transfer harus lebih dari 0.').max(999_999_999_999),
   payment_method: z.enum(['TRANSFER', 'QRIS']).default('TRANSFER'),
-  transfer_date: z.string().min(8),
-  proof_file_url: z.string().min(4, 'Tautan atau berkas bukti transfer wajib diisi.'),
-  notes: z.string().optional().nullable(),
+  transfer_date: z.string().min(8).max(30),
+  proof_file_url: z.string().min(4, 'Tautan atau berkas bukti transfer wajib diisi.').max(2048),
+  notes: z.string().max(500).optional().nullable(),
 });
 
 const ReviewProofSchema = z.object({
   id: z.string().uuid(),
   decision: z.enum(['DISETUJUI', 'DITOLAK']),
-  reviewer_notes: z.string().optional().nullable(),
+  reviewer_notes: z.string().max(500).optional().nullable(),
 });
 
 export async function GET() {
@@ -141,8 +142,17 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   const session = await getCurrentUserWithRoles();
-  if (!session || !hasAnyRole(session, PERMISSIONS.SPP_MANAGE)) {
-    return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+  if (!session) {
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu untuk mengakses fitur ini.' },
+      { status: 401 }
+    );
+  }
+  if (!hasAnyRole(session, PERMISSIONS.SPP_MANAGE)) {
+    return NextResponse.json(
+      { error: 'Akses ditolak. Peran akun Anda tidak memiliki izin untuk memverifikasi bukti transfer.' },
+      { status: 403 }
+    );
   }
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
@@ -166,81 +176,146 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Bukti transfer tidak ditemukan.' }, { status: 404 });
     }
     if (proof.status !== 'MENUNGGU_VERIFIKASI') {
-      return NextResponse.json({ error: 'Bukti transfer ini sudah diverifikasi sebelumnya.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Bukti transfer ini sudah diverifikasi sebelumnya.' },
+        { status: 409 }
+      );
     }
 
     const nowIso = new Date().toISOString();
+    const trimmedNotes = parsed.data.reviewer_notes?.trim() || null;
 
-    if (parsed.data.decision === 'DISETUJUI') {
-      const { data: bill } = await supabase
-        .from('student_bills')
-        .select('id, amount, paid_amount, status, student_id')
-        .eq('id', proof.bill_id)
-        .single();
-
-      if (bill) {
-        const nextPaid = Number(bill.paid_amount || 0) + Number(proof.amount_claimed || 0);
-        const billAmount = Number(bill.amount || 0);
-        const nextStatus = nextPaid >= billAmount ? 'LUNAS' : 'CICILAN';
-        const receiptNumber = `TRF-${Date.now().toString().slice(-8)}`;
-
-        await supabase.from('bill_payments').insert({
-          bill_id: bill.id,
-          amount_paid: Number(proof.amount_claimed),
-          payment_method: proof.payment_method,
-          payment_date: proof.transfer_date || nowIso.slice(0, 10),
-          receipt_number: receiptNumber,
-          recorded_by: session.userId,
-          notes: `Verifikasi bukti transfer mandiri (${proof.id.slice(0, 8)})`,
-        });
-
-        await supabase
-          .from('student_bills')
-          .update({
-            paid_amount: nextPaid,
-            status: nextStatus,
-          })
-          .eq('id', bill.id);
-
-        const { data: billMeta } = await supabase
-          .from('student_bills')
-          .select('student:students(full_name), fee_type:fee_types(name, category)')
-          .eq('id', bill.id)
-          .maybeSingle();
-        const feeObj = Array.isArray(billMeta?.fee_type) ? billMeta.fee_type[0] : billMeta?.fee_type;
-        const stuObj = Array.isArray(billMeta?.student) ? billMeta.student[0] : billMeta?.student;
-        const isKomite = feeObj?.category === 'KOMITE';
-        await enqueueFinancePosting({
-          sourceModule: isKomite ? 'KOMITE_PAYMENT' : 'SPP_PAYMENT',
-          sourceRefId: `proof-${proof.id}`,
-          entryDate: proof.transfer_date || nowIso.slice(0, 10),
-          entryType: 'MASUK',
-          suggestedFundingSource: isKomite ? 'KOMITE' : 'LAINNYA',
-          suggestedCategory: feeObj?.name || (isKomite ? 'Iuran Komite' : 'SPP Siswa'),
-          description: `Verifikasi Bukti Transfer ${feeObj?.name || 'SPP'} — ${stuObj?.full_name || 'Siswa'} (${receiptNumber})`,
-          amount: Number(proof.amount_claimed),
-          paymentChannel: mapPaymentMethodToChannel(proof.payment_method),
-          referenceNo: receiptNumber,
-          receiptUrl: proof.proof_file_url || null,
-          createdBy: session.userId,
-        });
-      }
-    }
-
+    // Optimistic lock atomik untuk mencegah double-approval / double-payment bersamaan
     const { data: updated, error: updErr } = await supabase
       .from('spp_payment_proofs')
       .update({
         status: parsed.data.decision,
-        reviewer_notes: parsed.data.reviewer_notes || null,
+        reviewer_notes: trimmedNotes,
         reviewed_by: session.userId,
         reviewed_at: nowIso,
         updated_at: nowIso,
       })
       .eq('id', proof.id)
+      .eq('status', 'MENUNGGU_VERIFIKASI')
       .select('*')
-      .single();
+      .maybeSingle();
 
-    if (updErr) return NextResponse.json({ error: sanitizeApiError(updErr) }, { status: 500 });
+    if (updErr) {
+      return NextResponse.json({ error: sanitizeApiError(updErr) }, { status: 500 });
+    }
+    if (!updated) {
+      return NextResponse.json(
+        { error: 'Bukti transfer ini baru saja diproses oleh pengguna lain. Silakan segarkan halaman.' },
+        { status: 409 }
+      );
+    }
+
+    let receiptNumber: string | null = null;
+    if (parsed.data.decision === 'DISETUJUI') {
+      const { data: bill, error: billErr } = await supabase
+        .from('student_bills')
+        .select('id, amount, paid_amount, status, student_id')
+        .eq('id', proof.bill_id)
+        .maybeSingle();
+
+      if (billErr || !bill) {
+        await supabase
+          .from('spp_payment_proofs')
+          .update({
+            status: 'MENUNGGU_VERIFIKASI',
+            reviewer_notes: null,
+            reviewed_by: null,
+            reviewed_at: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', proof.id);
+        return NextResponse.json({ error: 'Tagihan SPP terkait tidak ditemukan.' }, { status: 404 });
+      }
+
+      const nextPaid = Number(bill.paid_amount || 0) + Number(proof.amount_claimed || 0);
+      const billAmount = Number(bill.amount || 0);
+      const nextStatus = nextPaid >= billAmount ? 'LUNAS' : 'CICILAN';
+      const receiptRand = Math.random().toString(36).slice(2, 6).toUpperCase();
+      receiptNumber = `TRF-${Date.now().toString().slice(-8)}-${receiptRand}`;
+
+      const { error: payErr } = await supabase.from('bill_payments').insert({
+        bill_id: bill.id,
+        amount_paid: Number(proof.amount_claimed),
+        payment_method: proof.payment_method,
+        payment_date: proof.transfer_date || nowIso.slice(0, 10),
+        receipt_number: receiptNumber,
+        recorded_by: session.userId,
+        notes: `Verifikasi bukti transfer mandiri (${proof.id.slice(0, 8)})`,
+      });
+
+      if (payErr) {
+        await supabase
+          .from('spp_payment_proofs')
+          .update({
+            status: 'MENUNGGU_VERIFIKASI',
+            reviewer_notes: null,
+            reviewed_by: null,
+            reviewed_at: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', proof.id);
+        return NextResponse.json({ error: sanitizeApiError(payErr) }, { status: 500 });
+      }
+
+      const { error: billUpdErr } = await supabase
+        .from('student_bills')
+        .update({
+          paid_amount: nextPaid,
+          status: nextStatus,
+        })
+        .eq('id', bill.id);
+
+      if (billUpdErr) {
+        return NextResponse.json({ error: sanitizeApiError(billUpdErr) }, { status: 500 });
+      }
+
+      const { data: billMeta } = await supabase
+        .from('student_bills')
+        .select('student:students(full_name), fee_type:fee_types(name, category)')
+        .eq('id', bill.id)
+        .maybeSingle();
+      const feeObj = Array.isArray(billMeta?.fee_type) ? billMeta.fee_type[0] : billMeta?.fee_type;
+      const stuObj = Array.isArray(billMeta?.student) ? billMeta.student[0] : billMeta?.student;
+      const isKomite = feeObj?.category === 'KOMITE';
+      await enqueueFinancePosting({
+        sourceModule: isKomite ? 'KOMITE_PAYMENT' : 'SPP_PAYMENT',
+        sourceRefId: `proof-${proof.id}`,
+        entryDate: proof.transfer_date || nowIso.slice(0, 10),
+        entryType: 'MASUK',
+        suggestedFundingSource: isKomite ? 'KOMITE' : 'LAINNYA',
+        suggestedCategory: feeObj?.name || (isKomite ? 'Iuran Komite' : 'SPP Siswa'),
+        description: `Verifikasi Bukti Transfer ${feeObj?.name || 'SPP'} — ${stuObj?.full_name || 'Siswa'} (${receiptNumber})`,
+        amount: Number(proof.amount_claimed),
+        paymentChannel: mapPaymentMethodToChannel(proof.payment_method),
+        referenceNo: receiptNumber,
+        receiptUrl: proof.proof_file_url || null,
+        createdBy: session.userId,
+      });
+    }
+
+    await recordAuditLog({
+      session,
+      request,
+      module: 'KEUANGAN_SPP',
+      action: parsed.data.decision === 'DISETUJUI' ? 'APPROVE_SPP_PROOF' : 'REJECT_SPP_PROOF',
+      entityType: 'spp_payment_proof',
+      entityId: proof.id,
+      summary: `${parsed.data.decision === 'DISETUJUI' ? 'Menyetujui' : 'Menolak'} bukti transfer SPP sebesar Rp${Number(proof.amount_claimed).toLocaleString('id-ID')}${receiptNumber ? ` (${receiptNumber})` : ''}`,
+      metadata: {
+        proofId: proof.id,
+        billId: proof.bill_id,
+        studentId: proof.student_id,
+        amountClaimed: Number(proof.amount_claimed),
+        decision: parsed.data.decision,
+        receiptNumber,
+        reviewerNotes: trimmedNotes,
+      },
+    });
 
     await notifyStudentFamilyEvent({
       studentId: proof.student_id,
@@ -252,7 +327,7 @@ export async function PATCH(request: Request) {
       body:
         parsed.data.decision === 'DISETUJUI'
           ? `Pembayaran sebesar Rp${Number(proof.amount_claimed).toLocaleString('id-ID')} telah diverifikasi Bendahara.`
-          : `Bukti transfer ditolak.${parsed.data.reviewer_notes ? ` Catatan: ${parsed.data.reviewer_notes}` : ''}`,
+          : `Bukti transfer ditolak.${trimmedNotes ? ` Catatan: ${trimmedNotes}` : ''}`,
       url: '/portal/orang-tua/spp',
     });
 
