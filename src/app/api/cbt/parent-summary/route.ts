@@ -8,6 +8,8 @@ import {
   diagnoseCbtSupabaseKey,
 } from '@/lib/supabase/cbt-admin';
 import { loadCbtKkmContext, resolveKkmFromContext } from '@/lib/cbt/kkm';
+import { extractAvatarFromStudentRow } from '@/lib/cbt/avatar-server';
+import { buildCbtParticipantAvatarUrl } from '@/lib/cbt/student-avatar';
 
 /**
  * GET /api/cbt/parent-summary?studentId=...
@@ -39,32 +41,37 @@ export async function GET(request: NextRequest) {
     const mainDb = createSupabaseAdminClient();
     const isAdmin = hasAnyRole(session, ['SUPERADMIN', 'OPERATOR']);
 
-    let studentRow: { id: string; classroom_id: string | null; full_name: string } | null = null;
+    type StudentSummaryRow = {
+      id: string;
+      classroom_id: string | null;
+      full_name: string;
+      photo_url?: string | null;
+      profile?: { avatar_url?: string | null } | Array<{ avatar_url?: string | null }> | null;
+    };
+    let studentRow: StudentSummaryRow | null = null;
 
     if (isAdmin && requestedStudentId) {
       const { data } = await mainDb
         .from('students')
-        .select('id, classroom_id, full_name')
+        .select('id, classroom_id, full_name, photo_url, profile:profiles(avatar_url)')
         .eq('id', requestedStudentId)
         .maybeSingle();
-      studentRow = data as typeof studentRow;
+      studentRow = data as StudentSummaryRow | null;
     } else if (hasAnyRole(session, ['SISWA'])) {
       const { data } = await mainDb
         .from('students')
-        .select('id, classroom_id, full_name')
+        .select('id, classroom_id, full_name, photo_url, profile:profiles(avatar_url)')
         .eq('profile_id', session.userId)
         .maybeSingle();
-      studentRow = data as typeof studentRow;
+      studentRow = data as StudentSummaryRow | null;
     } else if (hasAnyRole(session, ['ORANG_TUA'])) {
       const { data: links } = await mainDb
         .from('student_guardians')
-        .select('student:students(id, classroom_id, full_name)')
+        .select('student:students(id, classroom_id, full_name, photo_url, profile:profiles(avatar_url))')
         .eq('profile_id', session.userId);
       const children = (links || [])
-        .map((l) => (Array.isArray(l.student) ? l.student[0] : l.student))
-        .filter((s): s is { id: string; classroom_id: string | null; full_name: string } =>
-          Boolean(s && s.id)
-        );
+        .map((l) => (Array.isArray(l.student) ? l.student[0] : l.student) as StudentSummaryRow | null | undefined)
+        .filter((s): s is StudentSummaryRow => Boolean(s && s.id));
       studentRow = requestedStudentId
         ? children.find((c) => c.id === requestedStudentId) || children[0] || null
         : children[0] || null;
@@ -161,10 +168,17 @@ export async function GET(request: NextRequest) {
       .filter((x): x is NonNullable<typeof x> => Boolean(x))
       .slice(0, 6);
 
+    const avatarMeta = extractAvatarFromStudentRow(studentRow);
+    const avatarUrl = avatarMeta.hasAvatar
+      ? buildCbtParticipantAvatarUrl(studentRow.id, avatarMeta.version)
+      : null;
+
     return NextResponse.json({
       ok: true,
       configured: true,
+      studentId: studentRow.id,
       studentName: studentRow.full_name,
+      avatarUrl,
       upcomingExams,
       recentResults,
     });

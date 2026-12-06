@@ -22,6 +22,7 @@ import {
 } from '@/lib/alumni/education-level';
 import { AlumniHistoryModal } from '@/components/portal/sdm/alumni/alumni-history-modal';
 import { AlumniBoardSection } from '@/components/portal/sdm/alumni/alumni-board-section';
+import { AlumniMyGraduationDocsSection } from '@/components/portal/sdm/alumni/alumni-my-graduation-docs-section';
 
 interface AlumniRow {
   id: string;
@@ -44,8 +45,10 @@ type AlumniActivity = AlumniActivityType;
 const ACTIVITY_LABELS = SHARED_ACTIVITY_LABELS;
 
 export default function AlumniPage() {
-  const { hasPermission } = usePortalSession();
+  const { roles, hasPermission } = usePortalSession();
   const canSubmit = hasPermission(PERMISSIONS.ALUMNI_SUBMIT);
+  const isAlumniRole = roles.includes('ALUMNI');
+  const [docsRefreshKey, setDocsRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -130,6 +133,7 @@ export default function AlumniPage() {
       } else {
         showToast(data?.message || 'Profil alumni berhasil diklaim.');
         setClaimForm({ nisn: '', graduation_year: String(new Date().getFullYear()) });
+        setDocsRefreshKey((k) => k + 1);
         await loadData('refresh');
       }
     } catch {
@@ -350,7 +354,10 @@ export default function AlumniPage() {
           </div>
           <button
             type="button"
-            onClick={() => void loadData('refresh')}
+            onClick={() => {
+              setDocsRefreshKey((k) => k + 1);
+              void loadData('refresh');
+            }}
             disabled={refreshing || submitting}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition disabled:opacity-60"
             title="Muat ulang data alumni"
@@ -360,6 +367,11 @@ export default function AlumniPage() {
           </button>
         </div>
       </div>
+
+      <AlumniMyGraduationDocsSection
+        isAlumniRole={isAlumniRole}
+        refreshKey={docsRefreshKey}
+      />
 
       {canSubmit && (
         <form

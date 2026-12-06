@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { CBT_QUESTION_TYPE_LABELS, type CbtQuestionType } from '@/lib/cbt/types';
 import { prepareRichTextHtmlForRender, stripHtmlToPlainText } from '@/lib/security/rich-text';
+import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
 
 function formatReviewKey(type: CbtQuestionType, key: Record<string, unknown> | null | undefined): string {
   if (!key) return '-';
@@ -51,7 +52,12 @@ interface ResultResponse {
   policyHidden: boolean;
   canShowReview?: boolean;
   examTitle?: string;
-  student?: { fullName: string; classroomName: string | null };
+  student?: {
+    studentId?: string;
+    fullName: string;
+    classroomName: string | null;
+    avatarUrl?: string | null;
+  };
   exam?: { title: string; subject_name: string; passing_grade: number };
   attempt?: {
     id: string;
@@ -115,14 +121,40 @@ export default function CbtStudentResultPage() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
+        <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
           <Link
             href="/cbt"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-emerald-700"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-emerald-700 shrink-0"
           >
-            <ArrowLeft className="w-4 h-4" /> Kembali ke Dashboard CBT
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Kembali ke Dashboard CBT</span>
+            <span className="sm:hidden">Kembali</span>
           </Link>
-          <span className="text-xs font-bold text-emerald-700">Hasil Ujian CBT</span>
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="hidden md:inline text-xs font-bold text-emerald-700 shrink-0">
+              Hasil Ujian CBT
+            </span>
+            {data?.student && (
+              <div className="flex items-center gap-2 min-w-0 pl-2 sm:border-l border-slate-200">
+                <CbtStudentAvatar
+                  fullName={data.student.fullName}
+                  seed={data.student.studentId || data.student.fullName}
+                  avatarUrl={data.student.avatarUrl}
+                  size="xs"
+                />
+                <div className="min-w-0 text-left">
+                  <p className="text-xs font-bold text-slate-900 truncate max-w-[140px] sm:max-w-[200px]">
+                    {data.student.fullName}
+                  </p>
+                  {data.student.classroomName && (
+                    <p className="text-[10px] text-slate-500 truncate">
+                      {data.student.classroomName}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -141,19 +173,30 @@ export default function CbtStudentResultPage() {
           <>
             {/* Score Summary Card */}
             <div className="bg-white rounded-3xl border border-slate-200 p-6 flex flex-col sm:flex-row items-center justify-between gap-5">
-              <div className="space-y-1 text-center sm:text-left">
-                <span className="text-[11px] font-bold text-emerald-700 uppercase">
-                  {data.exam.subject_name}
-                </span>
-                <h1 className="text-lg font-extrabold text-slate-900">{data.exam.title}</h1>
-                <p className="text-xs text-slate-500">
-                  {data.student?.fullName} · {data.student?.classroomName || ''}
-                </p>
-                {data.attempt.essay_pending && (
-                  <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg mt-2">
-                    <Clock className="w-3.5 h-3.5" /> Nilai sementara (jawaban esai menunggu koreksi guru)
-                  </p>
+              <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 text-center sm:text-left">
+                {data.student && (
+                  <CbtStudentAvatar
+                    fullName={data.student.fullName}
+                    seed={data.student.studentId || data.student.fullName}
+                    avatarUrl={data.student.avatarUrl}
+                    size="lg"
+                  />
                 )}
+                <div className="space-y-1">
+                  <span className="text-[11px] font-bold text-emerald-700 uppercase">
+                    {data.exam.subject_name}
+                  </span>
+                  <h1 className="text-lg font-extrabold text-slate-900">{data.exam.title}</h1>
+                  <p className="text-xs text-slate-500">
+                    {data.student?.fullName}
+                    {data.student?.classroomName ? ` · ${data.student.classroomName}` : ''}
+                  </p>
+                  {data.attempt.essay_pending && (
+                    <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg mt-2">
+                      <Clock className="w-3.5 h-3.5" /> Nilai sementara (jawaban esai menunggu koreksi guru)
+                    </p>
+                  )}
+                </div>
               </div>
               <div className="text-center shrink-0">
                 <div

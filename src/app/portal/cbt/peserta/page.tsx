@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { generateCbtExamCardsPdf, type CbtCardStudent } from '@/lib/cbt/exam-card-pdf';
+import { buildCbtParticipantAvatarUrl } from '@/lib/cbt/student-avatar';
 import { generateCbtRoomAttendancePdf } from '@/lib/cbt/exam-attendance-pdf';
 
 interface ParticipantRow {
@@ -314,7 +315,9 @@ export default function CbtParticipantsPage() {
         const fresh = freshMap.get(row.student_id);
         if (!fresh?.has_account || !fresh.username || !fresh.plain_password) continue;
         printable.push({
+          student_id: fresh.student_id,
           full_name: fresh.full_name,
+          avatar_url: buildCbtParticipantAvatarUrl(fresh.student_id),
           nis: fresh.nis,
           classroom_name: fresh.classroom_name,
           participant_number: fresh.participant_number,

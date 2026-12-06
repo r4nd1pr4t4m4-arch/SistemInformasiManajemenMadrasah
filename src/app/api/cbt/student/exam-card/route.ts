@@ -14,7 +14,9 @@ export async function GET() {
   }
 
   try {
-    const result = await resolveStudentExamCardForTerm(student.studentId);
+    const result = await resolveStudentExamCardForTerm(student.studentId, {
+      avatarScope: 'cbt',
+    });
     return NextResponse.json({
       ok: true,
       ...result,

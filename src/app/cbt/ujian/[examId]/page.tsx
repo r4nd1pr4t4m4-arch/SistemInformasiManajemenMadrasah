@@ -42,6 +42,7 @@ import { CbtClozeRenderer } from '@/components/cbt/cbt-cloze-renderer';
 import { CbtTrueFalseTable } from '@/components/cbt/cbt-true-false-table';
 import { CbtMatchingBoard } from '@/components/cbt/cbt-matching-board';
 import { CbtDialogModal } from '@/components/cbt/cbt-dialog-modal';
+import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
 import { extractClozeBlanksFromOptions } from '@/lib/domain/cbt';
 import { getStudentExamTheme } from '@/lib/cbt/exam-theme';
 import {
@@ -198,6 +199,12 @@ export default function CbtExamRunnerPage() {
     | { kind: 'SUBMIT_CONFIRM' }
   >(null);
   const [studentWatermark, setStudentWatermark] = useState<string>('');
+  const [studentProfile, setStudentProfile] = useState<{
+    studentId?: string | null;
+    fullName: string;
+    avatarUrl?: string | null;
+    participantNumber?: string | null;
+  } | null>(null);
   const [screenProtected, setScreenProtected] = useState<boolean>(false);
   const shieldTimerRef = useRef<number | null>(null);
 
@@ -317,9 +324,11 @@ export default function CbtExamRunnerPage() {
           submitted?: boolean;
           attemptId?: string;
           student?: {
+            student_id?: string | null;
             full_name?: string | null;
             username?: string | null;
             participant_number?: string | null;
+            avatar_url?: string | null;
           };
           attempt?: {
             id: string;
@@ -378,6 +387,12 @@ export default function CbtExamRunnerPage() {
             json.student.participant_number?.trim() || json.student.username?.trim(),
           ].filter(Boolean);
           setStudentWatermark(wmParts.join(' · '));
+          setStudentProfile({
+            studentId: json.student.student_id ?? null,
+            fullName: json.student.full_name?.trim() || json.student.username?.trim() || 'Peserta CBT',
+            avatarUrl: json.student.avatar_url ?? null,
+            participantNumber: json.student.participant_number?.trim() || json.student.username?.trim() || null,
+          });
         }
         const loadedQuestions = json.questions || [];
         const nextTimingMode: CbtTimingMode =
@@ -1584,9 +1599,24 @@ export default function CbtExamRunnerPage() {
       {/* Sticky Exam Header */}
       <header className={`sticky top-0 z-30 ${examTheme.headerBg} text-white px-3 sm:px-4 py-2.5 sm:py-3 shadow-sm`}>
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 min-w-0">
-              <p className="text-sm font-extrabold truncate">{examTitle}</p>
+          <div className="min-w-0 flex-1 flex items-center gap-2.5">
+            {studentProfile && (
+              <CbtStudentAvatar
+                fullName={studentProfile.fullName}
+                seed={studentProfile.studentId || studentProfile.fullName}
+                avatarUrl={studentProfile.avatarUrl}
+                size="xs"
+                className="ring-1 ring-white/30"
+                title={
+                  studentProfile.participantNumber
+                    ? `${studentProfile.fullName} (${studentProfile.participantNumber})`
+                    : studentProfile.fullName
+                }
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <p className="text-sm font-extrabold truncate">{examTitle}</p>
               <span
                 className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                   !isOnline
@@ -1613,12 +1643,13 @@ export default function CbtExamRunnerPage() {
                   : 'Online'}
               </span>
             </div>
-            <p className={`text-[11px] ${examTheme.headerSubText}`}>
-              Soal {currentIdx + 1} dari {questions.length} · Dijawab {answeredCount}/{questions.length}
-              {!isOnline && ' · Tersimpan di Perangkat'}
-              {isOnline && savingState === 'SAVING' && ' · Menyimpan...'}
-              {isOnline && savingState === 'SAVED' && ' · Tersimpan'}
-            </p>
+              <p className={`text-[11px] ${examTheme.headerSubText}`}>
+                Soal {currentIdx + 1} dari {questions.length} · Dijawab {answeredCount}/{questions.length}
+                {!isOnline && ' · Tersimpan di Perangkat'}
+                {isOnline && savingState === 'SAVING' && ' · Menyimpan...'}
+                {isOnline && savingState === 'SAVED' && ' · Tersimpan'}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
             {/* Kontrol Aksesibilitas: Ukuran Font A- / A+ & Mode Sepia */}

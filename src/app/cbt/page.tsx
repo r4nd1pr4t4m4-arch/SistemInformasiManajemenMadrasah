@@ -9,7 +9,6 @@ import {
   Clock,
   IdCard,
   KeyRound,
-  Laptop,
   Layers,
   Loader2,
   Lock,
@@ -29,13 +28,16 @@ import {
 import { groupExamsBySchedule } from '@/lib/cbt/exam-grouping';
 import { CbtDialogModal } from '@/components/cbt/cbt-dialog-modal';
 import { CbtStudentExamCard } from '@/components/cbt/cbt-student-exam-card';
+import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
 import type { ResolveStudentExamCardResult } from '@/lib/cbt/exam-card-access';
 
 interface StudentProfile {
+  studentId?: string;
   fullName: string;
   username: string;
   classroomName: string | null;
   participantNumber: string | null;
+  avatarUrl?: string | null;
 }
 
 interface StudentExamSectionDuration {
@@ -334,9 +336,12 @@ export default function CbtStudentDashboardPage() {
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 py-3">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              <Laptop className="w-5 h-5" />
-            </div>
+            <CbtStudentAvatar
+              fullName={student?.fullName || 'Peserta CBT'}
+              seed={student?.studentId || student?.username}
+              avatarUrl={student?.avatarUrl}
+              size="sm"
+            />
             <div className="min-w-0">
               <p className="text-sm font-extrabold text-slate-900 truncate">
                 {student?.fullName || 'Peserta CBT'}

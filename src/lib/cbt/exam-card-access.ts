@@ -1,10 +1,16 @@
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { createCbtSupabaseAdminClient, isCbtSupabaseConfigured } from '@/lib/supabase/cbt-admin';
 import { decryptCbtSecret } from '@/lib/cbt/crypto';
+import { extractAvatarFromStudentRow } from '@/lib/cbt/avatar-server';
+import {
+  buildCbtParticipantAvatarUrl,
+  buildCbtStudentAvatarUrl,
+} from '@/lib/cbt/student-avatar';
 
 export interface CbtStudentExamCardPayload {
   student_id: string;
   full_name: string;
+  avatar_url: string | null;
   nis: string | null;
   nisn: string | null;
   classroom_name: string;
@@ -39,7 +45,8 @@ export interface ResolveStudentExamCardResult {
  * 3. Akun CBT siswa aktif, tidak diblokir, terikat pada TA & semester aktif, dan `can_view_exam_card === true`.
  */
 export async function resolveStudentExamCardForTerm(
-  studentId: string
+  studentId: string,
+  options?: { avatarScope?: 'cbt' | 'portal' }
 ): Promise<ResolveStudentExamCardResult> {
   if (!studentId) {
     return { allowed: false, reason: 'Identitas siswa tidak ditemukan.', card: null };
@@ -146,7 +153,7 @@ export async function resolveStudentExamCardForTerm(
     await Promise.all([
       mainDb
         .from('students')
-        .select('id, full_name, nis, nisn')
+        .select('id, full_name, nis, nisn, photo_url, profile:profiles(avatar_url)')
         .eq('id', studentId)
         .maybeSingle(),
       mainDb
@@ -214,12 +221,26 @@ export async function resolveStudentExamCardForTerm(
     };
   }
 
+  const avatarMeta = extractAvatarFromStudentRow(
+    studentRow as {
+      photo_url?: string | null;
+      profile?: { avatar_url?: string | null } | Array<{ avatar_url?: string | null }> | null;
+    }
+  );
+  const avatarScope = options?.avatarScope ?? 'portal';
+  const avatarUrl = avatarMeta.hasAvatar
+    ? avatarScope === 'cbt'
+      ? buildCbtStudentAvatarUrl(avatarMeta.version)
+      : buildCbtParticipantAvatarUrl(studentId, avatarMeta.version)
+    : null;
+
   return {
     allowed: true,
     reason: null,
     card: {
       student_id: studentId,
       full_name: String(studentRow.full_name || 'Siswa'),
+      avatar_url: avatarUrl,
       nis: (studentRow.nis as string | null) ?? null,
       nisn: (studentRow.nisn as string | null) ?? null,
       classroom_name: String((cls as { name?: string } | null)?.name || '-'),

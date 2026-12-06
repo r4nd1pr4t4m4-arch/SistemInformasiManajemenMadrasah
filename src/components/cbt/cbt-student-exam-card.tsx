@@ -18,6 +18,7 @@ import type {
   ResolveStudentExamCardResult,
 } from '@/lib/cbt/exam-card-access';
 import { generateCbtExamCardsPdf } from '@/lib/cbt/exam-card-pdf';
+import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
 
 interface CbtStudentExamCardProps {
   result: ResolveStudentExamCardResult;
@@ -80,7 +81,9 @@ export function CbtStudentExamCard({
       await generateCbtExamCardsPdf(
         [
           {
+            student_id: card.student_id,
             full_name: card.full_name,
+            avatar_url: card.avatar_url,
             nis: card.nis || card.nisn || '-',
             classroom_name: card.classroom_name,
             participant_number: card.participant_number || '-',
@@ -144,25 +147,35 @@ export function CbtStudentExamCard({
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               Identitas Peserta
             </p>
-            <p className="mt-1 text-sm font-bold text-slate-900">
-              {card.full_name}
-            </p>
-            <div className="mt-1.5 space-y-0.5 text-xs text-slate-600">
-              <p>
-                Kelas: <span className="font-semibold text-slate-800">{card.classroom_name}</span>
-              </p>
-              <p>
-                NIS / NISN:{' '}
-                <span className="font-mono font-semibold text-slate-800">
-                  {card.nis || '-'} / {card.nisn || '-'}
-                </span>
-              </p>
-              <p>
-                No. Peserta:{' '}
-                <span className="font-mono font-bold text-indigo-700">
-                  {card.participant_number || '-'}
-                </span>
-              </p>
+            <div className="mt-2 flex items-start gap-3">
+              <CbtStudentAvatar
+                fullName={card.full_name}
+                seed={card.student_id || card.full_name}
+                avatarUrl={card.avatar_url}
+                size="lg"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold text-slate-900 truncate">
+                  {card.full_name}
+                </p>
+                <div className="mt-1 space-y-0.5 text-xs text-slate-600">
+                  <p>
+                    Kelas: <span className="font-semibold text-slate-800">{card.classroom_name}</span>
+                  </p>
+                  <p>
+                    NIS / NISN:{' '}
+                    <span className="font-mono font-semibold text-slate-800">
+                      {card.nis || '-'} / {card.nisn || '-'}
+                    </span>
+                  </p>
+                  <p>
+                    No. Peserta:{' '}
+                    <span className="font-mono font-bold text-indigo-700">
+                      {card.participant_number || '-'}
+                    </span>
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
 

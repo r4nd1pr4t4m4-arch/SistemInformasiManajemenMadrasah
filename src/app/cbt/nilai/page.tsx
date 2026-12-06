@@ -4,6 +4,14 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, ArrowLeft, Award, CheckCircle2, Loader2 } from 'lucide-react';
+import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
+
+interface GradeStudent {
+  studentId?: string;
+  fullName: string;
+  classroomName: string | null;
+  avatarUrl?: string | null;
+}
 
 interface GradeExam {
   id: string;
@@ -23,6 +31,7 @@ interface GradeExam {
 export default function CbtStudentGradesPage() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
+  const [student, setStudent] = useState<GradeStudent | null>(null);
   const [globalShowResult, setGlobalShowResult] = useState(true);
   const [finished, setFinished] = useState<GradeExam[]>([]);
 
@@ -35,8 +44,9 @@ export default function CbtStudentGradesPage() {
         }
         return res.json();
       })
-      .then((json: { globalShowResult?: boolean; exams?: GradeExam[] } | null) => {
+      .then((json: { student?: GradeStudent; globalShowResult?: boolean; exams?: GradeExam[] } | null) => {
         if (!json) return;
+        setStudent(json.student || null);
         setGlobalShowResult(json.globalShowResult ?? true);
         setFinished((json.exams || []).filter((e) => e.student_status === 'SELESAI'));
       })
@@ -46,16 +56,40 @@ export default function CbtStudentGradesPage() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
+        <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
           <Link
             href="/cbt"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-emerald-700"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-emerald-700 shrink-0"
           >
-            <ArrowLeft className="w-4 h-4" /> Kembali ke Dashboard CBT
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Kembali ke Dashboard CBT</span>
+            <span className="sm:hidden">Kembali</span>
           </Link>
-          <span className="text-xs font-bold text-emerald-700 inline-flex items-center gap-1">
-            <Award className="w-4 h-4" /> Daftar Nilai CBT Saya
-          </span>
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="hidden md:inline-flex text-xs font-bold text-emerald-700 items-center gap-1 shrink-0">
+              <Award className="w-4 h-4" /> Daftar Nilai CBT Saya
+            </span>
+            {student && (
+              <div className="flex items-center gap-2 min-w-0 pl-2 sm:border-l border-slate-200">
+                <CbtStudentAvatar
+                  fullName={student.fullName}
+                  seed={student.studentId || student.fullName}
+                  avatarUrl={student.avatarUrl}
+                  size="xs"
+                />
+                <div className="min-w-0 text-left">
+                  <p className="text-xs font-bold text-slate-900 truncate max-w-[140px] sm:max-w-[200px]">
+                    {student.fullName}
+                  </p>
+                  {student.classroomName && (
+                    <p className="text-[10px] text-slate-500 truncate">
+                      {student.classroomName}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 

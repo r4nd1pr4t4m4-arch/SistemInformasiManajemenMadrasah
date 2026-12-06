@@ -11,15 +11,22 @@ import {
   GraduationCap,
   Link2,
   Loader2,
+  Lock,
   RefreshCw,
+  Unlock,
 } from 'lucide-react';
 import { SdmDocumentSection, type SdmDocumentItem } from '@/components/sdm/sdm-document-section';
+import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { ALUMNI_DOC_MANAGER_ROLES } from '@/lib/alumni/graduation-documents';
 
 const ALUMNI_DOC_OPTIONS = [
-  { value: 'IJAZAH_MI_SD', label: 'Ijazah Kelulusan / SKL' },
+  { value: 'SKL', label: 'Surat Keterangan Lulus (SKL)' },
+  { value: 'IJAZAH', label: 'Ijazah Kelulusan' },
+  { value: 'TRANSKRIP_NILAI', label: 'Transkrip Nilai' },
+  { value: 'IJAZAH_MI_SD', label: 'Ijazah Jenjang Sebelumnya' },
   { value: 'KK', label: 'Kartu Keluarga (KK)' },
   { value: 'AKTA_KELAHIRAN', label: 'Akta Kelahiran' },
-  { value: 'LAINNYA', label: 'Transkrip / Sertifikat / Dokumen Alumni Lainnya' },
+  { value: 'LAINNYA', label: 'Sertifikat / Dokumen Alumni Lainnya' },
 ];
 
 const ACTIVITY_LABELS: Record<string, string> = {
@@ -34,9 +41,13 @@ const ACTIVITY_LABELS: Record<string, string> = {
 export default function DetailAlumniPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id || '';
+  const { hasPermission } = usePortalSession();
+  const canManageGraduationDocs = hasPermission([...ALUMNI_DOC_MANAGER_ROLES]);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [togglingAccess, setTogglingAccess] = useState(false);
+  const [accessNotice, setAccessNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [student, setStudent] = useState<Record<string, unknown> | null>(null);
   const [tracers, setTracers] = useState<Record<string, unknown>[]>([]);
@@ -287,6 +298,99 @@ export default function DetailAlumniPage() {
             </div>
           )}
         </div>
+      </div>
+
+      <div
+        className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          Boolean(student.can_access_graduation_docs)
+            ? 'border-emerald-200 bg-emerald-50/70'
+            : 'border-amber-200 bg-amber-50/70'
+        }`}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={`mt-0.5 w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              Boolean(student.can_access_graduation_docs)
+                ? 'bg-emerald-600 text-white'
+                : 'bg-amber-100 text-amber-700'
+            }`}
+          >
+            {Boolean(student.can_access_graduation_docs) ? (
+              <Unlock className="w-4.5 h-4.5" />
+            ) : (
+              <Lock className="w-4.5 h-4.5" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900">
+              Izin Akses Dokumen Kelulusan (SKL, Ijazah, Transkrip):{' '}
+              <span
+                className={
+                  Boolean(student.can_access_graduation_docs)
+                    ? 'text-emerald-700'
+                    : 'text-amber-800'
+                }
+              >
+                {Boolean(student.can_access_graduation_docs) ? 'TERBUKA' : 'TERKUNCI'}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+              Mengatur apakah alumni ini diperbolehkan melihat &amp; mengunduh SKL, Ijazah, dan
+              Transkrip Nilai di Portal Peran Alumni maupun halaman publik <code>/alumni</code>.
+            </p>
+            {accessNotice && (
+              <p className="text-xs font-semibold text-emerald-700 mt-1">{accessNotice}</p>
+            )}
+          </div>
+        </div>
+        {canManageGraduationDocs && (
+          <button
+            type="button"
+            disabled={togglingAccess}
+            onClick={async () => {
+              setTogglingAccess(true);
+              setAccessNotice(null);
+              try {
+                const nextAllowed = !Boolean(student.can_access_graduation_docs);
+                const res = await fetch('/api/sdm/alumni/documents/access', {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    mode: 'SINGLE',
+                    student_id: id,
+                    allowed: nextAllowed,
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Gagal mengubah izin akses.');
+                setAccessNotice(
+                  nextAllowed
+                    ? 'Akses dokumen kelulusan berhasil DIBUKA.'
+                    : 'Akses dokumen kelulusan berhasil DIKUNCI.'
+                );
+                await loadDetail(true);
+              } catch (e) {
+                setAccessNotice((e as Error).message);
+              } finally {
+                setTogglingAccess(false);
+              }
+            }}
+            className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-50 ${
+              Boolean(student.can_access_graduation_docs)
+                ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
+          >
+            {togglingAccess ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : Boolean(student.can_access_graduation_docs) ? (
+              <Lock className="w-4 h-4" />
+            ) : (
+              <Unlock className="w-4 h-4" />
+            )}
+            {Boolean(student.can_access_graduation_docs) ? 'Kunci Akses' : 'Buka Akses'}
+          </button>
+        )}
       </div>
 
       <SdmDocumentSection

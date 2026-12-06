@@ -7,6 +7,10 @@ import {
   enforceProxyRateLimit,
   proxyStoredFile,
 } from '@/lib/storage/safe-file-proxy';
+import {
+  ALUMNI_DOC_MANAGER_ROLES,
+  isAlumniGraduationDocType,
+} from '@/lib/alumni/graduation-documents';
 
 async function isSelfOwnerOfSdmEntity(
   supabase: ReturnType<typeof createSupabaseAdminClient>,
@@ -88,11 +92,13 @@ export async function GET(request: NextRequest) {
     if (preferStudentTable) {
       const { data: stDoc } = await supabase
         .from('student_documents')
-        .select('id, student_id, file_url, object_key, file_name, mime_type')
+        .select('id, student_id, document_type, file_url, object_key, file_name, mime_type')
         .eq('id', docId)
         .maybeSingle();
 
       if (stDoc?.file_url) {
+        const isGradDoc = isAlumniGraduationDocType(String(stDoc.document_type || ''));
+        const canManageGradDoc = hasAnyRole(session, [...ALUMNI_DOC_MANAGER_ROLES]);
         if (!canViewSdm) {
           const isOwner = await isSelfOwnerOfSdmEntity(supabase, session.userId, 'SISWA', stDoc.student_id);
           if (!isOwner) {
@@ -101,6 +107,19 @@ export async function GET(request: NextRequest) {
               { status: 403 }
             );
           }
+          if (isGradDoc && !canManageGradDoc) {
+            const { data: stRow } = await supabase
+              .from('students')
+              .select('can_access_graduation_docs')
+              .eq('id', stDoc.student_id)
+              .maybeSingle();
+            if (!stRow?.can_access_graduation_docs) {
+              return NextResponse.json(
+                { error: 'Akses lihat & unduh dokumen kelulusan Anda belum dibuka oleh Tata Usaha/Admin.' },
+                { status: 403 }
+              );
+            }
+          }
         }
         return await proxyStoredFile({
           rawUrl: stDoc.file_url,
@@ -108,7 +127,7 @@ export async function GET(request: NextRequest) {
           fileName: stDoc.file_name,
           mimeType: stDoc.mime_type,
           fallbackBase: 'Dokumen_Siswa',
-          allowedPrefixes: ['student-documents/', 'ppdb/'],
+          allowedPrefixes: ['student-documents/', 'alumni-graduation/', 'ppdb/'],
           cacheControl: 'private, no-store',
         });
       }
@@ -149,11 +168,13 @@ export async function GET(request: NextRequest) {
     if (!preferStudentTable) {
       const { data: stDoc } = await supabase
         .from('student_documents')
-        .select('id, student_id, file_url, object_key, file_name, mime_type')
+        .select('id, student_id, document_type, file_url, object_key, file_name, mime_type')
         .eq('id', docId)
         .maybeSingle();
 
       if (stDoc?.file_url) {
+        const isGradDoc = isAlumniGraduationDocType(String(stDoc.document_type || ''));
+        const canManageGradDoc = hasAnyRole(session, [...ALUMNI_DOC_MANAGER_ROLES]);
         if (!canViewSdm) {
           const isOwner = await isSelfOwnerOfSdmEntity(supabase, session.userId, 'SISWA', stDoc.student_id);
           if (!isOwner) {
@@ -162,6 +183,19 @@ export async function GET(request: NextRequest) {
               { status: 403 }
             );
           }
+          if (isGradDoc && !canManageGradDoc) {
+            const { data: stRow } = await supabase
+              .from('students')
+              .select('can_access_graduation_docs')
+              .eq('id', stDoc.student_id)
+              .maybeSingle();
+            if (!stRow?.can_access_graduation_docs) {
+              return NextResponse.json(
+                { error: 'Akses lihat & unduh dokumen kelulusan Anda belum dibuka oleh Tata Usaha/Admin.' },
+                { status: 403 }
+              );
+            }
+          }
         }
         return await proxyStoredFile({
           rawUrl: stDoc.file_url,
@@ -169,7 +203,7 @@ export async function GET(request: NextRequest) {
           fileName: stDoc.file_name,
           mimeType: stDoc.mime_type,
           fallbackBase: 'Dokumen_Siswa',
-          allowedPrefixes: ['student-documents/', 'ppdb/'],
+          allowedPrefixes: ['student-documents/', 'alumni-graduation/', 'ppdb/'],
           cacheControl: 'private, no-store',
         });
       }

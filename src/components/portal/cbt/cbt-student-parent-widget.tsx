@@ -2,12 +2,15 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Award, CalendarClock, ExternalLink, Laptop } from 'lucide-react';
+import { Award, CalendarClock, ExternalLink } from 'lucide-react';
+import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
 
 interface CbtParentSummaryPayload {
   ok: boolean;
   configured: boolean;
+  studentId?: string;
   studentName?: string;
+  avatarUrl?: string | null;
   upcomingExams: Array<{
     id: string;
     title: string;
@@ -59,9 +62,12 @@ export function CbtStudentParentWidget(props: {
     <section className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 space-y-4 shadow-2xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-            <Laptop className="w-4.5 h-4.5" />
-          </div>
+          <CbtStudentAvatar
+            fullName={data.studentName || 'Siswa'}
+            seed={data.studentId || props.studentId || data.studentName}
+            avatarUrl={data.avatarUrl}
+            size="sm"
+          />
           <div>
             <h2 className="text-sm font-extrabold text-slate-900">
               Ujian &amp; Nilai CBT {data.studentName ? `— ${data.studentName}` : ''}

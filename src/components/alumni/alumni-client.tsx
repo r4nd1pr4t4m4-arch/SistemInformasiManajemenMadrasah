@@ -20,6 +20,7 @@ import {
   type AlumniBoardPost,
 } from '@/components/portal/sdm/alumni/alumni-board-section';
 import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
+import { PublicAlumniDocsSection } from '@/components/alumni/public-alumni-docs-section';
 import { EmptyState, ErrorState } from '@/components/ui/state-views';
 import {
   ACTIVITY_LABELS,
@@ -253,14 +254,22 @@ export function AlumniClient() {
   return (
     <div className="max-w-6xl mx-auto py-6 sm:py-10 px-4 sm:px-6 space-y-6 sm:space-y-8">
       <div className="glass-card rounded-3xl p-5 sm:p-8 space-y-5">
-        <div className="space-y-1.5">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 [overflow-wrap:anywhere]">
-            Sebaran Lulusan &amp; Tracer Study Alumni
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 max-w-2xl leading-relaxed">
-            Data sebaran alumni di perguruan tinggi, dunia kerja, pesantren, dan wirausaha. Alumni
-            dapat mengisi pendataan secara mandiri tanpa perlu login.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+          <div className="space-y-1.5">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 [overflow-wrap:anywhere]">
+              Sebaran Lulusan &amp; Tracer Study Alumni
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 max-w-2xl leading-relaxed">
+              Data sebaran alumni di perguruan tinggi, dunia kerja, pesantren, dan wirausaha. Alumni
+              dapat mengisi pendataan maupun mengunduh dokumen kelulusan secara mandiri tanpa perlu login.
+            </p>
+          </div>
+          <a
+            href="#dokumen-kelulusan"
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition"
+          >
+            Unduh Dokumen Kelulusan
+          </a>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
@@ -317,6 +326,9 @@ export function AlumniClient() {
           </div>
         </div>
       </div>
+
+      {/* Akses & Unduh Dokumen Kelulusan Alumni (Tanpa Login + Verifikasi) */}
+      <PublicAlumniDocsSection />
 
       {/* Form Tracer Study Mandiri & Daftar Alumni */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

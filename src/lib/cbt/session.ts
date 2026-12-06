@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import { createCbtSupabaseAdminClient, isCbtSupabaseConfigured } from '@/lib/supabase/cbt-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import { extractAvatarFromStudentRow } from '@/lib/cbt/avatar-server';
+import { buildCbtStudentAvatarUrl } from '@/lib/cbt/student-avatar';
 
 export const CBT_SESSION_COOKIE = 'simms_cbt_session';
 export const CBT_SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 jam
@@ -26,6 +28,8 @@ export interface AuthenticatedCbtStudent {
   classroomId: string | null;
   classroomName: string | null;
   gradeLevel: string | null;
+  hasAvatar: boolean;
+  avatarUrl: string | null;
 }
 
 function getSessionSecret(): string {
@@ -116,7 +120,7 @@ export async function getCurrentCbtStudent(): Promise<AuthenticatedCbtStudent | 
   const [{ data: studentRow }, { data: activeYear }] = await Promise.all([
     mainDb
       .from('students')
-      .select('id, full_name, nis, nisn')
+      .select('id, full_name, nis, nisn, photo_url, profile:profiles(avatar_url)')
       .eq('id', account.student_id)
       .maybeSingle(),
     mainDb
@@ -156,6 +160,13 @@ export async function getCurrentCbtStudent(): Promise<AuthenticatedCbtStudent | 
       : firstEnrollment.classroom
     : null;
 
+  const avatarMeta = extractAvatarFromStudentRow(
+    studentRow as {
+      photo_url?: string | null;
+      profile?: { avatar_url?: string | null } | Array<{ avatar_url?: string | null }> | null;
+    }
+  );
+
   return {
     accountId: account.id as string,
     studentId: account.student_id as string,
@@ -168,5 +179,7 @@ export async function getCurrentCbtStudent(): Promise<AuthenticatedCbtStudent | 
     classroomId: (cls?.id as string | undefined) ?? (firstEnrollment?.classroom_id as string | undefined) ?? null,
     classroomName: (cls?.name as string | undefined) ?? null,
     gradeLevel: cls?.grade_level != null ? String(cls.grade_level) : null,
+    hasAvatar: avatarMeta.hasAvatar,
+    avatarUrl: avatarMeta.hasAvatar ? buildCbtStudentAvatarUrl(avatarMeta.version) : null,
   };
 }

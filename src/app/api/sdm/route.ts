@@ -9,6 +9,7 @@ import {
   ALL_ALUMNI_ACTIVITIES,
   ALL_ENTRY_PATHWAYS,
 } from '@/lib/alumni/education-level';
+import { ALUMNI_GRADUATION_DOC_TYPES } from '@/lib/alumni/graduation-documents';
 
 const GtkCreateSchema = z.object({
   full_name: z.string().min(2),
@@ -214,7 +215,7 @@ export async function GET(request: NextRequest) {
   }
 
   if (scope === 'alumni') {
-    const [alumniStudentsRes, tracersRes, activeStudentsRes, activeAccounts, settingsRes] = await Promise.all([
+    const [alumniStudentsRes, tracersRes, activeStudentsRes, activeAccounts, settingsRes, gradDocsRes] = await Promise.all([
       supabase
         .from('students')
         .select('*, profile:profiles(id, full_name, email, phone)')
@@ -233,6 +234,10 @@ export async function GET(request: NextRequest) {
         .order('full_name', { ascending: true }),
       fetchActiveAccounts(supabase),
       supabase.from('institution_settings').select('education_level').limit(1).maybeSingle(),
+      supabase
+        .from('student_documents')
+        .select('student_id, document_type')
+        .in('document_type', [...ALUMNI_GRADUATION_DOC_TYPES]),
     ]);
 
     if (alumniStudentsRes.error) {
@@ -242,8 +247,29 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: tracersRes.error.message }, { status: 500 });
     }
 
+    const gradDocsMap = new Map<string, { SKL: boolean; IJAZAH: boolean; TRANSKRIP_NILAI: boolean }>();
+    for (const d of gradDocsRes.data || []) {
+      const sid = String(d.student_id || '');
+      if (!sid) continue;
+      const cur = gradDocsMap.get(sid) || { SKL: false, IJAZAH: false, TRANSKRIP_NILAI: false };
+      if (d.document_type === 'SKL') cur.SKL = true;
+      if (d.document_type === 'IJAZAH') cur.IJAZAH = true;
+      if (d.document_type === 'TRANSKRIP_NILAI') cur.TRANSKRIP_NILAI = true;
+      gradDocsMap.set(sid, cur);
+    }
+
+    const enrichedAlumniStudents = (alumniStudentsRes.data || []).map((st) => ({
+      ...st,
+      can_access_graduation_docs: Boolean(st.can_access_graduation_docs),
+      graduation_docs: gradDocsMap.get(String(st.id)) || {
+        SKL: false,
+        IJAZAH: false,
+        TRANSKRIP_NILAI: false,
+      },
+    }));
+
     return NextResponse.json({
-      alumniStudents: alumniStudentsRes.data || [],
+      alumniStudents: enrichedAlumniStudents,
       tracers: tracersRes.data || [],
       activeStudents: activeStudentsRes.data || [],
       activeAccounts,

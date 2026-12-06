@@ -7,6 +7,7 @@ import {
   enforceProxyRateLimit,
   proxyStoredFile,
 } from '@/lib/storage/safe-file-proxy';
+import { isAlumniGraduationDocType } from '@/lib/alumni/graduation-documents';
 
 const STAFF_ROLES: AppRole[] = [
   'SUPERADMIN',
@@ -43,7 +44,7 @@ export async function GET(request: NextRequest) {
   try {
     const { data: doc } = await supabase
       .from('student_documents')
-      .select('id, student_id, file_url, object_key, file_name, mime_type')
+      .select('id, student_id, document_type, file_url, object_key, file_name, mime_type')
       .eq('id', docId)
       .maybeSingle();
 
@@ -96,6 +97,23 @@ export async function GET(request: NextRequest) {
           { status: 403 }
         );
       }
+
+      if (isAlumniGraduationDocType(String(doc.document_type || ''))) {
+        const { data: stRow } = await supabase
+          .from('students')
+          .select('can_access_graduation_docs')
+          .eq('id', doc.student_id)
+          .maybeSingle();
+        if (!stRow?.can_access_graduation_docs) {
+          return NextResponse.json(
+            {
+              error:
+                'Akses lihat & unduh dokumen kelulusan Anda belum dibuka oleh Tata Usaha/Admin.',
+            },
+            { status: 403 }
+          );
+        }
+      }
     }
 
     return await proxyStoredFile({
@@ -104,7 +122,7 @@ export async function GET(request: NextRequest) {
       fileName: doc.file_name,
       mimeType: doc.mime_type,
       fallbackBase: 'Dokumen_Siswa',
-      allowedPrefixes: ['student-documents/', 'ppdb/'],
+      allowedPrefixes: ['student-documents/', 'alumni-graduation/', 'ppdb/'],
       cacheControl: 'private, no-store',
     });
   } catch {

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
+import { ALUMNI_DOC_MANAGER_ROLES } from '@/lib/alumni/graduation-documents';
 import type {
   ActiveAccount,
   ActiveStudent,
@@ -28,6 +29,7 @@ export type { SdmAlumniSection };
 export function SdmAlumniWorkspace({ section }: { section: SdmAlumniSection }) {
   const { hasPermission } = usePortalSession();
   const canManageLulusan = hasPermission(PERMISSIONS.SDM_MANAGE);
+  const canManageGraduationDocs = hasPermission([...ALUMNI_DOC_MANAGER_ROLES]);
   const canManageTracer = hasPermission(PERMISSIONS.SDM_ALUMNI_MANAGE);
   const tab = section;
 
@@ -203,6 +205,7 @@ export function SdmAlumniWorkspace({ section }: { section: SdmAlumniSection }) {
           accounts={accounts}
           loading={loading}
           canManageLulusan={canManageLulusan}
+          canManageGraduationDocs={canManageGraduationDocs}
           graduateModalOpen={graduateModalOpen}
           onCloseGraduateModal={handleCloseGraduateModal}
           onMessage={setMessage}

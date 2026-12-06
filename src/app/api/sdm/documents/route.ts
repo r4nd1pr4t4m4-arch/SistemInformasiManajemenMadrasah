@@ -12,6 +12,10 @@ import {
 } from '@/lib/sdm/sync';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { markDocumentReviewAsRevised } from '@/lib/sdm/biodata-reviews';
+import {
+  ALUMNI_DOC_MANAGER_ROLES,
+  isAlumniGraduationDocType,
+} from '@/lib/alumni/graduation-documents';
 
 async function resolveOwnerProfileIdOfSdmEntity(
   supabase: ReturnType<typeof createSupabaseAdminClient>,
@@ -139,6 +143,18 @@ export async function POST(request: NextRequest) {
 
     if (!['GTK', 'ORANG_TUA', 'SISWA', 'ALUMNI'].includes(entityType) || !entityId) {
       return NextResponse.json({ error: 'Target entitas dokumen tidak valid.' }, { status: 400 });
+    }
+
+    if (isAlumniGraduationDocType(documentType)) {
+      if (!hasAnyRole(session, [...ALUMNI_DOC_MANAGER_ROLES])) {
+        return NextResponse.json(
+          {
+            error:
+              'Hanya Superadmin, Operator, Kepala TU, dan Staf TU yang berwenang mengunggah dokumen kelulusan alumni.',
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const supabase = createSupabaseAdminClient();
@@ -453,6 +469,20 @@ export async function DELETE(request: NextRequest) {
     .eq('id', id)
     .maybeSingle();
   const target = targetRow as Record<string, unknown> | null;
+
+  if (
+    target &&
+    isAlumniGraduationDocType(String(target.document_type || '')) &&
+    !hasAnyRole(session, [...ALUMNI_DOC_MANAGER_ROLES])
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          'Hanya Superadmin, Operator, Kepala TU, dan Staf TU yang berwenang menghapus dokumen kelulusan alumni.',
+      },
+      { status: 403 }
+    );
+  }
 
   const { error } = await supabase.from(table).delete().eq('id', id);
   if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });

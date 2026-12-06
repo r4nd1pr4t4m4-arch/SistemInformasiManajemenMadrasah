@@ -18,6 +18,12 @@ export type ActiveAccount = {
   phone: string | null;
 };
 
+export type AlumniGraduationDocsSummary = {
+  SKL: boolean;
+  IJAZAH: boolean;
+  TRANSKRIP_NILAI: boolean;
+};
+
 export type AlumniStudent = {
   id: string;
   profile_id: string | null;
@@ -26,7 +32,11 @@ export type AlumniStudent = {
   full_name: string;
   phone: string | null;
   email: string | null;
+  birth_date?: string | null;
+  mother_name?: string | null;
   graduation_year: number | null;
+  can_access_graduation_docs?: boolean;
+  graduation_docs?: AlumniGraduationDocsSummary;
   profile?: ActiveAccount | null;
 };
 

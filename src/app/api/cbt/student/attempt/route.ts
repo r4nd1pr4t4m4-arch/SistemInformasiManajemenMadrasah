@@ -428,9 +428,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       ok: true,
       student: {
+        student_id: student.studentId,
         full_name: student.fullName,
         username: student.username,
         participant_number: student.participantNumber,
+        avatar_url: student.avatarUrl,
       },
       attempt: {
         id: attempt.id,
