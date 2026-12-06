@@ -13,6 +13,7 @@ export interface SavingsAccountRow {
   owner_name: string;
   owner_phone: string | null;
   balance: number;
+  is_active?: boolean | null;
 }
 
 export interface SavingsTransactionRow {
@@ -70,6 +71,7 @@ export interface LastReceipt {
   netAmount: number;
   balanceAfter: number;
   transactionDate: string;
+  notes?: string | null;
 }
 
 export interface TierFormState {
@@ -88,6 +90,8 @@ export interface TabunganPostResponse {
     id?: string;
     reference_number: string;
     transaction_date?: string;
+    balance_after?: number;
+    notes?: string | null;
   };
   fee_percentage?: number;
   fee_amount?: number;

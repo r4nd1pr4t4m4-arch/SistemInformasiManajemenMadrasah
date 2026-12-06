@@ -33,20 +33,22 @@ export function SavingsSlipModal({
 }) {
   const school = useInstitutionSettings();
   const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadErrorState, setDownloadErrorState] = useState<{
+    ref: string;
+    message: string;
+  } | null>(null);
+  const downloadError =
+    downloadErrorState?.ref === slip.referenceNumber ? downloadErrorState.message : null;
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(dialogRef, true);
 
   useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !downloading) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = prevOverflow;
     };
   }, [onClose, downloading]);
 
@@ -58,11 +60,14 @@ export function SavingsSlipModal({
   async function handleDownload() {
     if (downloading) return;
     setDownloading(true);
-    setDownloadError(null);
+    setDownloadErrorState(null);
     try {
       await downloadSavingsSlipPng(slip, school.name || 'SiM-M — Tabungan Digital');
     } catch {
-      setDownloadError('Gagal membuat file PNG slip. Silakan coba lagi.');
+      setDownloadErrorState({
+        ref: slip.referenceNumber,
+        message: 'Gagal membuat file PNG slip. Silakan coba lagi.',
+      });
     } finally {
       setDownloading(false);
     }
@@ -73,19 +78,18 @@ export function SavingsSlipModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="savings-slip-modal-title"
-      onClick={() => {
-        if (!downloading) onClose();
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !downloading) onClose();
       }}
-      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
     >
       <div
         ref={dialogRef}
-        onClick={(e) => e.stopPropagation()}
-        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 my-auto"
+        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
       >
         {/* Modern Slip Header */}
         <div
-          className={`p-5 sm:p-6 text-white relative ${
+          className={`p-5 sm:p-6 text-white relative shrink-0 ${
             isTarik
               ? 'bg-gradient-to-br from-slate-900 to-amber-900'
               : 'bg-gradient-to-br from-emerald-900 to-teal-800'
@@ -128,7 +132,7 @@ export function SavingsSlipModal({
         </div>
 
         {/* Slip Body */}
-        <div className="p-5 sm:p-6 space-y-4 text-xs">
+        <div className="p-5 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1 min-h-0">
           <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <p className="text-[10px] font-semibold uppercase text-slate-400">Pemilik Rekening</p>
@@ -205,8 +209,9 @@ export function SavingsSlipModal({
           <div className="pt-2 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2">
             <button
               type="button"
+              disabled={downloading}
               onClick={onClose}
-              className="min-h-[40px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition"
+              className="min-h-[44px] sm:min-h-[40px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold text-xs transition"
             >
               Tutup
             </button>
@@ -214,7 +219,8 @@ export function SavingsSlipModal({
               type="button"
               onClick={handleDownload}
               disabled={downloading}
-              className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition shadow-sm"
+              aria-busy={downloading || undefined}
+              className="flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition shadow-sm"
             >
               {downloading ? (
                 <>

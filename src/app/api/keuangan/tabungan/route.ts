@@ -18,13 +18,15 @@ const OpenAccountSchema = z.object({
   owner_type: z.enum(['SISWA', 'GURU', 'TU', 'UMUM']),
   student_id: z.string().uuid().optional().nullable(),
   teacher_id: z.string().uuid().optional().nullable(),
-  owner_name: z.string().min(2),
-  owner_phone: z.string().optional().nullable(),
-  owner_address: z.string().optional().nullable(),
+  owner_name: z.string().trim().min(2, 'Nama pemilik rekening minimal 2 karakter.').max(120),
+  owner_phone: z.string().trim().max(30).optional().nullable(),
+  owner_address: z.string().trim().max(300).optional().nullable(),
   initial_deposit: z
     .number()
+    .finite()
     .int('Setoran awal harus berupa bilangan bulat.')
     .min(0, 'Setoran awal tidak boleh negatif.')
+    .max(999_999_999_999, 'Setoran awal melebihi batas maksimum.')
     .refine((val) => val === 0 || (val >= 1000 && val % 1000 === 0), {
       message: 'Setoran awal minimal Rp 1.000 dan harus kelipatan Rp 1.000 (atau Rp 0).',
     })
@@ -33,16 +35,18 @@ const OpenAccountSchema = z.object({
 
 const TransactionSchema = z.object({
   action: z.literal('TRANSACTION'),
-  account_id: z.string().uuid(),
+  account_id: z.string().uuid('ID rekening tidak valid.'),
   transaction_type: z.enum(['SETOR', 'TARIK']),
   amount: z
     .number()
+    .finite('Nominal transaksi tidak valid.')
     .int('Nominal transaksi harus berupa bilangan bulat.')
     .min(1000, 'Nominal transaksi minimal Rp 1.000.')
+    .max(999_999_999_999, 'Nominal transaksi melebihi batas maksimum.')
     .refine((val) => val % 1000 === 0, {
       message: 'Nominal transaksi harus kelipatan Rp 1.000.',
     }),
-  notes: z.string().optional().nullable(),
+  notes: z.string().trim().max(500, 'Catatan maksimal 500 karakter.').optional().nullable(),
 });
 
 const UpdateFeeTiersSchema = z.object({
@@ -63,8 +67,8 @@ const UpdateFeeTiersSchema = z.object({
 const UpdateAccountSchema = z.object({
   action: z.literal('UPDATE_ACCOUNT'),
   id: z.string().uuid('ID rekening tidak valid.'),
-  owner_name: z.string().trim().min(2, 'Nama pemilik rekening minimal 2 karakter.'),
-  owner_phone: z.string().optional().nullable(),
+  owner_name: z.string().trim().min(2, 'Nama pemilik rekening minimal 2 karakter.').max(120),
+  owner_phone: z.string().trim().max(30).optional().nullable(),
   owner_type: z.enum(['SISWA', 'GURU', 'TU', 'UMUM']),
 });
 
@@ -82,12 +86,14 @@ const UpdateTransactionSchema = z.object({
   transaction_type: z.enum(['SETOR', 'TARIK']),
   amount: z
     .number()
+    .finite('Nominal transaksi tidak valid.')
     .int('Nominal transaksi harus berupa bilangan bulat.')
     .min(1000, 'Nominal transaksi minimal Rp 1.000.')
+    .max(999_999_999_999, 'Nominal transaksi melebihi batas maksimum.')
     .refine((val) => val % 1000 === 0, {
       message: 'Nominal transaksi harus kelipatan Rp 1.000.',
     }),
-  notes: z.string().optional().nullable(),
+  notes: z.string().trim().max(500, 'Catatan maksimal 500 karakter.').optional().nullable(),
 });
 
 const DeleteTransactionsSchema = z.object({
@@ -277,7 +283,8 @@ export async function POST(request: Request) {
             : parsed.data.owner_type === 'TU'
               ? 'TAB-T'
               : 'TAB-U';
-      const accountNumber = `${prefix}-${Date.now().toString().slice(-6)}`;
+      const accRand = Math.random().toString(36).slice(2, 5).toUpperCase();
+      const accountNumber = `${prefix}-${Date.now().toString().slice(-6)}-${accRand}`;
 
       const { data: account, error } = await supabase
         .from('savings_accounts')
@@ -296,19 +303,43 @@ export async function POST(request: Request) {
         .single();
 
       if (error || !account) {
-        return NextResponse.json({ error: error?.message || 'Gagal membuka rekening.' }, { status: 500 });
+        return NextResponse.json(
+          { error: sanitizeApiError(error, 'Gagal membuka rekening.', 'OPEN_ACCOUNT') },
+          { status: 500 }
+        );
       }
 
       if (parsed.data.initial_deposit > 0) {
+        const trxRand = Math.random().toString(36).slice(2, 6).toUpperCase();
         await supabase.from('savings_transactions').insert({
           account_id: account.id,
           transaction_type: 'SETOR',
           amount: parsed.data.initial_deposit,
+          fee_percentage: 0,
+          fee_amount: 0,
+          net_amount: parsed.data.initial_deposit,
           balance_after: parsed.data.initial_deposit,
-          reference_number: `TRX-${Date.now().toString().slice(-8)}`,
+          reference_number: `TRX-${Date.now().toString().slice(-8)}-${trxRand}`,
           notes: 'Setoran awal pembukaan buku tabungan',
+          recorded_by: guard.session.userId,
         });
       }
+
+      await recordAuditLog({
+        session: guard.session,
+        request,
+        module: 'KEUANGAN_TABUNGAN',
+        action: 'SAVINGS_ACCOUNT_OPEN',
+        entityType: 'savings_account',
+        entityId: account.id,
+        summary: `Membuka rekening ${account.account_number} (${parsed.data.owner_name}, ${parsed.data.owner_type}) dengan setoran awal Rp${parsed.data.initial_deposit.toLocaleString('id-ID')}`,
+        metadata: {
+          accountNumber: account.account_number,
+          ownerType: parsed.data.owner_type,
+          ownerName: parsed.data.owner_name,
+          initialDeposit: parsed.data.initial_deposit,
+        },
+      });
 
       return NextResponse.json({ account });
     }
@@ -653,30 +684,38 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: sanitizeApiError(delTrxErr) }, { status: 500 });
       }
 
-      const { error: delAccErr } = await supabase
+      const { data: deletedAccs, error: delAccErr } = await supabase
         .from('savings_accounts')
         .delete()
-        .in('id', uniqueIds);
+        .in('id', uniqueIds)
+        .select('id');
 
       if (delAccErr) {
         return NextResponse.json({ error: sanitizeApiError(delAccErr) }, { status: 500 });
       }
+      if (!deletedAccs || deletedAccs.length === 0) {
+        return NextResponse.json(
+          { error: 'Rekening tabungan tidak ditemukan atau sudah dihapus.' },
+          { status: 404 }
+        );
+      }
 
+      const deletedIds = deletedAccs.map((row) => row.id as string);
       await recordAuditLog({
         session: guard.session,
         request,
         module: 'KEUANGAN_TABUNGAN',
         action: 'SAVINGS_ACCOUNTS_DELETE',
         entityType: 'savings_account',
-        entityId: uniqueIds[0],
-        summary: `Menghapus ${uniqueIds.length} rekening tabungan beserta riwayat transaksinya`,
+        entityId: deletedIds[0],
+        summary: `Menghapus ${deletedIds.length} rekening tabungan beserta riwayat transaksinya`,
         metadata: {
-          deletedIds: uniqueIds,
+          deletedIds,
           deletedAccounts: targetAccounts || [],
         },
       });
 
-      return NextResponse.json({ deletedCount: uniqueIds.length });
+      return NextResponse.json({ deletedCount: deletedIds.length });
     }
 
     if (body.action === 'UPDATE_TRANSACTION') {
@@ -715,13 +754,15 @@ export async function POST(request: Request) {
         const type = row.id === existing.id ? parsed.data.transaction_type : row.transaction_type;
         const amt = row.id === existing.id ? parsed.data.amount : Number(row.amount || 0);
         simulatedBalance += type === 'SETOR' ? amt : -amt;
-      }
-
-      if (simulatedBalance < 0) {
-        return NextResponse.json(
-          { error: 'Perubahan transaksi menyebabkan saldo rekening menjadi negatif.' },
-          { status: 400 }
-        );
+        if (simulatedBalance < 0) {
+          return NextResponse.json(
+            {
+              error:
+                'Perubahan transaksi menyebabkan saldo rekening menjadi negatif pada urutan riwayat transaksi.',
+            },
+            { status: 400 }
+          );
+        }
       }
 
       let feePercentage = 0;
@@ -825,14 +866,53 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: sanitizeApiError(fetchErr) }, { status: 500 });
       }
 
-      const affectedAccountIds = Array.from(
-        new Set((affectedRows || []).map((row) => row.account_id).filter(Boolean))
-      );
+      if (!affectedRows || affectedRows.length === 0) {
+        return NextResponse.json(
+          { error: 'Transaksi tabungan tidak ditemukan atau sudah dihapus.' },
+          { status: 404 }
+        );
+      }
 
+      const affectedAccountIds = Array.from(
+        new Set(affectedRows.map((row) => row.account_id).filter(Boolean))
+      );
+      const deleteIdSet = new Set(affectedRows.map((row) => row.id));
+
+      for (const accountId of affectedAccountIds) {
+        const { data: accountTrxRows, error: listErr } = await supabase
+          .from('savings_transactions')
+          .select('id, transaction_type, amount')
+          .eq('account_id', accountId)
+          .order('transaction_date', { ascending: true })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true });
+
+        if (listErr) {
+          return NextResponse.json({ error: sanitizeApiError(listErr) }, { status: 500 });
+        }
+
+        let simulatedBalance = 0;
+        for (const row of accountTrxRows || []) {
+          if (deleteIdSet.has(row.id)) continue;
+          const amt = Number(row.amount || 0);
+          simulatedBalance += row.transaction_type === 'SETOR' ? amt : -amt;
+          if (simulatedBalance < 0) {
+            return NextResponse.json(
+              {
+                error:
+                  'Penghapusan transaksi ini menyebabkan saldo rekening menjadi negatif pada urutan riwayat transaksi.',
+              },
+              { status: 400 }
+            );
+          }
+        }
+      }
+
+      const existingIds = affectedRows.map((row) => row.id);
       const { error: delErr } = await supabase
         .from('savings_transactions')
         .delete()
-        .in('id', uniqueIds);
+        .in('id', existingIds);
 
       if (delErr) {
         return NextResponse.json({ error: sanitizeApiError(delErr) }, { status: 500 });
@@ -846,16 +926,16 @@ export async function POST(request: Request) {
         module: 'KEUANGAN_TABUNGAN',
         action: 'SAVINGS_TRANSACTIONS_DELETE',
         entityType: 'savings_transaction',
-        entityId: uniqueIds[0],
-        summary: `Menghapus ${uniqueIds.length} transaksi tabungan dan menghitung ulang saldo ${affectedAccountIds.length} rekening`,
+        entityId: existingIds[0],
+        summary: `Menghapus ${existingIds.length} transaksi tabungan dan menghitung ulang saldo ${affectedAccountIds.length} rekening`,
         metadata: {
-          deletedIds: uniqueIds,
+          deletedIds: existingIds,
           affectedAccountIds,
-          deletedTransactions: affectedRows || [],
+          deletedTransactions: affectedRows,
         },
       });
 
-      return NextResponse.json({ deletedCount: uniqueIds.length });
+      return NextResponse.json({ deletedCount: existingIds.length });
     }
 
     return NextResponse.json({ error: 'Aksi tabungan tidak dikenal.' }, { status: 400 });
