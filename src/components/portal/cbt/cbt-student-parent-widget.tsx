@@ -38,23 +38,34 @@ export function CbtStudentParentWidget(props: {
 
   useEffect(() => {
     if (!props.studentId) return;
-    let active = true;
+    const controller = new AbortController();
     fetch(`/api/cbt/parent-summary?studentId=${encodeURIComponent(props.studentId)}`, {
       cache: 'no-store',
+      signal: controller.signal,
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((json: CbtParentSummaryPayload | null) => {
-        if (active && json?.ok && json.configured) {
+        if (controller.signal.aborted) return;
+        if (json?.ok && json.configured) {
           setData(json);
+        } else {
+          setData(null);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setData(null);
+      });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [props.studentId]);
 
-  if (!data || (data.upcomingExams.length === 0 && data.recentResults.length === 0)) {
+  if (
+    !data ||
+    (data.studentId && data.studentId !== props.studentId) ||
+    (data.upcomingExams.length === 0 && data.recentResults.length === 0)
+  ) {
     return null;
   }
 
@@ -80,7 +91,7 @@ export function CbtStudentParentWidget(props: {
         {props.isStudentRole && (
           <Link
             href="/cbt/login"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
           >
             Buka Portal Ujian CBT <ExternalLink className="w-3.5 h-3.5" />
           </Link>

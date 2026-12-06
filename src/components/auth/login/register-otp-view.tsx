@@ -51,7 +51,7 @@ export function RegisterOtpView({
           autoComplete="one-time-code"
           maxLength={6}
           value={otpCode}
-          disabled={otpVerified}
+          disabled={otpVerified || otpVerifying}
           onChange={(e) => onOtpCodeChange(e.target.value.replace(/\D/g, '').slice(0, 6))}
           placeholder="Masukkan 6 digit OTP"
           className="flex-1 min-w-0 rounded-xl border border-slate-300/90 bg-white px-3.5 py-2.5 text-sm tracking-widest font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 disabled:bg-slate-100 transition"
@@ -84,7 +84,7 @@ export function RegisterOtpView({
             type="button"
             disabled={otpSending || !email.trim() || resendCooldown > 0}
             onClick={onResendOtp}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-50 border border-slate-300 hover:border-emerald-300 text-emerald-700 disabled:text-slate-400 disabled:hover:bg-white disabled:hover:border-slate-300 text-[11px] font-semibold transition shrink-0"
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-50 border border-slate-300 hover:border-emerald-300 text-emerald-700 disabled:text-slate-400 disabled:hover:bg-white disabled:hover:border-slate-300 text-[11px] font-semibold transition shrink-0"
           >
             <RefreshCw className={`w-3 h-3 ${otpSending ? 'animate-spin' : ''}`} />
             {otpSending

@@ -3,6 +3,9 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { formatRupiah } from '@/lib/domain/honorarium';
 import { extractVerificationParams } from '@/lib/verification/document-verify';
 import { parseCaptchaHeader, verifyCaptchaToken } from '@/lib/security/captcha-server';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
+
+const RECEIPT_TICKET_REGEX = /^SM-\d{8}-[A-Z0-9]{4,}$/i;
 
 function formatSafeDateTime(raw?: string | null): string {
   if (!raw) return '-';
@@ -12,10 +15,26 @@ function formatSafeDateTime(raw?: string | null): string {
 }
 
 function escapePostgrestLikeValue(raw: string): string {
-  return raw.replace(/[\\%_]/g, '\\$&').replace(/[(),]/g, ' ').trim();
+  return raw
+    .replace(/[\\%_]/g, '\\$&')
+    .replace(/[(),.'"`:;]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripReceiptMetaPrefix(summary?: string | null): string {
+  if (!summary) return '';
+  return summary.replace(/^\[Resi:[^\]]+\]\s*/i, '').trim();
 }
 
 export async function GET(request: NextRequest) {
+  const rateLimitRes = await enforceProxyRateLimit(request, 'pub-verify', {
+    ttlSeconds: 60,
+    maxRequests: 40,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitRes) return rateLimitRes;
+
   const rawRef = request.nextUrl.searchParams.get('ref') || '';
   const typeHint = request.nextUrl.searchParams.get('type') || undefined;
   const parsed = extractVerificationParams(rawRef);
@@ -57,7 +76,7 @@ export async function GET(request: NextRequest) {
     const { data: trx } = await supabase
       .from('savings_transactions')
       .select(
-        'id, reference_number, transaction_type, amount, fee_percentage, fee_amount, net_amount, balance_after, transaction_date, notes, account:savings_accounts(account_number, owner_name, owner_type)'
+        'id, reference_number, transaction_type, amount, fee_percentage, fee_amount, net_amount, balance_after, transaction_date, account:savings_accounts(account_number, owner_name, owner_type)'
       )
       .ilike('reference_number', safeRefLike)
       .maybeSingle();
@@ -121,12 +140,13 @@ export async function GET(request: NextRequest) {
 
     if (honorRow) {
       const teacher = Array.isArray(honorRow.teacher) ? honorRow.teacher[0] : honorRow.teacher;
+      const honorStatus = String(honorRow.status || 'DRAFT').toUpperCase();
       return NextResponse.json({
-        valid: true,
+        valid: honorStatus !== 'DIBATALKAN' && honorStatus !== 'REJECTED',
         documentType: 'HONORARIUM',
         reference: ref.toUpperCase(),
         title: 'Slip Honorarium & Tunjangan GTK',
-        statusLabel: `TERVERIFIKASI (${String(honorRow.status || 'DRAFT')})`,
+        statusLabel: `TERVERIFIKASI (${honorStatus})`,
         issuedAt: String(honorRow.created_at || ''),
         details: [
           { label: 'Nama Penerima (GTK)', value: teacher?.full_name || '-' },
@@ -208,7 +228,7 @@ export async function GET(request: NextRequest) {
   }
 
   // 4. KARTU PELAJAR (students: qr_token, nisn, nis, id)
-  if ((!docType || docType === 'KARTU_SISWA') && /^[A-Za-z0-9._-]{1,80}$/.test(ref)) {
+  if ((!docType || docType === 'KARTU_SISWA') && /^[A-Za-z0-9._-]{3,80}$/.test(ref)) {
     const { data: student } = await supabase
       .from('students')
       .select('id, full_name, nis, nisn, status, qr_token')
@@ -307,63 +327,72 @@ export async function GET(request: NextRequest) {
     }
 
     const safeLetterRef = escapePostgrestLikeValue(ref);
-    const { data: letter } = safeLetterRef
-      ? await supabase
-          .from('letters')
-          .select(
-            '*, student:students(full_name, nis), teacher:teachers_staff(full_name, nip)'
-          )
-          .or(`letter_number.ilike.${safeLetterRef},summary.ilike.%${safeLetterRef}%`)
-          .limit(1)
-          .maybeSingle()
-      : { data: null };
+    const isReceiptTicket = RECEIPT_TICKET_REGEX.test(ref);
+    const { data: letter } =
+      safeLetterRef.length >= 4
+        ? await supabase
+            .from('letters')
+            .select(
+              '*, student:students(full_name, nis), teacher:teachers_staff(full_name, nip)'
+            )
+            .or(
+              isReceiptTicket
+                ? `letter_number.ilike.${safeLetterRef},summary.ilike.%[Resi: ${safeLetterRef} |%,summary.ilike.%[Resi: ${safeLetterRef}]%`
+                : `letter_number.ilike.${safeLetterRef}`
+            )
+            .limit(1)
+            .maybeSingle()
+        : { data: null };
 
     if (letter) {
-      const student = Array.isArray(letter.student) ? letter.student[0] : letter.student;
-      const teacher = Array.isArray(letter.teacher) ? letter.teacher[0] : letter.teacher;
-      const letterStatus = String((letter as Record<string, unknown>).status || 'TERBIT');
-      const isCancelled = letterStatus === 'DIBATALKAN';
+      const letterStatus = String((letter as Record<string, unknown>).status || 'TERBIT').toUpperCase();
+      if (letterStatus !== 'DRAFT') {
+        const student = Array.isArray(letter.student) ? letter.student[0] : letter.student;
+        const teacher = Array.isArray(letter.teacher) ? letter.teacher[0] : letter.teacher;
+        const isCancelled = letterStatus === 'DIBATALKAN';
+        const cleanSummary = stripReceiptMetaPrefix(letter.summary as string | null);
 
-      return NextResponse.json({
-        valid: !isCancelled,
-        documentType: 'SURAT',
-        reference: letter.letter_number,
-        title: 'Dokumen / Surat Resmi Lembaga',
-        statusLabel: isCancelled
-          ? 'DOKUMEN DIBATALKAN / TIDAK BERLAKU'
-          : `TERVERIFIKASI SAH (${letterStatus})`,
-        issuedAt: letter.letter_date || letter.created_at,
-        details: [
-          { label: 'Nomor Surat', value: letter.letter_number },
-          {
-            label: 'Jenis & Kategori',
-            value: `${letter.direction} - ${String(letter.category || '').replace(/_/g, ' ')}`,
-          },
-          { label: 'Perihal', value: letter.subject || '-' },
-          {
-            label: letter.direction === 'MASUK' ? 'Pengirim / Asal' : 'Tujuan / Penerima',
-            value: letter.counterparty || '-',
-          },
-          ...(student?.full_name
-            ? [
-                {
-                  label: 'Siswa Terkait',
-                  value: `${student.full_name}${student.nis ? ` (NIS: ${student.nis})` : ''}`,
-                },
-              ]
-            : []),
-          ...(teacher?.full_name
-            ? [
-                {
-                  label: 'GTK Terkait',
-                  value: `${teacher.full_name}${teacher.nip ? ` (NIP: ${teacher.nip})` : ''}`,
-                },
-              ]
-            : []),
-          ...(letter.summary ? [{ label: 'Ringkasan Isi', value: letter.summary }] : []),
-          { label: 'Tanggal Surat', value: letter.letter_date || '-' },
-        ],
-      });
+        return NextResponse.json({
+          valid: !isCancelled,
+          documentType: 'SURAT',
+          reference: letter.letter_number,
+          title: 'Dokumen / Surat Resmi Lembaga',
+          statusLabel: isCancelled
+            ? 'DOKUMEN DIBATALKAN / TIDAK BERLAKU'
+            : `TERVERIFIKASI SAH (${letterStatus})`,
+          issuedAt: letter.letter_date || letter.created_at,
+          details: [
+            { label: 'Nomor Surat', value: letter.letter_number },
+            {
+              label: 'Jenis & Kategori',
+              value: `${letter.direction} - ${String(letter.category || '').replace(/_/g, ' ')}`,
+            },
+            { label: 'Perihal', value: letter.subject || '-' },
+            {
+              label: letter.direction === 'MASUK' ? 'Pengirim / Asal' : 'Tujuan / Penerima',
+              value: letter.counterparty || '-',
+            },
+            ...(student?.full_name
+              ? [
+                  {
+                    label: 'Siswa Terkait',
+                    value: `${student.full_name}${student.nis ? ` (NIS: ${student.nis})` : ''}`,
+                  },
+                ]
+              : []),
+            ...(teacher?.full_name
+              ? [
+                  {
+                    label: 'GTK Terkait',
+                    value: `${teacher.full_name}${teacher.nip ? ` (NIP: ${teacher.nip})` : ''}`,
+                  },
+                ]
+              : []),
+            ...(cleanSummary ? [{ label: 'Ringkasan Isi', value: cleanSummary }] : []),
+            { label: 'Tanggal Surat', value: letter.letter_date || '-' },
+          ],
+        });
+      }
     }
   }
 
@@ -598,7 +627,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // 8. BERITA ACARA TUTUP KAS BKU (BKU-YYYYMM-XXXXXX)
+  // 11. BERITA ACARA TUTUP KAS BKU (BKU-YYYYMM-XXXXXX)
   if (docType === 'BA_TUTUP_KAS_BKU' || ref.toUpperCase().startsWith('BKU-')) {
     const upperRef = ref.toUpperCase();
     const { data: closingRow } = await supabase
@@ -648,7 +677,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // 9. SURAT KETERANGAN BEBAS TUNGGAKAN SPP (SBT-YYYYMM-XXXXXX)
+  // 12. SURAT KETERANGAN BEBAS TUNGGAKAN SPP (SBT-YYYYMM-XXXXXX)
   if (docType === 'SURAT_BEBAS_TUNGGAKAN' || ref.toUpperCase().startsWith('SBT-')) {
     const upperRef = ref.toUpperCase();
     const { data: ledgerRow } = await supabase

@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { createSignedOtpToken, generateNumericOtp } from '@/lib/auth/otp-token';
+import {
+  createSignedOtpToken,
+  generateNumericOtp,
+  REGISTER_OTP_COOKIE,
+} from '@/lib/auth/otp-token';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getInstitutionSettings } from '@/lib/data/public-queries';
 import {
@@ -9,15 +13,14 @@ import {
   sendInstitutionalEmail,
 } from '@/lib/email/mailer';
 import { buildRegistrationOtpEmail } from '@/lib/email/templates';
-import { verifyCaptchaToken } from '@/lib/security/captcha-server';
+import { getRequestClientIp, verifyCaptchaToken } from '@/lib/security/captcha-server';
+import { getRateLimitState, incrementRateLimit } from '@/lib/security/rate-limit';
 import type { CaptchaPayload } from '@/lib/security/captcha-types';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
-export const REGISTER_OTP_COOKIE = 'simms_register_otp';
-
 const SendRegisterOtpSchema = z.object({
-  email: z.string().email('Format alamat email tidak valid.'),
-  fullName: z.string().optional(),
+  email: z.string().trim().max(254, 'Alamat email terlalu panjang.').email('Format alamat email tidak valid.'),
+  fullName: z.string().trim().max(120).optional(),
   captcha: z.custom<CaptchaPayload>().optional(),
 });
 
@@ -37,12 +40,35 @@ export async function POST(request: Request) {
   }
 
   try {
+    const clientIp = getRequestClientIp(request) || 'unknown';
+    const ipRateKey = `auth:reg:send-otp:ip:${clientIp}`;
+    const currentLimit = await getRateLimitState(ipRateKey);
+    if (currentLimit.lockedUntil && currentLimit.lockedUntil > Date.now()) {
+      const retryAfter = Math.max(1, Math.ceil((currentLimit.lockedUntil - Date.now()) / 1000));
+      return NextResponse.json(
+        { error: 'Terlalu banyak permintaan kode OTP. Silakan tunggu beberapa menit sebelum mencoba lagi.' },
+        { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+      );
+    }
+
     const body = await request.json();
     const parsed = SendRegisterOtpSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Alamat email tidak valid.' },
         { status: 400 }
+      );
+    }
+
+    const nextLimit = await incrementRateLimit(ipRateKey, {
+      ttlSeconds: 300,
+      lockoutThreshold: 6,
+      lockoutDurationMs: 300_000,
+    });
+    if (nextLimit.lockedUntil && nextLimit.lockedUntil > Date.now()) {
+      return NextResponse.json(
+        { error: 'Terlalu banyak permintaan kode OTP. Silakan tunggu beberapa menit sebelum mencoba lagi.' },
+        { status: 429, headers: { 'Retry-After': '300' } }
       );
     }
 
@@ -62,8 +88,8 @@ export async function POST(request: Request) {
 
     const { data: existingProfile } = await admin
       .from('profiles')
-      .select('id, account_status, is_active, rejection_reason')
-      .ilike('email', normalizedEmail)
+      .select('id, account_status, is_active')
+      .ilike('email', normalizedEmail.replace(/[\\%_]/g, '\\$&'))
       .maybeSingle();
 
     if (existingProfile) {

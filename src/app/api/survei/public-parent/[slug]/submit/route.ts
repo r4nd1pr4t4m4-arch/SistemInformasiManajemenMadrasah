@@ -63,6 +63,13 @@ export async function GET(
       );
     }
 
+    if (period.status !== 'OPEN') {
+      return NextResponse.json(
+        { error: 'Periode survei ini saat ini sedang ditutup.' },
+        { status: 403 }
+      );
+    }
+
     const pepper = getSurveyAnonymityPepper();
     const respondentToken = buildSurveyRespondentToken(
       period.id,
@@ -76,30 +83,33 @@ export async function GET(
       getCompletedItemKeySet(surveyDb, period.id, respondentToken),
     ]);
 
-    return NextResponse.json({
-      period: {
-        id: period.id,
-        title: period.title,
-        academic_year_label: period.academic_year_label,
-        semester: period.semester,
-        status: period.status,
+    return NextResponse.json(
+      {
+        period: {
+          id: period.id,
+          title: period.title,
+          academic_year_label: period.academic_year_label,
+          semester: period.semester,
+          status: period.status,
+        },
+        child: {
+          studentName: parentSession.studentName,
+          classroomName: parentSession.classroomName,
+        },
+        questions: filterSurveyQuestionsForRespondent(questions, {
+          respondentGroup: 'ORANG_TUA',
+        }),
+        completedKeys: Array.from(completedSet),
+        totalRequiredItems: 2,
+        completedItemsCount: Math.min(completedSet.size, 2),
+        status: completedSet.size >= 2 ? 'TUNTAS' : 'PROGRES',
+        startTokens: buildStartTokenMap(period.id, [
+          { moduleCode: 'ORTU_UMUM', targetKey: 'GENERAL' },
+          { moduleCode: 'ORTU_REFLEKSI', targetKey: 'GENERAL' },
+        ]),
       },
-      child: {
-        studentName: parentSession.studentName,
-        classroomName: parentSession.classroomName,
-      },
-      questions: filterSurveyQuestionsForRespondent(questions, {
-        respondentGroup: 'ORANG_TUA',
-      }),
-      completedKeys: Array.from(completedSet),
-      totalRequiredItems: 2,
-      completedItemsCount: Math.min(completedSet.size, 2),
-      status: completedSet.size >= 2 ? 'TUNTAS' : 'PROGRES',
-      startTokens: buildStartTokenMap(period.id, [
-        { moduleCode: 'ORTU_UMUM', targetKey: 'GENERAL' },
-        { moduleCode: 'ORTU_REFLEKSI', targetKey: 'GENERAL' },
-      ]),
-    });
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch (err) {
     return apiErrorResponse(
       err,
@@ -164,6 +174,13 @@ export async function POST(
       return NextResponse.json(
         { error: 'Periode survei tidak valid.' },
         { status: 404 }
+      );
+    }
+
+    if (period.status !== 'OPEN') {
+      return NextResponse.json(
+        { error: 'Periode survei ini saat ini sedang ditutup.' },
+        { status: 403 }
       );
     }
 

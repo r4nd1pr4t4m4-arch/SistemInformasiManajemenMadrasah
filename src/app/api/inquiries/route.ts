@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
@@ -7,21 +7,22 @@ import { verifyCaptchaToken } from '@/lib/security/captcha-server';
 import type { CaptchaPayload } from '@/lib/security/captcha-types';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { notifyNewInquiry } from '@/lib/notifications/event-hooks';
+import { enforceProxyRateLimit, UUID_REGEX } from '@/lib/storage/safe-file-proxy';
 
 const InquirySchema = z.object({
-  senderName: z.string().min(2),
-  senderEmail: z.string().email().optional().or(z.literal('')),
-  senderPhone: z.string().optional().default(''),
+  senderName: z.string().trim().min(2).max(120),
+  senderEmail: z.string().trim().max(150).email().optional().or(z.literal('')),
+  senderPhone: z.string().trim().max(30).optional().default(''),
   category: z.enum(['ASPIRASI', 'PENGADUAN', 'INFORMASI']).default('ASPIRASI'),
-  subject: z.string().min(3),
-  message: z.string().min(5),
+  subject: z.string().trim().min(3).max(200),
+  message: z.string().trim().min(5).max(3000),
   captcha: z.custom<CaptchaPayload>().optional(),
 });
 
 const InquiryAdminUpdateSchema = z.object({
   id: z.string().uuid(),
   status: z.enum(['BARU', 'DIPROSES', 'SELESAI']),
-  response: z.string().trim().optional().nullable(),
+  response: z.string().trim().max(4000).optional().nullable(),
 });
 
 function generateTicketCode(): string {
@@ -30,7 +31,7 @@ function generateTicketCode(): string {
   return `ADU-${dateCompact}-${rand}`;
 }
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({ inquiries: [] });
   }
@@ -41,6 +42,13 @@ export async function GET(request: Request) {
 
   // Mode Pelacakan Tiket Publik (tanpa login)
   if (ticket) {
+    const rateLimited = await enforceProxyRateLimit(request, 'pub-inquiry-track', {
+      maxRequests: 30,
+      ttlSeconds: 60,
+      lockoutMs: 60_000,
+    });
+    if (rateLimited) return rateLimited;
+
     const { data, error } = await supabase
       .from('inquiries')
       .select('ticket_code, category, subject, status, response, responded_at, created_at, updated_at')
@@ -56,7 +64,10 @@ export async function GET(request: Request) {
         { status: 404 }
       );
     }
-    return NextResponse.json({ ticket: data });
+    return NextResponse.json(
+      { ticket: data },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   }
 
   // Mode Kotak Masuk Admin CMS
@@ -73,7 +84,14 @@ export async function GET(request: Request) {
   return NextResponse.json({ inquiries: data || [] });
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const rateLimited = await enforceProxyRateLimit(request, 'pub-inquiry-submit', {
+    maxRequests: 10,
+    ttlSeconds: 300,
+    lockoutMs: 300_000,
+  });
+  if (rateLimited) return rateLimited;
+
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json(
       { error: 'Supabase belum dikonfigurasi.' },
@@ -104,24 +122,38 @@ export async function POST(request: Request) {
     }
 
     const supabase = createSupabaseAdminClient();
-    const ticketCode = generateTicketCode();
-    const { data: insertedInquiry, error } = await supabase
-      .from('inquiries')
-      .insert({
-        sender_name: parsed.data.senderName,
-        sender_email: parsed.data.senderEmail || null,
-        sender_phone: parsed.data.senderPhone || null,
-        category: parsed.data.category,
-        subject: parsed.data.subject,
-        message: parsed.data.message,
-        status: 'BARU',
-        ticket_code: ticketCode,
-      })
-      .select('id, ticket_code')
-      .single();
+    let insertedInquiry: { id: string; ticket_code: string } | null = null;
+    let ticketCode = generateTicketCode();
+    let lastError: { code?: string; message?: string } | null = null;
 
-    if (error) {
-      return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      ticketCode = generateTicketCode();
+      const { data, error } = await supabase
+        .from('inquiries')
+        .insert({
+          sender_name: parsed.data.senderName,
+          sender_email: parsed.data.senderEmail || null,
+          sender_phone: parsed.data.senderPhone || null,
+          category: parsed.data.category,
+          subject: parsed.data.subject,
+          message: parsed.data.message,
+          status: 'BARU',
+          ticket_code: ticketCode,
+        })
+        .select('id, ticket_code')
+        .single();
+
+      if (!error) {
+        insertedInquiry = data;
+        lastError = null;
+        break;
+      }
+      lastError = error;
+      if (error.code !== '23505') break;
+    }
+
+    if (lastError) {
+      return NextResponse.json({ error: sanitizeApiError(lastError) }, { status: 500 });
     }
 
     if (insertedInquiry?.id) {
@@ -186,7 +218,7 @@ export async function PATCH(request: Request) {
   }
 }
 
-export async function DELETE(request: Request) {
+export async function DELETE(request: NextRequest) {
   const guard = await requireApiRoles(PERMISSIONS.CMS_MANAGE);
   if (guard.errorResponse) return guard.errorResponse;
   if (!isSupabaseAdminConfigured()) {
@@ -194,8 +226,10 @@ export async function DELETE(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
-  const id = searchParams.get('id');
-  if (!id) return NextResponse.json({ error: 'ID pengaduan wajib diisi.' }, { status: 400 });
+  const id = searchParams.get('id')?.trim();
+  if (!id || !UUID_REGEX.test(id)) {
+    return NextResponse.json({ error: 'ID pengaduan tidak valid.' }, { status: 400 });
+  }
 
   const supabase = createSupabaseAdminClient();
   const { error } = await supabase.from('inquiries').delete().eq('id', id);

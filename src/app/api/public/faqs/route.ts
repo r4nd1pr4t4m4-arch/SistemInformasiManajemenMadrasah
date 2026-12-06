@@ -17,10 +17,16 @@ export async function GET() {
       .order('sort_order');
 
     if (error) {
-      return NextResponse.json({ faqs: [] });
+      return NextResponse.json(
+        { error: 'Gagal memuat daftar pertanyaan umum.' },
+        { status: 500 }
+      );
     }
     return NextResponse.json({ faqs: data || [] });
   } catch {
-    return NextResponse.json({ faqs: [] });
+    return NextResponse.json(
+      { error: 'Gagal memuat daftar pertanyaan umum.' },
+      { status: 500 }
+    );
   }
 }

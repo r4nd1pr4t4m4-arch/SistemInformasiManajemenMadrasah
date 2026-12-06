@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Settings2,
   Upload,
   UserCheck,
   X,
@@ -30,6 +31,7 @@ import {
   SmartCaptchaMount,
   useSmartCaptcha,
 } from '@/components/security/smart-captcha';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import {
   formatLetterCategoryLabel,
   type InstitutionInfoForLetter,
@@ -62,7 +64,6 @@ function parsePublicTabParam(
 interface TrackedDispositionItem {
   id: string;
   instruction: string;
-  notes?: string | null;
   status: string;
   priority: string;
   due_date?: string | null;
@@ -79,13 +80,17 @@ interface TrackedIncomingLetter {
   category: string;
   subject: string;
   counterparty: string | null;
-  summary?: string | null;
   clean_summary?: string | null;
   status?: string | null;
   priority?: string | null;
   receipt_ticket?: string | null;
   created_at: string;
   dispositions: TrackedDispositionItem[];
+}
+
+interface PublicPersuratanViewer {
+  isAuthenticated: boolean;
+  canManagePersuratan: boolean;
 }
 
 interface SubmittedReceiptSummary {
@@ -106,9 +111,14 @@ const ALLOWED_FILE_MIMES = new Set([
 
 const MAX_PUBLIC_FILE_BYTES = 1.5 * 1024 * 1024; // 1.5 MB
 const CIRCULAR_PAGE_SIZE = 10;
+const MIN_TRACK_QUERY_LENGTH = 4;
 
 function getTodayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 function formatDateIdReadable(dateStr?: string | null): string {
@@ -159,7 +169,7 @@ async function copyTextSafely(text: string): Promise<boolean> {
 function isSafeExternalOrLocalUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('/')) return true;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
@@ -168,36 +178,9 @@ function isSafeExternalOrLocalUrl(raw: string): boolean {
   }
 }
 
-function openAttachmentSafely(url: string, fileName?: string | null) {
+function openAttachmentSafely(url: string) {
   const trimmed = url.trim();
-  if (!trimmed) return;
-  if (trimmed.startsWith('data:')) {
-    try {
-      const [meta, b64] = trimmed.split(',');
-      const mimeMatch = meta?.match(/^data:([^;]+);base64$/i);
-      const mime = mimeMatch?.[1] || 'application/octet-stream';
-      const byteCharacters = atob(b64 || '');
-      const byteNumbers = new Array(byteCharacters.length);
-      for (let i = 0; i < byteCharacters.length; i++) {
-        byteNumbers[i] = byteCharacters.charCodeAt(i);
-      }
-      const byteArray = new Uint8Array(byteNumbers);
-      const blob = new Blob([byteArray], { type: mime });
-      const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, '_blank', 'noopener,noreferrer');
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-      return;
-    } catch {
-      const a = document.createElement('a');
-      a.href = trimmed;
-      a.download = fileName || 'Lampiran_Surat';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      return;
-    }
-  }
-  if (!isSafeExternalOrLocalUrl(trimmed)) return;
+  if (!trimmed || !isSafeExternalOrLocalUrl(trimmed)) return;
   window.open(trimmed, '_blank', 'noopener,noreferrer');
 }
 
@@ -239,6 +222,10 @@ export function PersuratanPublikClient() {
 
   const [circulars, setCirculars] = useState<LetterRecord[]>([]);
   const [institution, setInstitution] = useState<InstitutionInfoForLetter | null>(null);
+  const [viewer, setViewer] = useState<PublicPersuratanViewer>({
+    isAuthenticated: false,
+    canManagePersuratan: false,
+  });
   const [loadingInit, setLoadingInit] = useState(true);
   const [initError, setInitError] = useState<string | null>(null);
 
@@ -253,6 +240,7 @@ export function PersuratanPublikClient() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileReadTokenRef = useRef(0);
   const initAbortRef = useRef<AbortController | null>(null);
 
   const [form, setForm] = useState({
@@ -274,14 +262,16 @@ export function PersuratanPublikClient() {
   const [trackedResult, setTrackedResult] = useState<TrackedIncomingLetter | null>(null);
   const [trackedNotFound, setTrackedNotFound] = useState(false);
   const trackAbortRef = useRef<AbortController | null>(null);
+  const lastTrackedParamRef = useRef<string>('');
 
   // Circulars (Edaran) Filter, Pagination & Preview State
   const [circularSearch, setCircularSearch] = useState('');
   const [visibleCircularCount, setVisibleCircularCount] = useState(CIRCULAR_PAGE_SIZE);
   const [downloadingCircularId, setDownloadingCircularId] = useState<string | null>(null);
   const [previewCircular, setPreviewCircular] = useState<LetterRecord | null>(null);
-  const modalTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const modalCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previewModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(previewModalRef, Boolean(previewCircular));
 
   const {
     containerRef: captchaContainerRef,
@@ -301,6 +291,7 @@ export function PersuratanPublikClient() {
 
   useEffect(() => {
     return () => {
+      fileReadTokenRef.current += 1;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       initAbortRef.current?.abort();
@@ -325,8 +316,14 @@ export function PersuratanPublikClient() {
       if (!res.ok || !data) {
         throw new Error(data?.error || 'Gagal memuat daftar surat edaran publik.');
       }
-      setCirculars((data.circulars || []) as LetterRecord[]);
+      setCirculars(Array.isArray(data.circulars) ? (data.circulars as LetterRecord[]) : []);
       setInstitution((data.institution || null) as InstitutionInfoForLetter | null);
+      if (data.viewer && typeof data.viewer === 'object') {
+        setViewer({
+          isAuthenticated: Boolean(data.viewer.isAuthenticated),
+          canManagePersuratan: Boolean(data.viewer.canManagePersuratan),
+        });
+      }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setInitError(
@@ -341,11 +338,14 @@ export function PersuratanPublikClient() {
 
   const runTrackTicket = useCallback(async (rawTicket: string) => {
     const q = rawTicket.trim();
-    if (q.length < 2) {
-      setTrackError('Masukkan minimal 2 karakter Nomor Resi (SM-...) atau Nomor Surat.');
+    if (q.length < MIN_TRACK_QUERY_LENGTH) {
+      setTrackError(
+        `Masukkan minimal ${MIN_TRACK_QUERY_LENGTH} karakter Nomor Resi (SM-...) atau Nomor Surat lengkap.`
+      );
       return;
     }
 
+    lastTrackedParamRef.current = q;
     trackAbortRef.current?.abort();
     const controller = new AbortController();
     trackAbortRef.current = controller;
@@ -356,15 +356,23 @@ export function PersuratanPublikClient() {
     setTrackedNotFound(false);
 
     try {
-      const res = await fetch(`/api/public/persuratan?ticket=${encodeURIComponent(q)}`, {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
+      const res = await fetch(
+        `/api/public/persuratan?ticket=${encodeURIComponent(q)}&track_only=1`,
+        {
+          cache: 'no-store',
+          signal: controller.signal,
+        }
+      );
       const data = await res.json().catch(() => null);
       if (controller.signal.aborted) return;
       if (!res.ok) {
         setTrackedResult(null);
-        setTrackError(data?.error || 'Gagal menghubungi layanan pelacakan surat.');
+        setTrackError(
+          data?.error ||
+            (res.status === 429
+              ? 'Terlalu banyak permintaan pelacakan. Silakan tunggu sebentar lalu coba lagi.'
+              : 'Gagal menghubungi layanan pelacakan surat.')
+        );
         return;
       }
       if (data?.trackedLetter) {
@@ -385,41 +393,48 @@ export function PersuratanPublikClient() {
     }
   }, []);
 
+  // Muat daftar Surat Edaran sekali saat mount (tidak diulang saat ?ticket= berubah)
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadPublicData();
-      if (initialTicketParam) {
-        void runTrackTicket(initialTicketParam);
-      }
     }, 0);
     return () => {
       window.clearTimeout(timer);
       initAbortRef.current?.abort();
-      trackAbortRef.current?.abort();
     };
-  }, [initialTicketParam, loadPublicData, runTrackTicket]);
+  }, [loadPublicData]);
+
+  // Lacak otomatis hanya jika parameter ?ticket= di URL berubah dari luar form submit
+  useEffect(() => {
+    if (!initialTicketParam || initialTicketParam === lastTrackedParamRef.current) return;
+    const timer = window.setTimeout(() => {
+      void runTrackTicket(initialTicketParam);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [initialTicketParam, runTrackTicket]);
 
   const closePreviewModal = useCallback(() => {
     setPreviewCircular(null);
-    requestAnimationFrame(() => {
-      modalTriggerRef.current?.focus();
-    });
   }, []);
 
-  // Fokus & tutup modal detail edaran dengan Escape
+  // Tutup modal detail edaran dengan Escape
   useEffect(() => {
     if (!previewCircular) return;
-    requestAnimationFrame(() => {
-      modalCloseBtnRef.current?.focus();
-    });
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePreviewModal();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closePreviewModal();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [previewCircular, closePreviewModal]);
 
   const handleClearFile = useCallback(() => {
+    fileReadTokenRef.current += 1;
+    setReadingFile(false);
     setForm((prev) => ({ ...prev, file_data_url: '', file_name: '' }));
     setFileSizeInfo(null);
     if (fileInputRef.current) {
@@ -446,9 +461,11 @@ export function PersuratanPublikClient() {
       return;
     }
 
+    const token = ++fileReadTokenRef.current;
     setReadingFile(true);
     const reader = new FileReader();
     reader.onload = () => {
+      if (fileReadTokenRef.current !== token) return;
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       setForm((prev) => ({
         ...prev,
@@ -459,6 +476,7 @@ export function PersuratanPublikClient() {
       setReadingFile(false);
     };
     reader.onerror = () => {
+      if (fileReadTokenRef.current !== token) return;
       showToast('Gagal membaca berkas dari perangkat Anda. Silakan pilih ulang.', 'error');
       setReadingFile(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -571,7 +589,8 @@ export function PersuratanPublikClient() {
   const handleTrackFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = ticketQuery.trim();
-    if (trimmed.length >= 2) {
+    if (trimmed.length >= MIN_TRACK_QUERY_LENGTH) {
+      lastTrackedParamRef.current = trimmed;
       handleSelectTab('TRACKING', trimmed);
     }
     void runTrackTicket(ticketQuery);
@@ -580,6 +599,7 @@ export function PersuratanPublikClient() {
   const handleClearTrack = () => {
     trackAbortRef.current?.abort();
     trackAbortRef.current = null;
+    lastTrackedParamRef.current = '';
     setSearchingTicket(false);
     setTicketQuery('');
     setTrackedResult(null);
@@ -617,12 +637,12 @@ export function PersuratanPublikClient() {
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6 overflow-x-clip">
       <SmartCaptchaMount containerRef={captchaContainerRef} />
 
-      {/* Toast Notification */}
+      {/* Toast Notification (di atas modal z-50 agar selalu terlihat) */}
       {toast && (
         <div
           role={toast.type === 'error' ? 'alert' : 'status'}
           aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-50 max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${toast.type === 'error'
+          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${toast.type === 'error'
             ? 'bg-rose-50/95 border-rose-200 text-rose-950'
             : 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
             }`}
@@ -639,9 +659,9 @@ export function PersuratanPublikClient() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup pemberitahuan"
-            className="min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 text-slate-500 shrink-0"
+            className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl hover:bg-black/5 text-slate-500 shrink-0 -mr-1.5 -mt-1.5"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -660,13 +680,24 @@ export function PersuratanPublikClient() {
             </p>
           </div>
 
-          <Link
-            href="/verifikasi"
-            className="w-full md:w-auto inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-bold transition shrink-0 self-start shadow-xs"
-          >
-            <QrCode className="w-4 h-4 shrink-0" />
-            <span>Verifikasi QR Dokumen</span>
-          </Link>
+          <div className="flex flex-col sm:flex-row md:flex-col lg:flex-row gap-2 w-full md:w-auto shrink-0 self-start">
+            {viewer.canManagePersuratan && (
+              <Link
+                href="/portal/layanan/persuratan"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition shadow-xs"
+              >
+                <Settings2 className="w-4 h-4 shrink-0" />
+                <span>Kelola Persuratan</span>
+              </Link>
+            )}
+            <Link
+              href="/verifikasi"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-xs"
+            >
+              <QrCode className="w-4 h-4 shrink-0" />
+              <span>Verifikasi QR Dokumen</span>
+            </Link>
+          </div>
         </div>
 
         {/* Responsive Tab Navigation */}
@@ -676,9 +707,11 @@ export function PersuratanPublikClient() {
           className="grid grid-cols-1 sm:grid-cols-3 gap-2 border-t border-slate-200/80 pt-4"
         >
           <button
+            id="tab-pub-dropbox"
             type="button"
             role="tab"
             aria-selected={activeTab === 'DROPBOX'}
+            aria-controls="panel-pub-dropbox"
             onClick={() => handleSelectTab('DROPBOX')}
             className={`inline-flex items-center justify-center sm:justify-start gap-2 min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold transition ${activeTab === 'DROPBOX'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -690,9 +723,11 @@ export function PersuratanPublikClient() {
           </button>
 
           <button
+            id="tab-pub-tracking"
             type="button"
             role="tab"
             aria-selected={activeTab === 'TRACKING'}
+            aria-controls="panel-pub-tracking"
             onClick={() => handleSelectTab('TRACKING')}
             className={`inline-flex items-center justify-center sm:justify-start gap-2 min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold transition ${activeTab === 'TRACKING'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -704,9 +739,11 @@ export function PersuratanPublikClient() {
           </button>
 
           <button
+            id="tab-pub-edaran"
             type="button"
             role="tab"
             aria-selected={activeTab === 'EDARAN'}
+            aria-controls="panel-pub-edaran"
             onClick={() => handleSelectTab('EDARAN')}
             className={`inline-flex items-center justify-center sm:justify-start gap-2 min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold transition tabular-nums ${activeTab === 'EDARAN'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -723,7 +760,12 @@ export function PersuratanPublikClient() {
       {/* TAB 1: DROP-BOX PENGIRIMAN SURAT MASUK EKSTERNAL                    */}
       {/* =================================================================== */}
       {activeTab === 'DROPBOX' && (
-        <div className="glass-card rounded-3xl p-5 sm:p-8 space-y-6">
+        <div
+          id="panel-pub-dropbox"
+          role="tabpanel"
+          aria-labelledby="tab-pub-dropbox"
+          className="glass-card rounded-3xl p-5 sm:p-8 space-y-6"
+        >
           <div className="space-y-1 border-b border-slate-200/80 pb-4">
             <h2 className="text-base sm:text-lg font-bold text-slate-900">
               Formulir Pengiriman Surat Masuk Eksternal
@@ -770,7 +812,7 @@ export function PersuratanPublikClient() {
                     <button
                       type="button"
                       onClick={() => void handleCopyTicket(submittedReceipt.ticket)}
-                      className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold transition"
+                      className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold transition"
                       title="Salin Nomor Resi"
                     >
                       {copiedTicket === submittedReceipt.ticket ? (
@@ -793,6 +835,7 @@ export function PersuratanPublikClient() {
                 <button
                   type="button"
                   onClick={() => {
+                    lastTrackedParamRef.current = submittedReceipt.ticket;
                     handleSelectTab('TRACKING', submittedReceipt.ticket);
                     void runTrackTicket(submittedReceipt.ticket);
                   }}
@@ -986,7 +1029,7 @@ export function PersuratanPublikClient() {
                   <button
                     type="button"
                     onClick={handleClearFile}
-                    className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 self-start sm:self-auto shrink-0 transition"
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 self-start sm:self-auto shrink-0 transition"
                   >
                     Hapus Berkas
                   </button>
@@ -1067,7 +1110,12 @@ export function PersuratanPublikClient() {
       {/* TAB 2: PELACAKAN RESI & STATUS DISPOSISI SURAT MASUK                */}
       {/* =================================================================== */}
       {activeTab === 'TRACKING' && (
-        <div className="glass-card rounded-3xl p-5 sm:p-8 space-y-5">
+        <div
+          id="panel-pub-tracking"
+          role="tabpanel"
+          aria-labelledby="tab-pub-tracking"
+          className="glass-card rounded-3xl p-5 sm:p-8 space-y-5"
+        >
           <div className="space-y-1">
             <h2 className="text-base sm:text-lg font-bold text-slate-900">
               Pelacakan Status Surat Masuk &amp; Disposisi
@@ -1103,7 +1151,7 @@ export function PersuratanPublikClient() {
                   type="button"
                   onClick={handleClearTrack}
                   aria-label="Bersihkan pencarian"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1113,7 +1161,7 @@ export function PersuratanPublikClient() {
             <button
               type="submit"
               aria-busy={searchingTicket || undefined}
-              disabled={searchingTicket || ticketQuery.trim().length < 2}
+              disabled={searchingTicket || ticketQuery.trim().length < MIN_TRACK_QUERY_LENGTH}
               className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition disabled:opacity-50 shrink-0"
             >
               {searchingTicket ? (
@@ -1124,6 +1172,13 @@ export function PersuratanPublikClient() {
               <span>{searchingTicket ? 'Melacak...' : 'Lacak Surat'}</span>
             </button>
           </form>
+
+          {ticketQuery.trim().length > 0 && ticketQuery.trim().length < MIN_TRACK_QUERY_LENGTH && (
+            <p className="text-[11px] text-slate-500">
+              Ketik minimal {MIN_TRACK_QUERY_LENGTH} karakter Nomor Resi atau Nomor Surat lengkap
+              untuk memulai pelacakan.
+            </p>
+          )}
 
           {trackError && (
             <div
@@ -1266,6 +1321,12 @@ export function PersuratanPublikClient() {
                               <strong>Tindak Lanjut:</strong> {d.completion_notes}
                             </div>
                           )}
+
+                          {d.completed_at && d.status === 'SELESAI' && (
+                            <p className="text-[11px] text-slate-500">
+                              Selesai pada: {formatDateIdReadable(d.completed_at)}
+                            </p>
+                          )}
                         </div>
                       );
                     })}
@@ -1281,7 +1342,12 @@ export function PersuratanPublikClient() {
       {/* TAB 3: PAPAN SURAT EDARAN & PEMBERITAHUAN RESMI LEMBAGA             */}
       {/* =================================================================== */}
       {activeTab === 'EDARAN' && (
-        <div className="glass-card rounded-3xl p-5 sm:p-8 space-y-5">
+        <div
+          id="panel-pub-edaran"
+          role="tabpanel"
+          aria-labelledby="tab-pub-edaran"
+          className="glass-card rounded-3xl p-5 sm:p-8 space-y-5"
+        >
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="space-y-1 min-w-0">
               <h2 className="text-base sm:text-lg font-bold text-slate-900">
@@ -1330,7 +1396,7 @@ export function PersuratanPublikClient() {
                       setVisibleCircularCount(CIRCULAR_PAGE_SIZE);
                     }}
                     aria-label="Hapus pencarian edaran"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1415,10 +1481,7 @@ export function PersuratanPublikClient() {
                       <div className="flex items-center gap-2 shrink-0 flex-wrap">
                         <button
                           type="button"
-                          onClick={(e) => {
-                            modalTriggerRef.current = e.currentTarget;
-                            setPreviewCircular(c);
-                          }}
+                          onClick={() => setPreviewCircular(c)}
                           className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
                         >
                           <Eye className="w-3.5 h-3.5 shrink-0" />
@@ -1442,7 +1505,7 @@ export function PersuratanPublikClient() {
                         {c.file_url && (
                           <button
                             type="button"
-                            onClick={() => openAttachmentSafely(c.file_url!, c.attachment_name)}
+                            onClick={() => openAttachmentSafely(c.file_url!)}
                             className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
                           >
                             <FileText className="w-3.5 h-3.5 shrink-0" />
@@ -1483,6 +1546,7 @@ export function PersuratanPublikClient() {
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
         >
           <div
+            ref={previewModalRef}
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-3xl max-w-xl w-full max-h-[90dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden"
           >
@@ -1506,11 +1570,10 @@ export function PersuratanPublikClient() {
               </div>
 
               <button
-                ref={modalCloseBtnRef}
                 type="button"
                 onClick={closePreviewModal}
                 aria-label="Tutup pratinjau surat edaran"
-                className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0"
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1562,6 +1625,18 @@ export function PersuratanPublikClient() {
                   )}
                   <span>Unduh PDF Resmi</span>
                 </button>
+
+                {previewCircular.file_url && (
+                  <button
+                    type="button"
+                    onClick={() => openAttachmentSafely(previewCircular.file_url!)}
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>Lampiran</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </button>
+                )}
 
                 <Link
                   href={`/verifikasi?ref=${encodeURIComponent(previewCircular.letter_number)}&type=SURAT`}

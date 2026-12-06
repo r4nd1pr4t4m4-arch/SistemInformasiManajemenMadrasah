@@ -1,9 +1,10 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { verifyCaptchaToken } from '@/lib/security/captcha-server';
 import type { CaptchaPayload } from '@/lib/security/captcha-types';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
 import {
   ALL_ALUMNI_ACTIVITIES,
   ALL_ENTRY_PATHWAYS,
@@ -13,18 +14,23 @@ import {
 import { notifyPublicAlumniSubmitted } from '@/lib/notifications/event-hooks';
 
 const PublicTracerSchema = z.object({
-  full_name: z.string().trim().min(2),
-  nisn: z.string().trim().optional().default(''),
+  full_name: z.string().trim().min(2).max(150),
+  nisn: z
+    .string()
+    .trim()
+    .refine((v) => v === '' || /^\d{10}$/.test(v), 'NISN harus berupa 10 digit angka.')
+    .optional()
+    .default(''),
   graduation_year: z.number().int().min(1980).max(2100),
   current_activity: z.enum(ALL_ALUMNI_ACTIVITIES),
-  institution_or_company: z.string().trim().optional().default(''),
-  major_or_position: z.string().trim().optional().default(''),
+  institution_or_company: z.string().trim().max(180).optional().default(''),
+  major_or_position: z.string().trim().max(180).optional().default(''),
   entry_pathway: z.enum(ALL_ENTRY_PATHWAYS).optional().nullable(),
-  city: z.string().trim().optional().default(''),
-  testimonial: z.string().trim().optional().default(''),
+  city: z.string().trim().max(120).optional().default(''),
+  testimonial: z.string().trim().max(1500).optional().default(''),
   is_public_consent: z.boolean().optional().default(true),
   feedback_rating: z.number().int().min(1).max(5).optional().nullable(),
-  feedback_notes: z.string().trim().optional().default(''),
+  feedback_notes: z.string().trim().max(1000).optional().default(''),
   captcha: z.custom<CaptchaPayload>().optional(),
 });
 
@@ -157,7 +163,14 @@ export async function GET() {
   });
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const rateLimitRes = await enforceProxyRateLimit(request, 'pub-alumni-tracer', {
+    ttlSeconds: 300,
+    maxRequests: 10,
+    lockoutMs: 300_000,
+  });
+  if (rateLimitRes) return rateLimitRes;
+
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
   }
@@ -167,7 +180,11 @@ export async function POST(request: Request) {
     const parsed = PublicTracerSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: 'Data tracer study alumni belum lengkap atau tidak valid.' },
+        {
+          error:
+            parsed.error.issues[0]?.message ||
+            'Data tracer study alumni belum lengkap atau tidak valid.',
+        },
         { status: 400 }
       );
     }
@@ -175,8 +192,11 @@ export async function POST(request: Request) {
     const captchaCheck = await verifyCaptchaToken(parsed.data.captcha, request);
     if (!captchaCheck.success) {
       return NextResponse.json(
-        { error: captchaCheck.error || 'Verifikasi CAPTCHA gagal.' },
-        { status: 400 }
+        {
+          error: captchaCheck.error || 'Verifikasi CAPTCHA gagal.',
+          turnstileUnavailable: Boolean(captchaCheck.turnstileUnavailable),
+        },
+        { status: 403 }
       );
     }
 

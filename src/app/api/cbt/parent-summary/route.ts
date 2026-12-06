@@ -10,6 +10,7 @@ import {
 import { loadCbtKkmContext, resolveKkmFromContext } from '@/lib/cbt/kkm';
 import { extractAvatarFromStudentRow } from '@/lib/cbt/avatar-server';
 import { buildCbtParticipantAvatarUrl } from '@/lib/cbt/student-avatar';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
 
 /**
  * GET /api/cbt/parent-summary?studentId=...
@@ -37,7 +38,8 @@ export async function GET(request: NextRequest) {
 
   try {
     const { searchParams } = new URL(request.url);
-    const requestedStudentId = (searchParams.get('studentId') || '').trim();
+    const rawStudentId = (searchParams.get('studentId') || '').trim();
+    const requestedStudentId = UUID_REGEX.test(rawStudentId) ? rawStudentId : '';
     const mainDb = createSupabaseAdminClient();
     const isAdmin = hasAnyRole(session, ['SUPERADMIN', 'OPERATOR']);
 
@@ -173,15 +175,18 @@ export async function GET(request: NextRequest) {
       ? buildCbtParticipantAvatarUrl(studentRow.id, avatarMeta.version)
       : null;
 
-    return NextResponse.json({
-      ok: true,
-      configured: true,
-      studentId: studentRow.id,
-      studentName: studentRow.full_name,
-      avatarUrl,
-      upcomingExams,
-      recentResults,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        configured: true,
+        studentId: studentRow.id,
+        studentName: studentRow.full_name,
+        avatarUrl,
+        upcomingExams,
+        recentResults,
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch (err) {
     return apiErrorResponse(err, 'Gagal memuat ringkasan CBT.', 500, 'GET /api/cbt/parent-summary');
   }

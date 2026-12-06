@@ -697,7 +697,7 @@ export function DashboardServicesAndPersonalSection({
                   id="dashboard-child-switcher"
                   value={selectedChildId || studentPersonal.student.id}
                   onChange={(e) => onSelectChild(e.target.value)}
-                  className="rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                  className="min-h-[40px] rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
                 >
                   {linkedChildren.map((child) => (
                     <option key={child.id} value={child.id}>

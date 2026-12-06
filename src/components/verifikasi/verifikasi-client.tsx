@@ -36,11 +36,6 @@ interface TteVerificationMeta {
   signedPdfSha256: string | null;
   allowPublicPdfDownload: boolean;
   pdfProxyUrl: string | null;
-  revokedAt: string | null;
-  revocationReason: string | null;
-  signatoryName: string;
-  signatoryTitle: string;
-  pageCount: number;
 }
 
 interface VerificationResult {
@@ -279,12 +274,22 @@ export function VerifikasiClient() {
         if (!json) {
           setResult({
             valid: false,
-            error: 'Respons server verifikasi tidak valid. Silakan coba lagi.',
+            error:
+              res.status === 429
+                ? 'Terlalu banyak permintaan verifikasi. Silakan tunggu sebentar lalu coba lagi.'
+                : 'Respons server verifikasi tidak valid. Silakan coba lagi.',
           });
           return;
         }
         if (json.turnstileUnavailable) {
           forceLocalFallback();
+        }
+        if (res.status === 429 && !json.error) {
+          setResult({
+            valid: false,
+            error: 'Terlalu banyak permintaan verifikasi. Silakan tunggu sebentar lalu coba lagi.',
+          });
+          return;
         }
         setResult(json);
 
@@ -329,7 +334,7 @@ export function VerifikasiClient() {
     };
   }, [initialRef, initialType, runVerification]);
 
-  // Hentikan kamera otomatis saat tab disembunyikan untuk hemat baterai & privasi
+  // Hentikan kamera otomatis saat tab disembunyikan atau tombol Escape ditekan
   useEffect(() => {
     if (!scanningCamera && !startingCamera) return;
     const handleVisibilityChange = () => {
@@ -337,9 +342,17 @@ export function VerifikasiClient() {
         stopCamera();
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        stopCamera();
+      }
+    };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('keydown', handleKeyDown);
     };
   }, [scanningCamera, startingCamera, stopCamera]);
 
@@ -409,9 +422,16 @@ export function VerifikasiClient() {
       let lastScanTime = 0;
 
       const tick = (now: number) => {
-        if (cameraSessionRef.current !== sessionId) return;
+        if (cameraSessionRef.current !== sessionId || !streamRef.current) return;
         const video = videoRef.current;
-        if (!video || !streamRef.current) return;
+        if (!video) {
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
+        if (video.srcObject !== streamRef.current) {
+          video.srcObject = streamRef.current;
+          void video.play().catch(() => {});
+        }
 
         if (
           now - lastScanTime >= CAMERA_SCAN_INTERVAL_MS &&
@@ -618,7 +638,7 @@ export function VerifikasiClient() {
                   type="button"
                   onClick={handleReset}
                   aria-label="Bersihkan input referensi"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -645,14 +665,14 @@ export function VerifikasiClient() {
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
             <span className="font-medium mr-1">Terakhir dicek:</span>
             {recentRefs.map((refItem) => (
-              <button
-                key={refItem}
-                type="button"
-                onClick={() => void runVerification(refItem)}
-                className="font-mono px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200 hover:border-emerald-200 text-slate-700 transition"
-              >
-                {refItem}
-              </button>
+                <button
+                  key={refItem}
+                  type="button"
+                  onClick={() => void runVerification(refItem)}
+                  className="min-h-[36px] font-mono px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200 hover:border-emerald-200 text-slate-700 transition"
+                >
+                  {refItem}
+                </button>
             ))}
           </div>
         )}
@@ -718,9 +738,9 @@ export function VerifikasiClient() {
               type="button"
               onClick={() => setScanError(null)}
               aria-label="Tutup peringatan"
-              className="p-1 rounded-lg text-amber-700 hover:bg-amber-100 shrink-0"
+              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-amber-700 hover:bg-amber-100 shrink-0 -mr-1 -mt-1"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         )}
@@ -728,7 +748,12 @@ export function VerifikasiClient() {
         {scanningCamera && (
           <div className="rounded-3xl overflow-hidden border border-slate-300 bg-slate-950 relative max-w-md mx-auto shadow-lg">
             <div className="relative">
-              <video ref={videoRef} playsInline muted className="w-full h-auto block" />
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                className="w-full max-h-[55dvh] object-cover block"
+              />
               {/* QR Viewfinder Reticle */}
               <div
                 aria-hidden="true"
@@ -859,7 +884,8 @@ export function VerifikasiClient() {
                     <button
                       type="button"
                       onClick={() => void handleCopy(result.reference!, 'ref')}
-                      className="min-h-[28px] inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 hover:bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 hover:text-emerald-700 transition"
+                      aria-label="Salin nomor referensi dokumen"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 hover:text-emerald-700 transition"
                     >
                       {copiedTarget === 'ref' ? (
                         <Check className="w-3 h-3 text-emerald-600" />
@@ -952,14 +978,14 @@ export function VerifikasiClient() {
                     <a
                       href={result.tteMeta.pdfProxyUrl}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition"
                     >
                       <Eye className="w-3.5 h-3.5 shrink-0" />
                       <span>Pratinjau PDF</span>
                     </a>
                     <a
-                      href={`${result.tteMeta.pdfProxyUrl}&download=1`}
+                      href={`${result.tteMeta.pdfProxyUrl}${result.tteMeta.pdfProxyUrl.includes('?') ? '&' : '?'}download=1`}
                       className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition"
                     >
                       <Download className="w-3.5 h-3.5 shrink-0" />
@@ -975,7 +1001,11 @@ export function VerifikasiClient() {
                     e.preventDefault();
                     setIsDraggingPdf(true);
                   }}
-                  onDragLeave={() => setIsDraggingPdf(false)}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setIsDraggingPdf(false);
+                    }
+                  }}
                   onDrop={(e) => {
                     e.preventDefault();
                     setIsDraggingPdf(false);
@@ -1030,7 +1060,8 @@ export function VerifikasiClient() {
                     <button
                       type="button"
                       onClick={() => void handleCopy(result.tteMeta!.signedPdfSha256!, 'sha256')}
-                      className="min-h-[26px] inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-600 shrink-0 transition"
+                      aria-label="Salin sidik jari SHA-256"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-600 shrink-0 transition"
                     >
                       {copiedTarget === 'sha256' ? (
                         <Check className="w-3 h-3 text-emerald-600" />

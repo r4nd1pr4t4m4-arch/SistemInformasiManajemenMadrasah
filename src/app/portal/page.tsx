@@ -42,21 +42,41 @@ export default function PortalDashboardPage() {
   }
 
   if (errorMsg && !data) {
+    const isSessionExpired =
+      errorMsg.toLowerCase().includes('unauthorized') || errorMsg.includes('401');
     return (
       <div className="max-w-7xl mx-auto">
         <div className="glass-card rounded-3xl p-8 sm:p-10 text-center space-y-3 border border-rose-200">
           <AlertCircle className="w-9 h-9 text-rose-500 mx-auto" />
           <h1 className="text-base sm:text-lg font-bold text-slate-900">
-            Gagal Memuat Dashboard Portal
+            {isSessionExpired ? 'Sesi Login Anda Telah Berakhir' : 'Gagal Memuat Dashboard Portal'}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">{errorMsg}</p>
-          <button
-            type="button"
-            onClick={() => void loadDashboard(false)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-          </button>
+          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+            {isSessionExpired
+              ? 'Demi keamanan akun, silakan masuk kembali untuk mengakses Portal SiM-M.'
+              : errorMsg}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            {isSessionExpired && (
+              <Link
+                href="/login?next=/portal"
+                className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+              >
+                Masuk Kembali
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadDashboard(false)}
+              className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition ${
+                isSessionExpired
+                  ? 'bg-white border border-slate-300 hover:bg-slate-50 text-slate-700'
+                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+              }`}
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -114,7 +134,7 @@ export default function PortalDashboardPage() {
       : '';
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6 overflow-x-clip">
       {errorMsg && (
         <div
           role="alert"
@@ -122,15 +142,29 @@ export default function PortalDashboardPage() {
         >
           <span className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
+            <span>
+              {errorMsg.toLowerCase().includes('unauthorized')
+                ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+                : errorMsg}
+            </span>
           </span>
-          <button
-            type="button"
-            onClick={() => void loadDashboard(true)}
-            className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
-          >
-            Muat Ulang
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {errorMsg.toLowerCase().includes('unauthorized') && (
+              <Link
+                href="/login?next=/portal"
+                className="min-h-[36px] inline-flex items-center px-3 py-1.5 rounded-lg bg-rose-700 text-white font-semibold hover:bg-rose-800 transition"
+              >
+                Masuk Ulang
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadDashboard(true)}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+            >
+              Muat Ulang
+            </button>
+          </div>
         </div>
       )}
 
@@ -209,13 +243,13 @@ export default function PortalDashboardPage() {
             <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
               <Link
                 href="/portal/akun/profil"
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+                className="min-h-[40px] inline-flex items-center px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
               >
                 Profil Akun Saya
               </Link>
               <Link
                 href="/e-library"
-                className="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:border-emerald-300 text-slate-700 text-xs font-semibold transition"
+                className="min-h-[40px] inline-flex items-center px-4 py-2 rounded-xl bg-white border border-slate-200 hover:border-emerald-300 text-slate-700 text-xs font-semibold transition"
               >
                 Jelajahi E-Library
               </Link>

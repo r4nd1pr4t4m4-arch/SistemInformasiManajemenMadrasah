@@ -5,9 +5,13 @@ import { parseCaptchaHeader, verifyCaptchaToken } from '@/lib/security/captcha-s
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { dispatchNotification } from '@/lib/notifications/dispatcher';
 import { PERMISSIONS } from '@/lib/auth/rbac';
+import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
 
-const ALLOWED_DATA_URL_PREFIX =
-  /^data:(application\/pdf|image\/jpeg|image\/jpg|image\/png|image\/webp);base64,[A-Za-z0-9+/=]+$/i;
+const ALLOWED_DATA_URL_REGEX =
+  /^data:(application\/pdf|image\/jpeg|image\/jpg|image\/png|image\/webp);base64,([A-Za-z0-9+/=]+)$/i;
+const MAX_PUBLIC_ATTACHMENT_BYTES = 1.5 * 1024 * 1024; // 1.5 MB
+const RECEIPT_TICKET_REGEX = /^SM-\d{8}-[A-Z0-9]{4,}$/i;
 
 const PublicIncomingLetterSchema = z.object({
   sender_organization: z
@@ -56,146 +60,268 @@ function extractReceiptTicketFromSummary(summary?: string | null): string | null
   return match?.[1] ? match[1].toUpperCase() : null;
 }
 
-export function stripReceiptMetaPrefix(summary?: string | null): string {
+function stripReceiptMetaPrefix(summary?: string | null): string {
   if (!summary) return '';
   return summary.replace(/^\[Resi:[^\]]+\]\s*/i, '').trim();
 }
 
+function sanitizePostgrestFilterToken(raw: string): string {
+  return raw
+    .replace(/[\\%_]/g, '\\$&')
+    .replace(/[(),.'"`:;]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasValidAttachmentMagicBytes(mime: string, buf: Buffer): boolean {
+  const m = mime.toLowerCase();
+  if (m === 'application/pdf') {
+    return (
+      buf.length >= 5 &&
+      buf[0] === 0x25 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x44 &&
+      buf[3] === 0x46 &&
+      buf[4] === 0x2d
+    );
+  }
+  if (m === 'image/jpeg' || m === 'image/jpg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (m === 'image/png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (m === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function validatePublicAttachmentDataUrl(rawDataUrl: string): string | null {
+  if (rawDataUrl.length > 2.2 * 1024 * 1024) {
+    return 'Ukuran berkas lampiran maksimal 1.5 MB untuk pengiriman publik.';
+  }
+  const match = ALLOWED_DATA_URL_REGEX.exec(rawDataUrl);
+  if (!match) {
+    return 'Format berkas lampiran tidak valid. Gunakan file PDF, JPG, PNG, atau WEBP.';
+  }
+  const mime = match[1];
+  const base64Body = match[2];
+  const decoded = Buffer.from(base64Body, 'base64');
+  if (decoded.byteLength === 0 || decoded.byteLength > MAX_PUBLIC_ATTACHMENT_BYTES) {
+    return 'Ukuran berkas lampiran maksimal 1.5 MB untuk pengiriman publik.';
+  }
+  if (!hasValidAttachmentMagicBytes(mime, decoded)) {
+    return 'Isi berkas lampiran tidak sesuai dengan format PDF/gambar yang dipilih.';
+  }
+  return null;
+}
+
 export async function GET(request: NextRequest) {
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ circulars: [], trackedLetter: null, institution: null });
+    return NextResponse.json({
+      circulars: [],
+      trackedLetter: null,
+      institution: null,
+      viewer: { isAuthenticated: false, canManagePersuratan: false },
+    });
+  }
+
+  const ticket = request.nextUrl.searchParams.get('ticket')?.trim() || '';
+  const trackOnly = request.nextUrl.searchParams.get('track_only') === '1';
+
+  if (ticket) {
+    const rateLimitRes = await enforceProxyRateLimit(request, 'pub-letter-track', {
+      ttlSeconds: 60,
+      maxRequests: 30,
+      lockoutMs: 60_000,
+    });
+    if (rateLimitRes) return rateLimitRes;
+
+    if (ticket.length < 4) {
+      return NextResponse.json(
+        { error: 'Masukkan minimal 4 karakter Nomor Resi (SM-...) atau Nomor Surat lengkap.' },
+        { status: 400 }
+      );
+    }
   }
 
   const supabase = createSupabaseAdminClient();
-  const ticket = request.nextUrl.searchParams.get('ticket')?.trim() || '';
 
-  // 1. Ambil daftar Surat Edaran Resmi (dengan fallback bila kolom migrasi 0046 belum tersedia)
-  const [circularRes, instRes] = await Promise.all([
-    supabase
-      .from('letters')
-      .select(
-        'id, direction, category, letter_number, letter_date, subject, counterparty, summary, file_url, attachment_name, signatory_name, signatory_title, status, priority, classification_code'
-      )
-      .eq('direction', 'KELUAR')
-      .eq('category', 'SURAT_EDARAN')
-      .order('letter_date', { ascending: false })
-      .limit(50),
-    supabase
-      .from('institution_settings')
-      .select(
-        'institution_type, name, short_name, address, phone, email, website_url, headmaster_name, head_title_label, nsm, npsn, accreditation, logo_url'
-      )
-      .limit(1)
-      .maybeSingle(),
-  ]);
+  let circulars: Array<Record<string, unknown>> = [];
+  let institution: Record<string, unknown> | null = null;
+  let viewer = { isAuthenticated: false, canManagePersuratan: false };
 
-  let rawCirculars: Array<Record<string, unknown>> = [];
-  if (!circularRes.error && circularRes.data) {
-    rawCirculars = circularRes.data as Array<Record<string, unknown>>;
-  } else {
-    const fallbackCirculars = await supabase
-      .from('letters')
-      .select('id, direction, category, letter_number, letter_date, subject, counterparty, summary, file_url')
-      .eq('direction', 'KELUAR')
-      .eq('category', 'SURAT_EDARAN')
-      .order('letter_date', { ascending: false })
-      .limit(50);
-    rawCirculars = (fallbackCirculars.data || []) as Array<Record<string, unknown>>;
+  // 1. Ambil daftar Surat Edaran Resmi & identitas lembaga (dilewati jika track_only=1)
+  if (!trackOnly) {
+    const [circularRes, instRes, session] = await Promise.all([
+      supabase
+        .from('letters')
+        .select(
+          'id, direction, category, letter_number, letter_date, subject, counterparty, summary, file_url, attachment_name, signatory_name, signatory_title, status, priority, classification_code'
+        )
+        .eq('direction', 'KELUAR')
+        .eq('category', 'SURAT_EDARAN')
+        .order('letter_date', { ascending: false })
+        .limit(50),
+      supabase
+        .from('institution_settings')
+        .select(
+          'institution_type, name, short_name, address, phone, email, website_url, headmaster_name, head_title_label, nsm, npsn, accreditation, logo_url'
+        )
+        .limit(1)
+        .maybeSingle(),
+      getCurrentUserWithRoles(),
+    ]);
+
+    viewer = {
+      isAuthenticated: Boolean(session),
+      canManagePersuratan: session ? hasAnyRole(session, PERMISSIONS.PERSURATAN_VIEW) : false,
+    };
+
+    let rawCirculars: Array<Record<string, unknown>> = [];
+    if (!circularRes.error && circularRes.data) {
+      rawCirculars = circularRes.data as Array<Record<string, unknown>>;
+    } else {
+      const fallbackCirculars = await supabase
+        .from('letters')
+        .select(
+          'id, direction, category, letter_number, letter_date, subject, counterparty, summary, file_url'
+        )
+        .eq('direction', 'KELUAR')
+        .eq('category', 'SURAT_EDARAN')
+        .order('letter_date', { ascending: false })
+        .limit(50);
+      rawCirculars = (fallbackCirculars.data || []) as Array<Record<string, unknown>>;
+    }
+
+    // Filter hanya surat edaran berstatus TERBIT / DIARSIPKAN dan arahkan file_url lewat proxy aman
+    circulars = rawCirculars
+      .filter((c) => {
+        const st = String(c.status || 'TERBIT').toUpperCase();
+        return st !== 'DRAFT' && st !== 'DIBATALKAN';
+      })
+      .map((c) => ({
+        ...c,
+        file_url:
+          typeof c.file_url === 'string' && c.file_url.trim()
+            ? `/api/public/persuratan/attachment?id=${encodeURIComponent(String(c.id))}`
+            : null,
+      }));
+
+    institution = (instRes.data as Record<string, unknown> | null) || null;
   }
 
-  // Filter hanya surat edaran yang berstatus TERBIT / DIARSIPKAN (bukan DRAFT atau DIBATALKAN)
-  // dan arahkan file_url melalui proxy internal agar tidak terkena SSL/Privacy Error di browser
-  const circulars = rawCirculars
-    .filter((c) => {
-      const st = String(c.status || 'TERBIT').toUpperCase();
-      return st !== 'DRAFT' && st !== 'DIBATALKAN';
-    })
-    .map((c) => ({
-      ...c,
-      file_url:
-        typeof c.file_url === 'string' && c.file_url.trim()
-          ? `/api/public/persuratan/attachment?id=${encodeURIComponent(String(c.id))}`
-          : null,
-    }));
-
-  // 2. Pelacakan Surat Masuk berdasarkan Nomor Resi (SM-...) atau Nomor Surat Asal
+  // 2. Pelacakan Surat Masuk berdasarkan Nomor Resi (SM-...) atau Nomor Surat Asal (exact match)
   let trackedLetter: Record<string, unknown> | null = null;
-  if (ticket.length >= 2) {
-    const safeTicket = ticket.replace(/[\\%_]/g, '\\$&').replace(/[(),]/g, ' ').trim();
-    if (safeTicket.length >= 2) {
-    const isReceiptFormat = /^SM-\d{8}-[A-Z0-9]+$/i.test(ticket);
+  if (ticket.length >= 4) {
+    const safeTicket = sanitizePostgrestFilterToken(ticket);
+    if (safeTicket.length >= 4) {
+      const isReceiptFormat = RECEIPT_TICKET_REGEX.test(ticket);
 
-    // Coba query dengan kolom receipt_ticket terlebih dahulu (hanya untuk direction = 'MASUK')
-    const enrichedTrack = await supabase
-      .from('letters')
-      .select(
-        'id, direction, category, letter_number, letter_date, subject, counterparty, summary, status, priority, receipt_ticket, created_at'
-      )
-      .eq('direction', 'MASUK')
-      .or(
-        isReceiptFormat
-          ? `receipt_ticket.ilike.${safeTicket},summary.ilike.%[Resi: ${safeTicket}%`
-          : `receipt_ticket.ilike.${safeTicket},letter_number.ilike.${safeTicket},summary.ilike.%[Resi: ${safeTicket}%`
-      )
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    let foundLetter: Record<string, unknown> | null = null;
-    if (!enrichedTrack.error && enrichedTrack.data) {
-      foundLetter = enrichedTrack.data as Record<string, unknown>;
-    } else if (enrichedTrack.error) {
-      // Fallback aman apabila kolom receipt_ticket/status belum dimigrasikan pada DB
-      const fallbackTrack = await supabase
+      const enrichedTrack = await supabase
         .from('letters')
-        .select('id, direction, category, letter_number, letter_date, subject, counterparty, summary, created_at')
+        .select(
+          'id, direction, category, letter_number, letter_date, subject, counterparty, summary, status, priority, receipt_ticket, created_at'
+        )
         .eq('direction', 'MASUK')
         .or(
           isReceiptFormat
-            ? `summary.ilike.%[Resi: ${safeTicket}%`
-            : `letter_number.ilike.${safeTicket},summary.ilike.%[Resi: ${safeTicket}%`
+            ? `receipt_ticket.ilike.${safeTicket},summary.ilike.%[Resi: ${safeTicket} |%,summary.ilike.%[Resi: ${safeTicket}]%`
+            : `receipt_ticket.ilike.${safeTicket},letter_number.ilike.${safeTicket}`
         )
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
 
-      if (fallbackTrack.data) {
-        foundLetter = fallbackTrack.data as Record<string, unknown>;
+      let foundLetter: Record<string, unknown> | null = null;
+      if (!enrichedTrack.error && enrichedTrack.data) {
+        foundLetter = enrichedTrack.data as Record<string, unknown>;
+      } else if (enrichedTrack.error) {
+        const fallbackTrack = await supabase
+          .from('letters')
+          .select(
+            'id, direction, category, letter_number, letter_date, subject, counterparty, summary, created_at'
+          )
+          .eq('direction', 'MASUK')
+          .or(
+            isReceiptFormat
+              ? `summary.ilike.%[Resi: ${safeTicket} |%,summary.ilike.%[Resi: ${safeTicket}]%`
+              : `letter_number.ilike.${safeTicket}`
+          )
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (fallbackTrack.data) {
+          foundLetter = fallbackTrack.data as Record<string, unknown>;
+        }
       }
-    }
 
-    if (foundLetter) {
-      const { data: disps } = await supabase
-        .from('letter_dispositions')
-        .select(
-          'id, instruction, notes, status, priority, due_date, completion_notes, completed_at, created_at, assignee:teachers_staff(full_name)'
-        )
-        .eq('letter_id', String(foundLetter.id))
-        .order('created_at', { ascending: false });
+      if (foundLetter) {
+        const { data: disps } = await supabase
+          .from('letter_dispositions')
+          .select(
+            'id, instruction, status, priority, due_date, completion_notes, completed_at, created_at, assignee:teachers_staff(full_name)'
+          )
+          .eq('letter_id', String(foundLetter.id))
+          .order('created_at', { ascending: false });
 
-      const resolvedTicket =
-        (foundLetter.receipt_ticket as string | null) ||
-        extractReceiptTicketFromSummary(foundLetter.summary as string | null) ||
-        null;
+        const rawSummary = foundLetter.summary as string | null;
+        const resolvedTicket =
+          (foundLetter.receipt_ticket as string | null) ||
+          extractReceiptTicketFromSummary(rawSummary) ||
+          null;
 
-      trackedLetter = {
-        ...foundLetter,
-        receipt_ticket: resolvedTicket,
-        clean_summary: stripReceiptMetaPrefix(foundLetter.summary as string | null),
-        dispositions: disps || [],
-      };
-    }
+        // Jangan pernah mengekspos `summary` mentah yang memuat `[Resi: ... | Kontak: ...]` (PII)
+        trackedLetter = {
+          id: foundLetter.id,
+          letter_number: foundLetter.letter_number,
+          letter_date: foundLetter.letter_date,
+          category: foundLetter.category,
+          subject: foundLetter.subject,
+          counterparty: foundLetter.counterparty,
+          status: foundLetter.status ?? null,
+          priority: foundLetter.priority ?? null,
+          created_at: foundLetter.created_at,
+          receipt_ticket: resolvedTicket,
+          clean_summary: stripReceiptMetaPrefix(rawSummary),
+          dispositions: disps || [],
+        };
+      }
     }
   }
 
   return NextResponse.json({
     circulars,
     trackedLetter,
-    institution: instRes.data || null,
+    institution,
+    viewer,
   });
 }
 
 export async function POST(request: NextRequest) {
+  const rateLimitRes = await enforceProxyRateLimit(request, 'pub-letter-submit', {
+    ttlSeconds: 300,
+    maxRequests: 10,
+    lockoutMs: 300_000,
+  });
+  if (rateLimitRes) return rateLimitRes;
+
   const captchaPayload = parseCaptchaHeader(request);
   const captchaResult = await verifyCaptchaToken(captchaPayload, request);
   if (!captchaResult.success) {
@@ -222,17 +348,9 @@ export async function POST(request: NextRequest) {
 
     const rawDataUrl = parsed.data.file_data_url?.trim() || '';
     if (rawDataUrl) {
-      if (rawDataUrl.length > 2.2 * 1024 * 1024) {
-        return NextResponse.json(
-          { error: 'Ukuran berkas lampiran maksimal 1.5 MB untuk pengiriman publik.' },
-          { status: 400 }
-        );
-      }
-      if (!ALLOWED_DATA_URL_PREFIX.test(rawDataUrl)) {
-        return NextResponse.json(
-          { error: 'Format berkas lampiran tidak valid. Gunakan file PDF, JPG, PNG, atau WEBP.' },
-          { status: 400 }
-        );
+      const attachmentError = validatePublicAttachmentDataUrl(rawDataUrl);
+      if (attachmentError) {
+        return NextResponse.json({ error: attachmentError }, { status: 400 });
       }
     }
 

@@ -1,21 +1,29 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   BookMarked,
   BookOpen,
   Calendar,
+  CheckCircle2,
   Crown,
   Layers,
   Lock,
+  LogIn,
+  RotateCcw,
   Search,
+  Settings2,
+  ShieldCheck,
   SlidersHorizontal,
   User,
   X,
 } from 'lucide-react';
 import { FlipbookReader } from '@/components/elibrary/flipbook-reader';
-import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
+import {
+  extractGoogleDriveFileId,
+  toPublicMediaProxyUrl,
+} from '@/lib/storage/r2-url-helper';
 import {
   EmptyState,
   ErrorState,
@@ -31,7 +39,6 @@ interface PublicEbook {
   publish_year?: number | null;
   isbn?: string | null;
   category?: string | null;
-  book_format: string;
   cover_url?: string | null;
   description?: string | null;
   has_ebook: boolean;
@@ -41,37 +48,26 @@ interface PublicEbook {
   total_pages?: number;
 }
 
+interface ViewerContext {
+  isAuthenticated: boolean;
+  canManage: boolean;
+  fullName: string | null;
+}
+
 type SortMode = 'TITLE_ASC' | 'YEAR_DESC' | 'PAGES_DESC';
 
 const PAGE_SIZE = 12;
-
-function extractGoogleDriveId(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    if (!host.includes('drive.google.com') && !host.includes('docs.google.com')) return null;
-
-    const fileMatch = /\/file\/d\/([A-Za-z0-9_-]{10,})/.exec(parsed.pathname);
-    if (fileMatch?.[1]) return fileMatch[1];
-
-    const idParam = parsed.searchParams.get('id');
-    if (idParam && /^[A-Za-z0-9_-]{10,}$/.test(idParam)) return idParam;
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 function getSafeImageUrl(url: string | null | undefined): string | null {
   const trimmed = url?.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith('data:image/')) return trimmed;
-  const driveId = extractGoogleDriveId(trimmed);
+  const driveId = extractGoogleDriveFileId(trimmed);
   if (driveId) {
     return `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w800`;
   }
   const proxied = toPublicMediaProxyUrl(trimmed);
-  if (proxied.startsWith('/')) return proxied;
+  if (proxied.startsWith('/') && !proxied.startsWith('//')) return proxied;
   try {
     const parsed = new URL(proxied);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? proxied : null;
@@ -80,8 +76,19 @@ function getSafeImageUrl(url: string | null | undefined): string | null {
   }
 }
 
+function isGrantExpired(grantExpiresAt: string | null | undefined): boolean {
+  if (!grantExpiresAt) return false;
+  const ts = Date.parse(grantExpiresAt);
+  return !Number.isNaN(ts) && ts <= Date.now();
+}
+
 export function ELibraryClient() {
   const [books, setBooks] = useState<PublicEbook[]>([]);
+  const [viewer, setViewer] = useState<ViewerContext>({
+    isAuthenticated: false,
+    canManage: false,
+    fullName: null,
+  });
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
@@ -106,20 +113,42 @@ export function ELibraryClient() {
       signal: controller.signal,
     })
       .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        const json = contentType.includes('application/json')
+          ? await res.json().catch(() => null)
+          : null;
+
         if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData?.error || 'Gagal memuat katalog E-Library.');
+          throw new Error(
+            (json && typeof json.error === 'string' && json.error) ||
+              'Gagal memuat katalog E-Library.'
+          );
         }
-        return res.json();
+        if (!json || typeof json !== 'object') {
+          throw new Error('Respons server E-Library tidak valid.');
+        }
+        return json as { books?: unknown; viewer?: Partial<ViewerContext> };
       })
       .then((json) => {
-        setBooks(Array.isArray(json?.books) ? json.books : []);
+        setBooks(Array.isArray(json.books) ? (json.books as PublicEbook[]) : []);
+        setViewer({
+          isAuthenticated: Boolean(json.viewer?.isAuthenticated),
+          canManage: Boolean(json.viewer?.canManage),
+          fullName:
+            typeof json.viewer?.fullName === 'string' && json.viewer.fullName.trim()
+              ? json.viewer.fullName.trim()
+              : null,
+        });
         setFetchError(null);
       })
       .catch((err) => {
         if (err?.name === 'AbortError') return;
         setBooks([]);
-        setFetchError(err?.message || 'Tidak dapat terhubung ke server E-Library.');
+        setFetchError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Tidak dapat terhubung ke server E-Library.'
+        );
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -198,9 +227,51 @@ export function ELibraryClient() {
     setVisibleCount(PAGE_SIZE);
   }
 
+  function handleRetryCatalog() {
+    setLoading(true);
+    setFetchError(null);
+    setBrokenCovers({});
+    setRetryTick((t) => t + 1);
+  }
+
+  const handleCloseReader = useCallback(() => {
+    setSelectedBook(null);
+  }, []);
+
+  function handleOpenBook(book: PublicEbook) {
+    if (!book.has_ebook) return;
+
+    const expiredGrant =
+      book.is_premium && !viewer.canManage && isGrantExpired(book.grant_expires_at);
+    const isLocked = book.is_premium && (!book.has_premium_access || expiredGrant);
+
+    if (isLocked) {
+      const msg = expiredGrant
+        ? `Masa izin baca untuk Buku Premium "${book.title}" telah berakhir. Silakan hubungi Admin atau Pustakawan untuk perpanjangan izin.`
+        : viewer.isAuthenticated
+          ? `"${book.title}" adalah Buku Premium. Akun Anda belum memiliki izin baca aktif dari Admin atau Pustakawan untuk koleksi ini.`
+          : `"${book.title}" adalah Buku Premium. Masuk ke Portal Terpadu dan pastikan akun Anda memiliki izin baca aktif dari Admin.`;
+
+      setPremiumNotice(msg);
+      if (expiredGrant) {
+        setRetryTick((t) => t + 1);
+      }
+      requestAnimationFrame(() => {
+        premiumNoticeRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      });
+      return;
+    }
+
+    setPremiumNotice(null);
+    setSelectedBook(book);
+  }
+
   return (
     <>
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6 sm:space-y-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6 sm:space-y-8 overflow-x-clip">
         {/* Modern Editorial Hero Banner */}
         <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-emerald-950 to-teal-900 text-white p-5 sm:p-8 lg:p-10 shadow-xl">
           <div
@@ -212,9 +283,50 @@ export function ELibraryClient() {
             className="absolute -left-16 -bottom-24 w-64 h-64 rounded-full bg-teal-400/10 blur-3xl pointer-events-none"
           />
 
-          <div className="relative z-10 space-y-6">
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 lg:gap-8">
-              <div className="space-y-3 max-w-2xl min-w-0">
+          <div className="relative z-10 space-y-5 sm:space-y-6">
+            {/* Access Status Bar */}
+            {!loading && !fetchError && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                {viewer.isAuthenticated ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-100 font-semibold max-w-full">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span className="truncate">
+                      {viewer.fullName ? `Masuk sebagai ${viewer.fullName}` : 'Akun Terverifikasi'}{' '}
+                      • Akses Baca Penuh
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 border border-white/15 text-slate-200 font-medium">
+                    <BookOpen className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span>Mode Pratinjau Publik (10% halaman)</span>
+                  </span>
+                )}
+
+                <div className="flex items-center gap-2">
+                  {viewer.canManage && (
+                    <Link
+                      href="/portal/layanan/perpustakaan"
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white font-semibold transition"
+                    >
+                      <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Kelola Katalog</span>
+                    </Link>
+                  )}
+                  {!viewer.isAuthenticated && (
+                    <Link
+                      href="/login?next=%2Fe-library"
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition"
+                    >
+                      <LogIn className="w-3.5 h-3.5 shrink-0" />
+                      <span>Masuk Portal</span>
+                    </Link>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 lg:gap-8">
+              <div className="space-y-2.5 max-w-2xl min-w-0">
                 <h1 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight [overflow-wrap:anywhere]">
                   E-Library &amp; Koleksi Buku Digital
                 </h1>
@@ -253,7 +365,7 @@ export function ELibraryClient() {
                         setVisibleCount(PAGE_SIZE);
                       }}
                       aria-label="Hapus pencarian buku"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -262,29 +374,29 @@ export function ELibraryClient() {
               </div>
             </div>
 
-            {/* Quick Library Metrics — Full Width & Centered Values */}
+            {/* Quick Library Metrics */}
             <div className="grid grid-cols-3 gap-2.5 sm:gap-4 w-full pt-1">
-              <div className="w-full px-3 sm:px-4 py-3 rounded-2xl bg-white/10 border border-white/10 backdrop-blur-sm flex flex-col items-center justify-center text-center">
-                <p className="text-[10px] sm:text-xs uppercase tracking-wider text-emerald-200 font-semibold">
+              <div className="w-full px-2.5 sm:px-4 py-3 rounded-2xl bg-white/10 border border-white/10 backdrop-blur-sm flex flex-col items-center justify-center text-center">
+                <p className="text-[10px] sm:text-xs uppercase tracking-wider text-emerald-200 font-semibold leading-tight">
                   Total E-Book
                 </p>
-                <p className="text-lg sm:text-2xl font-black tabular-nums mt-0.5 text-center">
+                <p className="text-lg sm:text-2xl font-black tabular-nums mt-1 text-center">
                   {stats.total.toLocaleString('id-ID')}
                 </p>
               </div>
-              <div className="w-full px-3 sm:px-4 py-3 rounded-2xl bg-white/10 border border-white/10 backdrop-blur-sm flex flex-col items-center justify-center text-center">
-                <p className="text-[10px] sm:text-xs uppercase tracking-wider text-emerald-200 font-semibold">
+              <div className="w-full px-2.5 sm:px-4 py-3 rounded-2xl bg-white/10 border border-white/10 backdrop-blur-sm flex flex-col items-center justify-center text-center">
+                <p className="text-[10px] sm:text-xs uppercase tracking-wider text-emerald-200 font-semibold leading-tight">
                   Kategori
                 </p>
-                <p className="text-lg sm:text-2xl font-black tabular-nums mt-0.5 text-center">
+                <p className="text-lg sm:text-2xl font-black tabular-nums mt-1 text-center">
                   {stats.categoryCount.toLocaleString('id-ID')}
                 </p>
               </div>
-              <div className="w-full px-3 sm:px-4 py-3 rounded-2xl bg-white/10 border border-white/10 backdrop-blur-sm flex flex-col items-center justify-center text-center">
-                <p className="text-[10px] sm:text-xs uppercase tracking-wider text-amber-200 font-semibold">
+              <div className="w-full px-2.5 sm:px-4 py-3 rounded-2xl bg-white/10 border border-white/10 backdrop-blur-sm flex flex-col items-center justify-center text-center">
+                <p className="text-[10px] sm:text-xs uppercase tracking-wider text-amber-200 font-semibold leading-tight">
                   Koleksi Premium
                 </p>
-                <p className="text-lg sm:text-2xl font-black tabular-nums mt-0.5 text-center">
+                <p className="text-lg sm:text-2xl font-black tabular-nums mt-1 text-center">
                   {stats.premiumCount.toLocaleString('id-ID')}
                 </p>
               </div>
@@ -293,9 +405,9 @@ export function ELibraryClient() {
         </section>
 
         {/* Filter & Category Toolbar */}
-        <div className="glass-card rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 border border-slate-200/80">
+        <div className="glass-card rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 border border-slate-200/80">
           <div
-            role="tablist"
+            role="group"
             aria-label="Filter kategori E-Book"
             className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0 min-w-0"
           >
@@ -304,13 +416,12 @@ export function ELibraryClient() {
             </span>
             <button
               type="button"
-              role="tab"
-              aria-selected={effectiveCategory === 'SEMUA'}
+              aria-pressed={effectiveCategory === 'SEMUA'}
               onClick={() => {
                 setSelectedCategory('SEMUA');
                 setVisibleCount(PAGE_SIZE);
               }}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition shrink-0 ${
+              className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition shrink-0 ${
                 effectiveCategory === 'SEMUA'
                   ? 'bg-emerald-600 text-white shadow-xs'
                   : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -322,13 +433,12 @@ export function ELibraryClient() {
               <button
                 key={cat}
                 type="button"
-                role="tab"
-                aria-selected={effectiveCategory === cat}
+                aria-pressed={effectiveCategory === cat}
                 onClick={() => {
                   setSelectedCategory(cat);
                   setVisibleCount(PAGE_SIZE);
                 }}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition shrink-0 ${
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition shrink-0 ${
                   effectiveCategory === cat
                     ? 'bg-emerald-600 text-white shadow-xs'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -341,9 +451,9 @@ export function ELibraryClient() {
 
           <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 shrink-0">
             <div
-              role="tablist"
+              role="group"
               aria-label="Filter akses buku"
-              className="flex items-center gap-1.5"
+              className="flex items-center gap-1.5 flex-wrap"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 mr-0.5 shrink-0" />
               {(
@@ -356,13 +466,12 @@ export function ELibraryClient() {
                 <button
                   key={val}
                   type="button"
-                  role="tab"
-                  aria-selected={accessFilter === val}
+                  aria-pressed={accessFilter === val}
                   onClick={() => {
                     setAccessFilter(val);
                     setVisibleCount(PAGE_SIZE);
                   }}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
                     accessFilter === val
                       ? 'bg-slate-900 text-white'
                       : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -373,22 +482,36 @@ export function ELibraryClient() {
               ))}
             </div>
 
-            <select
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as SortMode)}
-              aria-label="Urutkan katalog buku"
-              className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
-            >
-              <option value="TITLE_ASC">Urutkan: Judul A–Z</option>
-              <option value="YEAR_DESC">Urutkan: Tahun Terbaru</option>
-              <option value="PAGES_DESC">Urutkan: Halaman Terbanyak</option>
-            </select>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as SortMode)}
+                aria-label="Urutkan katalog buku"
+                className="flex-1 sm:flex-none min-h-[40px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              >
+                <option value="TITLE_ASC">Urutkan: Judul A–Z</option>
+                <option value="YEAR_DESC">Urutkan: Tahun Terbaru</option>
+                <option value="PAGES_DESC">Urutkan: Halaman Terbanyak</option>
+              </select>
 
-            {!loading && !fetchError && (
-              <span className="text-[11px] font-medium text-slate-500 tabular-nums">
-                {displayedBooks.length}/{filteredBooks.length} buku
-              </span>
-            )}
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  aria-label="Reset semua filter"
+                  className="min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Reset</span>
+                </button>
+              )}
+
+              {!loading && !fetchError && (
+                <span className="text-[11px] font-medium text-slate-500 tabular-nums whitespace-nowrap">
+                  {displayedBooks.length}/{filteredBooks.length} buku
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -405,10 +528,14 @@ export function ELibraryClient() {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <Link
-                href="/login?next=%2Fe-library"
+                href={
+                  viewer.isAuthenticated
+                    ? '/portal/layanan/perpustakaan'
+                    : '/login?next=%2Fe-library'
+                }
                 className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold text-center transition"
               >
-                Masuk ke Portal
+                {viewer.isAuthenticated ? 'Buka Portal Perpustakaan' : 'Masuk ke Portal'}
               </Link>
               <button
                 type="button"
@@ -433,11 +560,7 @@ export function ELibraryClient() {
           <ErrorState
             title="Gagal Memuat Katalog E-Library"
             message={fetchError}
-            onRetry={() => {
-              setLoading(true);
-              setFetchError(null);
-              setRetryTick((t) => t + 1);
-            }}
+            onRetry={handleRetryCatalog}
           />
         ) : books.length === 0 ? (
           <EmptyState
@@ -459,7 +582,9 @@ export function ELibraryClient() {
               {displayedBooks.map((book) => {
                 const safeCoverUrl = getSafeImageUrl(book.cover_url);
                 const showCoverImage = Boolean(safeCoverUrl && !brokenCovers[book.id]);
-                const isLockedPremium = book.is_premium && !book.has_premium_access;
+                const expiredGrant =
+                  book.is_premium && !viewer.canManage && isGrantExpired(book.grant_expires_at);
+                const isLockedPremium = book.is_premium && (!book.has_premium_access || expiredGrant);
 
                 return (
                   <article
@@ -512,6 +637,12 @@ export function ELibraryClient() {
                               <BookMarked className="w-3 h-3 shrink-0" />
                               <span className="truncate">{book.category || 'Umum'}</span>
                             </span>
+                            {book.is_premium && !isLockedPremium && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                <span>Izin Aktif</span>
+                              </span>
+                            )}
                           </div>
 
                           <h2 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug line-clamp-2 [overflow-wrap:anywhere] group-hover:text-emerald-700 transition-colors">
@@ -556,22 +687,7 @@ export function ELibraryClient() {
                       <button
                         type="button"
                         disabled={!book.has_ebook}
-                        onClick={() => {
-                          if (isLockedPremium) {
-                            setPremiumNotice(
-                              `"${book.title}" adalah Buku Premium. Hanya pengguna terdaftar yang mendapatkan izin baca berdurasi dari Admin yang dapat membukanya.`
-                            );
-                            requestAnimationFrame(() => {
-                              premiumNoticeRef.current?.scrollIntoView({
-                                behavior: 'smooth',
-                                block: 'center',
-                              });
-                            });
-                            return;
-                          }
-                          setPremiumNotice(null);
-                          setSelectedBook(book);
-                        }}
+                        onClick={() => handleOpenBook(book)}
                         className={`min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition shrink-0 ${
                           isLockedPremium
                             ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
@@ -622,10 +738,10 @@ export function ELibraryClient() {
           bookId={selectedBook.id}
           bookTitle={selectedBook.title}
           author={selectedBook.author}
-          isPublicMode={true}
+          isPublicMode={!viewer.isAuthenticated}
           isPremium={selectedBook.is_premium}
           grantExpiresAt={selectedBook.grant_expires_at}
-          onClose={() => setSelectedBook(null)}
+          onClose={handleCloseReader}
         />
       )}
     </>

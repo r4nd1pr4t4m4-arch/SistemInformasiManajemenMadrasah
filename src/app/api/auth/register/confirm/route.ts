@@ -1,16 +1,24 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { verifySignedOtpToken } from '@/lib/auth/otp-token';
+import { REGISTER_VERIFIED_COOKIE, verifySignedOtpToken } from '@/lib/auth/otp-token';
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
-import { REGISTER_VERIFIED_COOKIE } from '@/app/api/auth/register/verify-otp/route';
+import { getRequestClientIp } from '@/lib/security/captcha-server';
+import { getRateLimitState, incrementRateLimit } from '@/lib/security/rate-limit';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
 const ConfirmRegisterSchema = z.object({
-  fullName: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter.'),
-  email: z.string().email('Format alamat email tidak valid.'),
-  password: z.string().min(8, 'Kata sandi minimal 8 karakter.'),
+  fullName: z
+    .string()
+    .trim()
+    .min(2, 'Nama lengkap minimal 2 karakter.')
+    .max(120, 'Nama lengkap maksimal 120 karakter.'),
+  email: z.string().trim().max(254, 'Alamat email terlalu panjang.').email('Format alamat email tidak valid.'),
+  password: z
+    .string()
+    .min(8, 'Kata sandi minimal 8 karakter.')
+    .max(128, 'Kata sandi maksimal 128 karakter.'),
 });
 
 export async function POST(request: Request) {
@@ -19,12 +27,35 @@ export async function POST(request: Request) {
   }
 
   try {
+    const clientIp = getRequestClientIp(request) || 'unknown';
+    const ipRateKey = `auth:reg:confirm:ip:${clientIp}`;
+    const currentLimit = await getRateLimitState(ipRateKey);
+    if (currentLimit.lockedUntil && currentLimit.lockedUntil > Date.now()) {
+      const retryAfter = Math.max(1, Math.ceil((currentLimit.lockedUntil - Date.now()) / 1000));
+      return NextResponse.json(
+        { error: 'Terlalu banyak percobaan pendaftaran. Silakan tunggu beberapa menit.' },
+        { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+      );
+    }
+
     const body = await request.json();
     const parsed = ConfirmRegisterSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Data pendaftaran tidak valid.' },
         { status: 400 }
+      );
+    }
+
+    const nextLimit = await incrementRateLimit(ipRateKey, {
+      ttlSeconds: 300,
+      lockoutThreshold: 10,
+      lockoutDurationMs: 300_000,
+    });
+    if (nextLimit.lockedUntil && nextLimit.lockedUntil > Date.now()) {
+      return NextResponse.json(
+        { error: 'Terlalu banyak percobaan pendaftaran. Silakan tunggu beberapa menit.' },
+        { status: 429, headers: { 'Retry-After': '300' } }
       );
     }
 
@@ -65,7 +96,7 @@ export async function POST(request: Request) {
     // Cek apakah email ini sudah ada di profiles (misal: akun yang sebelumnya DITOLAK biasa dan sedang daftar ulang)
     const { data: existingProfile } = await admin
       .from('profiles')
-      .select('id, account_status, is_active, rejection_reason')
+      .select('id, account_status, is_active')
       .ilike('email', normalizedEmail.replace(/[\\%_]/g, '\\$&'))
       .maybeSingle();
 
@@ -105,7 +136,7 @@ export async function POST(request: Request) {
         );
       }
 
-      await admin
+      const { error: reRegProfileErr } = await admin
         .from('profiles')
         .update({
           full_name: fullName,
@@ -117,6 +148,13 @@ export async function POST(request: Request) {
           updated_at: new Date().toISOString(),
         })
         .eq('id', existingProfile.id);
+
+      if (reRegProfileErr) {
+        return NextResponse.json(
+          { error: sanitizeApiError(reRegProfileErr, 'Gagal memperbarui status profil pendaftaran ulang.') },
+          { status: 500 }
+        );
+      }
 
       const reRegResponse = NextResponse.json({
         ok: true,
@@ -136,13 +174,13 @@ export async function POST(request: Request) {
 
     if (createErr || !created.user) {
       return NextResponse.json(
-        { error: createErr?.message || 'Gagal membuat akun pengguna.' },
+        { error: sanitizeApiError(createErr, 'Gagal membuat akun pengguna.') },
         { status: 400 }
       );
     }
 
     // Pastikan status awal akun belum aktif (PENDING) menunggu persetujuan Admin
-    await admin
+    const { error: profileUpdateErr } = await admin
       .from('profiles')
       .update({
         full_name: fullName,
@@ -150,6 +188,13 @@ export async function POST(request: Request) {
         account_status: 'PENDING',
       })
       .eq('id', created.user.id);
+
+    if (profileUpdateErr) {
+      return NextResponse.json(
+        { error: sanitizeApiError(profileUpdateErr, 'Gagal menyimpan status profil akun baru.') },
+        { status: 500 }
+      );
+    }
 
     const response = NextResponse.json({
       ok: true,

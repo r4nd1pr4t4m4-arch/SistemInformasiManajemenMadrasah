@@ -1,6 +1,6 @@
 'use client';
 
-import type { FormEvent, RefObject } from 'react';
+import { useId, type FormEvent, type RefObject } from 'react';
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -60,6 +60,8 @@ export function MutasiFormSection({
   onResetForm,
   onSubmit,
 }: MutasiFormSectionProps) {
+  const idPrefix = useId();
+
   if (submittedCard) {
     return (
       <div className="space-y-5">
@@ -74,7 +76,7 @@ export function MutasiFormSection({
           <button
             type="button"
             onClick={onResetForm}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 transition shrink-0"
+            className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 transition shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" /> Buat Pengajuan Baru
           </button>
@@ -125,10 +127,11 @@ export function MutasiFormSection({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="min-w-0">
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-fullName`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Nama Lengkap Siswa <span className="text-rose-600">*</span>
             </label>
             <input
+              id={`${idPrefix}-fullName`}
               required
               type="text"
               value={form.fullName}
@@ -140,7 +143,7 @@ export function MutasiFormSection({
 
           <div className="min-w-0">
             <div className="flex justify-between items-center mb-1.5">
-              <label className="text-xs font-semibold text-slate-700">
+              <label htmlFor={`${idPrefix}-nisn`} className="text-xs font-semibold text-slate-700">
                 NISN (10 Digit Angka) <span className="text-rose-600">*</span>
               </label>
               <span
@@ -152,6 +155,7 @@ export function MutasiFormSection({
               </span>
             </div>
             <input
+              id={`${idPrefix}-nisn`}
               required
               type="text"
               inputMode="numeric"
@@ -166,7 +170,7 @@ export function MutasiFormSection({
 
           <div className="min-w-0">
             <div className="flex justify-between items-center mb-1.5">
-              <label className="text-xs font-semibold text-slate-700">
+              <label htmlFor={`${idPrefix}-nik`} className="text-xs font-semibold text-slate-700">
                 NIK Siswa (16 Digit Angka) <span className="text-rose-600">*</span>
               </label>
               <span
@@ -178,6 +182,7 @@ export function MutasiFormSection({
               </span>
             </div>
             <input
+              id={`${idPrefix}-nik`}
               required
               type="text"
               inputMode="numeric"
@@ -191,10 +196,11 @@ export function MutasiFormSection({
           </div>
 
           <div className="min-w-0">
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-gender`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Jenis Kelamin <span className="text-rose-600">*</span>
             </label>
             <select
+              id={`${idPrefix}-gender`}
               value={form.gender}
               onChange={(e) => onFieldChange('gender', e.target.value as 'L' | 'P')}
               className={INPUT_CLASS}
@@ -205,10 +211,11 @@ export function MutasiFormSection({
           </div>
 
           <div className="min-w-0">
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-birthPlace`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Tempat Lahir <span className="text-rose-600">*</span>
             </label>
             <input
+              id={`${idPrefix}-birthPlace`}
               required
               type="text"
               value={form.birthPlace}
@@ -219,10 +226,11 @@ export function MutasiFormSection({
           </div>
 
           <div className="min-w-0">
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-birthDate`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Tanggal Lahir <span className="text-rose-600">*</span>
             </label>
             <input
+              id={`${idPrefix}-birthDate`}
               required
               type="date"
               max={todayIso}
@@ -233,10 +241,11 @@ export function MutasiFormSection({
           </div>
 
           <div className="min-w-0">
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-previousSchool`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Sekolah / Madrasah Asal <span className="text-rose-600">*</span>
             </label>
             <input
+              id={`${idPrefix}-previousSchool`}
               required
               type="text"
               value={form.previousSchool}
@@ -247,10 +256,11 @@ export function MutasiFormSection({
           </div>
 
           <div className="min-w-0">
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-parentName`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Nama Orang Tua / Wali <span className="text-rose-600">*</span>
             </label>
             <input
+              id={`${idPrefix}-parentName`}
               required
               type="text"
               value={form.parentName}
@@ -262,31 +272,32 @@ export function MutasiFormSection({
 
           <div className="sm:col-span-2 min-w-0">
             <div className="flex justify-between items-center mb-1.5">
-              <label className="text-xs font-semibold text-slate-700">
-                No. WhatsApp Orang Tua / Wali (12 Digit Angka){' '}
+              <label htmlFor={`${idPrefix}-parentPhone`} className="text-xs font-semibold text-slate-700">
+                No. WhatsApp Orang Tua / Wali (10–13 Digit Angka){' '}
                 <span className="text-rose-600">*</span>
               </label>
               <span
                 className={`text-[11px] font-mono ${
-                  form.parentPhone.length === 12
+                  form.parentPhone.length >= 10 && form.parentPhone.length <= 13
                     ? 'text-emerald-700 font-semibold'
                     : 'text-slate-400'
                 }`}
               >
-                {form.parentPhone.length}/12
+                {form.parentPhone.length}/13
               </span>
             </div>
             <div className="relative">
               <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                id={`${idPrefix}-parentPhone`}
                 required
                 type="text"
                 inputMode="numeric"
-                minLength={12}
-                maxLength={12}
+                minLength={10}
+                maxLength={13}
                 value={form.parentPhone}
-                onChange={(e) => handleDigitsField('parentPhone', e.target.value, 12)}
-                placeholder="08xxxxxxxxxx (12 digit angka)"
+                onChange={(e) => handleDigitsField('parentPhone', e.target.value, 13)}
+                placeholder="08xxxxxxxxxx (10–13 digit angka)"
                 className={`${INPUT_CLASS} pl-10 font-mono`}
               />
             </div>
@@ -307,10 +318,11 @@ export function MutasiFormSection({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="min-w-0">
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-targetGrade`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Kelas / Tingkat Tujuan <span className="text-rose-600">*</span>
             </label>
             <select
+              id={`${idPrefix}-targetGrade`}
               required
               value={form.targetGrade}
               onChange={(e) => onTargetGradeChange(e.target.value)}
@@ -332,10 +344,11 @@ export function MutasiFormSection({
           </div>
 
           <div className="min-w-0">
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-mutationReason`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Alasan Mutasi / Pindah Sekolah <span className="text-rose-600">*</span>
             </label>
             <select
+              id={`${idPrefix}-mutationReason`}
               required
               value={form.mutationReason}
               onChange={(e) => onFieldChange('mutationReason', e.target.value)}
@@ -357,10 +370,11 @@ export function MutasiFormSection({
 
         {form.mutationReason === 'Lainnya' && (
           <div>
-            <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+            <label htmlFor={`${idPrefix}-otherReason`} className="text-xs font-semibold text-slate-700 block mb-1.5">
               Penjelasan Alasan Mutasi Lainnya <span className="text-rose-600">*</span>
             </label>
             <textarea
+              id={`${idPrefix}-otherReason`}
               required
               rows={3}
               value={form.otherReason}

@@ -165,6 +165,7 @@ export function PpdbContent() {
 
   async function handleRegisterSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submitting) return;
     const validation = validatePpdbForm({
       hasActivePeriod,
       activePathwayDef,
@@ -229,7 +230,12 @@ export function PpdbContent() {
         if (data.turnstileUnavailable) {
           captcha.forceLocalFallback();
         }
-        showFormError(data.error || 'Gagal menyimpan pendaftaran PPDB.');
+        showFormError(
+          data.error ||
+            (res.status === 429
+              ? 'Terlalu banyak percobaan pendaftaran. Silakan tunggu beberapa menit lalu coba lagi.'
+              : 'Gagal menyimpan pendaftaran PPDB.')
+        );
       } else {
         setUploadWarnings(failedDocLabels);
         setSubmittedCard({
@@ -282,7 +288,12 @@ export function PpdbContent() {
       const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted) return;
       if (!res.ok || !data.registration) {
-        setCheckError(data.error || 'Nomor pendaftaran tidak ditemukan.');
+        setCheckError(
+          data.error ||
+            (res.status === 429
+              ? 'Terlalu banyak permintaan cek status. Silakan tunggu sebentar lalu coba lagi.'
+              : 'Nomor pendaftaran tidak ditemukan.')
+        );
       } else {
         setCheckCard(mapRegistrationRecordToCard(data.registration));
       }
@@ -306,9 +317,11 @@ export function PpdbContent() {
         className="border-b border-slate-200/80 grid grid-cols-2 bg-white/60 print:hidden"
       >
         <button
+          id="tab-ppdb-daftar"
           type="button"
           role="tab"
           aria-selected={activeTab === 'daftar'}
+          aria-controls="panel-ppdb-daftar"
           onClick={() => setActiveTab('daftar')}
           className={`min-h-[48px] px-3 py-3 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 border-b-2 transition ${
             activeTab === 'daftar'
@@ -320,9 +333,11 @@ export function PpdbContent() {
           <span className="truncate">Formulir Pendaftaran</span>
         </button>
         <button
+          id="tab-ppdb-cek"
           type="button"
           role="tab"
           aria-selected={activeTab === 'cek'}
+          aria-controls="panel-ppdb-cek"
           onClick={() => setActiveTab('cek')}
           className={`min-h-[48px] px-3 py-3 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 border-b-2 transition ${
             activeTab === 'cek'
@@ -351,69 +366,87 @@ export function PpdbContent() {
         />
 
         {activeTab === 'daftar' ? (
-          submittedCard ? (
-            <PpdbSubmittedView
-              submittedCard={submittedCard}
-              uploadWarnings={uploadWarnings}
-              onReset={handleResetRegistration}
-            />
-          ) : (
-            <div className="space-y-6">
-              <PpdbPathwaySelector
-                pathways={pathways}
-                selectedPathway={selectedPathway}
-                activePathwayDef={activePathwayDef}
-                quotas={quotas}
-                onSelectPathway={(code) => {
-                  setSelectedPathway(code);
-                  setFiles({});
-                  setErrorMsg(null);
-                }}
+          <div id="panel-ppdb-daftar" role="tabpanel" aria-labelledby="tab-ppdb-daftar">
+            {submittedCard ? (
+              <PpdbSubmittedView
+                submittedCard={submittedCard}
+                uploadWarnings={uploadWarnings}
+                onReset={handleResetRegistration}
               />
-
-              {!activePathwayDef ? (
-                <div className="p-6 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs sm:text-sm text-slate-500">
-                  Klik salah satu kartu <strong>Jalur Pendaftaran</strong> di atas untuk membuka
-                  formulir pendaftaran &amp; unggah berkas persyaratan.
-                </div>
-              ) : (
-                <PpdbFormSection
+            ) : (
+              <div className="space-y-6">
+                <PpdbPathwaySelector
+                  pathways={pathways}
+                  selectedPathway={selectedPathway}
                   activePathwayDef={activePathwayDef}
-                  form={form}
-                  setForm={setForm}
-                  files={files}
-                  addressResetKey={addressResetKey}
-                  todayIso={todayIso}
-                  loadingPeriod={loadingPeriod}
-                  hasActivePeriod={hasActivePeriod}
-                  submitting={submitting}
-                  submitProgress={submitProgress}
-                  errorMsg={errorMsg}
-                  errorBannerRef={errorBannerRef}
-                  onAddressChange={handleAddressChange}
-                  onFileSelect={handleFileSelect}
-                  onRemoveFile={handleRemoveFile}
-                  onSubmit={handleRegisterSubmit}
+                  quotas={quotas}
+                  onSelectPathway={(code) => {
+                    setSelectedPathway(code);
+                    setFiles({});
+                    setErrorMsg(null);
+                  }}
                 />
-              )}
-            </div>
-          )
+
+                {!activePathwayDef ? (
+                  <div className="p-6 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs sm:text-sm text-slate-500">
+                    Klik salah satu kartu <strong>Jalur Pendaftaran</strong> di atas untuk membuka
+                    formulir pendaftaran &amp; unggah berkas persyaratan.
+                  </div>
+                ) : (
+                  <PpdbFormSection
+                    activePathwayDef={activePathwayDef}
+                    form={form}
+                    setForm={setForm}
+                    files={files}
+                    addressResetKey={addressResetKey}
+                    todayIso={todayIso}
+                    loadingPeriod={loadingPeriod}
+                    hasActivePeriod={hasActivePeriod}
+                    submitting={submitting}
+                    submitProgress={submitProgress}
+                    errorMsg={errorMsg}
+                    errorBannerRef={errorBannerRef}
+                    onAddressChange={handleAddressChange}
+                    onFileSelect={handleFileSelect}
+                    onRemoveFile={handleRemoveFile}
+                    onSubmit={handleRegisterSubmit}
+                  />
+                )}
+              </div>
+            )}
+          </div>
         ) : (
-          <PpdbStatusSection
-            checkCode={checkCode}
-            checking={checking}
-            checkError={checkError}
-            checkCard={checkCard}
-            onCheckCodeChange={setCheckCode}
-            onSubmit={handleCheckStatus}
-            onReset={() => {
-              checkAbortRef.current?.abort();
-              setChecking(false);
-              setCheckCard(null);
-              setCheckCode('');
-              setCheckError(null);
-            }}
-          />
+          <div id="panel-ppdb-cek" role="tabpanel" aria-labelledby="tab-ppdb-cek">
+            <PpdbStatusSection
+              checkCode={checkCode}
+              checking={checking}
+              checkError={checkError}
+              checkCard={checkCard}
+              onCheckCodeChange={setCheckCode}
+              onSubmit={handleCheckStatus}
+              onRevisionSuccess={(newDocLabel) => {
+                setCheckCard((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        status: 'MENUNGGU_VERIFIKASI',
+                        documents: [
+                          ...(prev.documents || []),
+                          { label: newDocLabel, verified: false },
+                        ],
+                      }
+                    : prev
+                );
+              }}
+              onReset={() => {
+                checkAbortRef.current?.abort();
+                setChecking(false);
+                setCheckCard(null);
+                setCheckCode('');
+                setCheckError(null);
+              }}
+            />
+          </div>
         )}
       </div>
       <SmartCaptchaMount containerRef={captcha.containerRef} />

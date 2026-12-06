@@ -106,7 +106,9 @@ function LoginCardContent() {
 
   function handleEmailChange(value: string) {
     setEmail(value);
-    if (mode === 'register') resetOtpState();
+    if (otpSent || otpVerified || otpCode) {
+      resetOtpState();
+    }
   }
 
   function handleSwitchToLoginFromDuplicateModal() {
@@ -120,6 +122,7 @@ function LoginCardContent() {
   }
 
   async function handleSendRegisterOtp(isResend = false) {
+    if (otpSending || loading) return;
     setMessage(null);
     setUrlStatusDismissed(true);
     const trimmedEmail = email.trim();
@@ -177,6 +180,7 @@ function LoginCardContent() {
   }
 
   async function handleVerifyRegisterOtp() {
+    if (otpVerifying || otpVerified || loading) return;
     setMessage(null);
     setUrlStatusDismissed(true);
     const trimmedEmail = email.trim();
@@ -214,6 +218,8 @@ function LoginCardContent() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (loading || otpSending || otpVerifying) return;
+    if (mode === 'login' && lockoutSeconds > 0) return;
     setMessage(null);
     setUrlStatusDismissed(true);
 
@@ -364,7 +370,7 @@ function LoginCardContent() {
 
 export default function LoginPage() {
   return (
-    <div className="min-h-dvh simms-ambient flex flex-col items-center p-4 sm:p-6">
+    <div className="min-h-dvh simms-ambient flex flex-col items-center p-4 sm:p-6 overflow-x-clip">
       <div className="w-full max-w-md my-auto space-y-4 sm:space-y-5">
         <Link
           href="/"

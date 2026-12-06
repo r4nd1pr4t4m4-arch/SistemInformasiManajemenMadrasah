@@ -4,6 +4,7 @@ import type { FormEvent } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2, RotateCcw, Search } from 'lucide-react';
 import { PpdbRegistrationCard, RegistrationCardData } from '@/components/ppdb/registration-card';
+import { mapRegistrationRecordToCard } from '../ppdb/types';
 import { INPUT_CLASS } from './types';
 
 interface MutasiStatusSectionProps {
@@ -49,27 +50,14 @@ export function MutasiStatusSection({ checkCode, onCheckCodeChange }: MutasiStat
       const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted) return;
       if (!res.ok || !data.registration) {
-        setCheckError(data.error || 'Nomor pendaftaran tidak ditemukan.');
+        setCheckError(
+          data.error ||
+            (res.status === 429
+              ? 'Terlalu banyak permintaan cek status. Silakan tunggu sebentar lalu coba lagi.'
+              : 'Nomor pendaftaran tidak ditemukan.')
+        );
       } else {
-        const reg = data.registration;
-        setCheckCard({
-          registrationNumber: reg.registration_number,
-          fullName: reg.full_name,
-          nisn: reg.nisn,
-          pathway: reg.pathway,
-          previousSchool: reg.previous_school,
-          parentName: reg.parent_name,
-          parentPhone: reg.parent_phone,
-          status: reg.status,
-          createdAt: reg.created_at,
-          notes: reg.admin_notes,
-          documents: (reg.ppdb_documents || []).map(
-            (d: { document_type: string; file_name: string | null; is_verified: boolean }) => ({
-              label: d.file_name || d.document_type,
-              verified: d.is_verified,
-            })
-          ),
-        });
+        setCheckCard(mapRegistrationRecordToCard(data.registration));
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
@@ -91,6 +79,7 @@ export function MutasiStatusSection({ checkCode, onCheckCodeChange }: MutasiStat
       >
         <input
           type="text"
+          aria-label="Nomor Pendaftaran Mutasi Masuk"
           value={checkCode}
           onChange={(e) => onCheckCodeChange(e.target.value)}
           placeholder="Masukkan Nomor Pendaftaran (contoh: MUTASI-2026-12345)"
@@ -140,7 +129,7 @@ export function MutasiStatusSection({ checkCode, onCheckCodeChange }: MutasiStat
                 onCheckCodeChange('');
                 setCheckError(null);
               }}
-              className="min-h-[36px] px-3 py-1.5 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-emerald-700 hover:bg-emerald-50/70 transition"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-emerald-700 hover:bg-emerald-50/70 transition"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Cari Nomor Lain
             </button>

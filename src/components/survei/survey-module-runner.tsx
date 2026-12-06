@@ -471,7 +471,7 @@ export function SurveyModuleRunner({
   }
 
   return (
-    <div className="min-w-0 max-w-full overflow-x-hidden space-y-5">
+    <div className="min-w-0 max-w-full overflow-x-clip space-y-5">
       {/* Header Progres & Privasi */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -545,7 +545,7 @@ export function SurveyModuleRunner({
             type="button"
             onClick={() => setJustSavedTitle(null)}
             aria-label="Tutup notifikasi"
-            className="shrink-0 rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center shrink-0 rounded-lg text-emerald-700 hover:bg-emerald-100 -mr-1"
           >
             <X className="h-4 w-4" />
           </button>
@@ -704,24 +704,26 @@ export function SurveyModuleRunner({
                 </div>
               ) : (
                 <>
-                  {/* Panduan Skala */}
-                  <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs text-slate-600 sm:grid-cols-4">
-                    <div>
-                      <strong className="text-slate-900">1</strong> = Sangat
-                      Tidak Setuju
+                  {/* Panduan Skala (hanya tampil jika modul memiliki butir Likert 1-4) */}
+                  {activeTask.questions.some((q) => q.question_type === 'LIKERT_4') && (
+                    <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs text-slate-600 sm:grid-cols-4">
+                      <div>
+                        <strong className="text-slate-900">1</strong> = Sangat
+                        Tidak Setuju
+                      </div>
+                      <div>
+                        <strong className="text-slate-900">2</strong> = Tidak
+                        Setuju
+                      </div>
+                      <div>
+                        <strong className="text-slate-900">3</strong> = Setuju
+                      </div>
+                      <div>
+                        <strong className="text-slate-900">4</strong> = Sangat
+                        Setuju
+                      </div>
                     </div>
-                    <div>
-                      <strong className="text-slate-900">2</strong> = Tidak
-                      Setuju
-                    </div>
-                    <div>
-                      <strong className="text-slate-900">3</strong> = Setuju
-                    </div>
-                    <div>
-                      <strong className="text-slate-900">4</strong> = Sangat
-                      Setuju
-                    </div>
-                  </div>
+                  )}
 
                   {submitError && (
                     <div

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { FileCheck2, FileUp, ShieldAlert, Upload, X } from 'lucide-react';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { DocType, formatFileSize, MUTATION_DOCS, MutasiDocItem } from './types';
 
 interface MutasiDocumentsSectionProps {
@@ -113,20 +114,21 @@ interface MutasiFinalGradeModalProps {
 }
 
 export function MutasiFinalGradeModal({ open, targetGrade, onClose }: MutasiFinalGradeModalProps) {
-  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(modalRef, open);
 
   useEffect(() => {
     if (!open) return;
-    const previousActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    confirmButtonRef.current?.focus();
-
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      previousActive?.focus();
     };
   }, [open, onClose]);
 
@@ -141,8 +143,9 @@ export function MutasiFinalGradeModal({ open, targetGrade, onClose }: MutasiFina
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
     >
       <div
+        ref={modalRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 sm:p-6 shadow-xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600">
@@ -151,7 +154,7 @@ export function MutasiFinalGradeModal({ open, targetGrade, onClose }: MutasiFina
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
+            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
             aria-label="Tutup modal"
           >
             <X className="h-5 w-5" />
@@ -181,7 +184,6 @@ export function MutasiFinalGradeModal({ open, targetGrade, onClose }: MutasiFina
 
         <div className="mt-6 flex justify-end">
           <button
-            ref={confirmButtonRef}
             type="button"
             onClick={onClose}
             className="w-full sm:w-auto min-h-[42px] rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"

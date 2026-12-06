@@ -102,7 +102,7 @@ export async function GET(request: NextRequest) {
   const isPublicMode = request.nextUrl.searchParams.get('public') === '1';
   const [session, supabase] = [await getCurrentUserWithRoles(), createSupabaseAdminClient()];
 
-  const [{ data: rawBooks }, { data: members }, { data: loans }] = await Promise.all([
+  const [{ data: rawBooks, error: booksError }, { data: members }, { data: loans }] = await Promise.all([
     supabase.from('library_books').select('*').order('title'),
     isPublicMode
       ? Promise.resolve({ data: [] })
@@ -121,6 +121,10 @@ export async function GET(request: NextRequest) {
           .order('created_at', { ascending: false })
           .limit(100),
   ]);
+
+  if (booksError) {
+    return NextResponse.json({ error: sanitizeApiError(booksError) }, { status: 500 });
+  }
 
   const nowIso = new Date().toISOString();
   let myGrants: Array<Record<string, unknown>> = [];
@@ -150,13 +154,19 @@ export async function GET(request: NextRequest) {
       return {
         ...b,
         cover_url: b.cover_url ? toPublicMediaProxyUrl(b.cover_url) : null,
-        ebook_file_url: isAdminOrLibrarian ? b.ebook_file_url : null,
+        ebook_file_url: !isPublicMode && isAdminOrLibrarian ? b.ebook_file_url : null,
         has_ebook: Boolean(b.ebook_file_url),
         is_premium: isPremium,
         has_premium_access: hasPremiumAccess,
         grant_expires_at: grant ? grant.expires_at : null,
       };
     });
+
+  const viewer = {
+    isAuthenticated: Boolean(session),
+    canManage: isAdminOrLibrarian,
+    fullName: session?.fullName ?? null,
+  };
 
   if (isPublicMode || !session) {
     return NextResponse.json({
@@ -166,6 +176,7 @@ export async function GET(request: NextRequest) {
       myGrants,
       grants: [],
       users: [],
+      viewer,
     });
   }
 

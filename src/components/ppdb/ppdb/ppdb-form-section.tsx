@@ -342,16 +342,16 @@ export function PpdbFormSection({
           <div className="min-w-0">
             <div className="flex justify-between items-center mb-1.5">
               <label htmlFor={`${idPrefix}-parentPhone`} className="text-xs font-semibold text-slate-700">
-                No. WhatsApp (12 Digit) <span className="text-rose-600">*</span>
+                No. WhatsApp (10–13 Digit) <span className="text-rose-600">*</span>
               </label>
               <span
                 className={`text-[11px] font-mono ${
-                  form.parentPhone.length === 12
+                  form.parentPhone.length >= 10 && form.parentPhone.length <= 13
                     ? 'text-emerald-700 font-semibold'
                     : 'text-slate-400'
                 }`}
               >
-                {form.parentPhone.length}/12
+                {form.parentPhone.length}/13
               </span>
             </div>
             <input
@@ -359,16 +359,16 @@ export function PpdbFormSection({
               required
               type="text"
               inputMode="numeric"
-              minLength={12}
-              maxLength={12}
+              minLength={10}
+              maxLength={13}
               value={form.parentPhone}
               onChange={(e) =>
                 setForm((prev) => ({
                   ...prev,
-                  parentPhone: e.target.value.replace(/\D/g, '').slice(0, 12),
+                  parentPhone: e.target.value.replace(/\D/g, '').slice(0, 13),
                 }))
               }
-              placeholder="08xxxxxxxxxx (12 digit angka)"
+              placeholder="08xxxxxxxxxx (10–13 digit angka)"
               className={`${INPUT_CLASS} font-mono`}
             />
           </div>

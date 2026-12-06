@@ -4,6 +4,95 @@ import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { getR2ObjectStream, isR2Configured } from '@/lib/storage/r2';
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_UPSTREAM_REDIRECTS = 5;
+
+function isBlockedUpstreamHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    h === 'localhost' ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.startsWith('127.') ||
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    h.startsWith('169.254.') ||
+    h.startsWith('fc') ||
+    h.startsWith('fd') ||
+    h.startsWith('fe80:')
+  ) {
+    return true;
+  }
+  const m172 = h.match(/^172\.(\d+)\./);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+function validateUpstreamUrl(
+  rawUrl: string,
+  origin: string
+): { url: URL } | { error: string; status: number } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { error: 'URL berkas E-Book tidak valid.', status: 400 };
+  }
+  if (parsed.protocol !== 'https:' && parsed.origin !== origin) {
+    return { error: 'URL sumber E-Book harus menggunakan HTTPS.', status: 400 };
+  }
+  if (parsed.origin !== origin && isBlockedUpstreamHost(parsed.hostname)) {
+    return { error: 'Host sumber E-Book tidak diizinkan.', status: 403 };
+  }
+  return { url: parsed };
+}
+
+async function fetchUpstreamSafely(
+  initialUrl: URL,
+  origin: string,
+  rangeHeader: string | null
+): Promise<{ response: Response } | { error: string; status: number }> {
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_UPSTREAM_REDIRECTS; hop++) {
+    const res = await fetch(currentUrl.toString(), {
+      cache: 'no-store',
+      redirect: 'manual',
+      headers: rangeHeader ? { Range: rangeHeader } : undefined,
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        return { error: 'Redirect sumber E-Book tidak valid.', status: 502 };
+      }
+      if (hop === MAX_UPSTREAM_REDIRECTS) {
+        return { error: 'Terlalu banyak pengalihan pada URL sumber E-Book.', status: 502 };
+      }
+      let nextRaw: string;
+      try {
+        nextRaw = new URL(location, currentUrl).toString();
+      } catch {
+        return { error: 'URL pengalihan sumber E-Book tidak valid.', status: 502 };
+      }
+      const checked = validateUpstreamUrl(nextRaw, origin);
+      if ('error' in checked) return checked;
+      currentUrl = checked.url;
+      continue;
+    }
+
+    return { response: res };
+  }
+
+  return { error: 'Gagal mengikuti pengalihan URL sumber E-Book.', status: 502 };
+}
+
 function normalizeEbookUrl(rawUrl: string, origin: string): string {
   const trimmed = rawUrl.trim();
   const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([^/]+)/i);
@@ -61,9 +150,9 @@ function createPrefixedStream(
 }
 
 export async function GET(request: NextRequest) {
-  const bookId = request.nextUrl.searchParams.get('book_id');
-  if (!bookId) {
-    return NextResponse.json({ error: 'book_id wajib diisi.' }, { status: 400 });
+  const bookId = request.nextUrl.searchParams.get('book_id')?.trim();
+  if (!bookId || !UUID_REGEX.test(bookId)) {
+    return NextResponse.json({ error: 'book_id tidak valid.' }, { status: 400 });
   }
 
   if (!isSupabaseAdminConfigured()) {
@@ -90,8 +179,8 @@ export async function GET(request: NextRequest) {
   if (book.is_premium) {
     if (!session) {
       return NextResponse.json(
-        { error: 'Buku Premium: silakan masuk dan dapatkan izin akses dari Admin.' },
-        { status: 403 }
+        { error: 'Buku Premium: silakan masuk ke portal dan dapatkan izin akses dari Admin.' },
+        { status: 401 }
       );
     }
 
@@ -123,32 +212,7 @@ export async function GET(request: NextRequest) {
 
   const rangeHeader = request.headers.get('range');
   const isInitialRequest = !rangeHeader || rangeHeader.startsWith('bytes=0-');
-
-function isBlockedUpstreamHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    h === 'localhost' ||
-    h === '0.0.0.0' ||
-    h === '::1' ||
-    h.endsWith('.local') ||
-    h.endsWith('.internal') ||
-    h.startsWith('127.') ||
-    h.startsWith('10.') ||
-    h.startsWith('192.168.') ||
-    h.startsWith('169.254.') ||
-    h.startsWith('fc') ||
-    h.startsWith('fd') ||
-    h.startsWith('fe80:')
-  ) {
-    return true;
-  }
-  const m172 = h.match(/^172\.(\d+)\./);
-  if (m172) {
-    const second = Number(m172[1]);
-    if (second >= 16 && second <= 31) return true;
-  }
-  return false;
-}
+  const cacheControlHeader = book.is_premium ? 'private, no-store' : 'private, max-age=300';
 
   try {
     // 1. Stream directly from Cloudflare R2 if stored there
@@ -174,7 +238,7 @@ function isBlockedUpstreamHost(hostname: string): boolean {
           'Content-Type': 'application/pdf',
           'Content-Disposition': 'inline',
           'Accept-Ranges': 'bytes',
-          'Cache-Control': 'private, max-age=300',
+          'Cache-Control': cacheControlHeader,
           'X-Content-Type-Options': 'nosniff',
           'X-Robots-Tag': 'noindex, nofollow',
         };
@@ -191,29 +255,22 @@ function isBlockedUpstreamHost(hostname: string): boolean {
       }
     }
 
-    // 2. Otherwise stream from upstream HTTP(S) with Range pass-through (blokir SSRF)
+    // 2. Otherwise stream from upstream HTTP(S) with Range pass-through & SSRF-safe redirects
     const resolvedUrl = normalizeEbookUrl(fileUrl, request.nextUrl.origin);
-    let parsedUpstream: URL;
-    try {
-      parsedUpstream = new URL(resolvedUrl);
-    } catch {
-      return NextResponse.json({ error: 'URL berkas E-Book tidak valid.' }, { status: 400 });
-    }
-    if (parsedUpstream.protocol !== 'https:' && parsedUpstream.origin !== request.nextUrl.origin) {
-      return NextResponse.json({ error: 'URL sumber E-Book harus menggunakan HTTPS.' }, { status: 400 });
-    }
-    if (
-      parsedUpstream.origin !== request.nextUrl.origin &&
-      isBlockedUpstreamHost(parsedUpstream.hostname)
-    ) {
-      return NextResponse.json({ error: 'Host sumber E-Book tidak diizinkan.' }, { status: 403 });
+    const validated = validateUpstreamUrl(resolvedUrl, request.nextUrl.origin);
+    if ('error' in validated) {
+      return NextResponse.json({ error: validated.error }, { status: validated.status });
     }
 
-    const upstream = await fetch(parsedUpstream.toString(), {
-      cache: 'no-store',
-      redirect: 'follow',
-      headers: rangeHeader ? { Range: rangeHeader } : undefined,
-    });
+    const fetched = await fetchUpstreamSafely(
+      validated.url,
+      request.nextUrl.origin,
+      rangeHeader
+    );
+    if ('error' in fetched) {
+      return NextResponse.json({ error: fetched.error }, { status: fetched.status });
+    }
+    const upstream = fetched.response;
 
     if (!upstream.ok && upstream.status !== 206) {
       return NextResponse.json(
@@ -262,7 +319,7 @@ function isBlockedUpstreamHost(hostname: string): boolean {
       'Content-Type': 'application/pdf',
       'Content-Disposition': 'inline',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
-      'Cache-Control': 'private, max-age=300',
+      'Cache-Control': cacheControlHeader,
       'X-Content-Type-Options': 'nosniff',
       'X-Robots-Tag': 'noindex, nofollow',
     };

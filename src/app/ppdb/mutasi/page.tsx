@@ -14,7 +14,7 @@ export const metadata: Metadata = {
 export default function PpdbMutasiPage() {
   return (
     <PublicShell>
-      <div className="max-w-5xl mx-auto py-6 sm:py-10 px-4 space-y-6">
+      <div className="max-w-5xl mx-auto py-6 sm:py-10 px-4 space-y-6 overflow-x-clip">
         <div className="glass-card rounded-3xl overflow-hidden">
           <div className="bg-gradient-to-r from-emerald-700 to-teal-700 text-white p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 print:hidden">
             <div className="min-w-0">

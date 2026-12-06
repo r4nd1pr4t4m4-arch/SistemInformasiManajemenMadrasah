@@ -65,7 +65,7 @@ export function PpdbPeriodBanner({
           <button
             type="button"
             onClick={onRetry}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
           </button>
@@ -92,7 +92,7 @@ export function PpdbPeriodBanner({
             <button
               type="button"
               onClick={onOpenCheckStatus}
-              className="min-h-[38px] px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold transition shrink-0"
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold transition shrink-0"
             >
               Cek Hasil Pengumuman
             </button>
@@ -283,7 +283,7 @@ export function PpdbSubmittedView({
         <button
           type="button"
           onClick={onReset}
-          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 font-semibold hover:bg-emerald-100/60 transition shrink-0"
+          className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 font-semibold hover:bg-emerald-100/60 transition shrink-0"
         >
           <RotateCcw className="w-3.5 h-3.5" /> Daftar Siswa Lain
         </button>

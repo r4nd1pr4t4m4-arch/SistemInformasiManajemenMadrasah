@@ -59,8 +59,11 @@ export async function POST(request: NextRequest) {
     const captchaCheck = await verifyCaptchaToken(parsed.data.captcha, request);
     if (!captchaCheck.success) {
       return NextResponse.json(
-        { error: captchaCheck.error || 'Verifikasi keamanan (CAPTCHA) gagal. Silakan coba lagi.' },
-        { status: 400 }
+        {
+          error: captchaCheck.error || 'Verifikasi keamanan (CAPTCHA) gagal. Silakan coba lagi.',
+          turnstileUnavailable: Boolean(captchaCheck.turnstileUnavailable),
+        },
+        { status: 403 }
       );
     }
 
@@ -136,18 +139,21 @@ export async function POST(request: NextRequest) {
       updated_at: d.updated_at,
     }));
 
-    return NextResponse.json({
-      ok: true,
-      verified: true,
-      accessAllowed: true,
-      token,
-      expiresAt,
-      student: {
-        full_name: matched.full_name,
-        graduation_year: matched.graduation_year,
+    return NextResponse.json(
+      {
+        ok: true,
+        verified: true,
+        accessAllowed: true,
+        token,
+        expiresAt,
+        student: {
+          full_name: matched.full_name,
+          graduation_year: matched.graduation_year,
+        },
+        documents: formatted,
       },
-      documents: formatted,
-    });
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch (err) {
     return NextResponse.json(
       { error: sanitizeApiError(err, 'Gagal memverifikasi akses dokumen kelulusan.') },

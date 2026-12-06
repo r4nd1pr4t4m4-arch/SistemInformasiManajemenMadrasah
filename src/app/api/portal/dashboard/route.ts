@@ -3,6 +3,8 @@ import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { mapDutyCodeToRole, PERMISSIONS } from '@/lib/auth/rbac';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getWibTodayDateString } from '@/lib/domain/jtm-late-penalty';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
+import { sanitizeApiError } from '@/lib/security/api-error';
 import type { AppRole } from '@/types/database';
 
 function getIsoDayOfWeek(dateStr: string): number {
@@ -17,7 +19,10 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   const { searchParams } = new URL(request.url);
-  const requestedStudentId = searchParams.get('studentId')?.trim() || '';
+  const rawStudentId = searchParams.get('studentId')?.trim() || '';
+  const requestedStudentId = UUID_REGEX.test(rawStudentId) ? rawStudentId : '';
+
+  try {
 
   const todayDate = getWibTodayDateString();
   const todayDayOfWeek = getIsoDayOfWeek(todayDate);
@@ -1121,23 +1126,32 @@ export async function GET(request: Request) {
   } | null = null;
 
   if (executiveSummary || financeSummary?.spp) {
+    const canSeeAcademicEws = Boolean(executiveSummary);
+    const canSeeFinanceEws = Boolean(financeSummary?.spp);
+
     const [alphaRes, overdueDispRes, pendingProofsRes] = await Promise.all([
-      supabase
-        .from('student_attendances')
-        .select('student_id, student:students(full_name)')
-        .eq('status', 'ALPA')
-        .is('schedule_id', null)
-        .gte('attendance_date', monthStart)
-        .limit(500),
-      supabase
-        .from('letter_dispositions')
-        .select('id', { count: 'exact', head: true })
-        .neq('status', 'SELESAI')
-        .lt('due_date', todayDate),
-      supabase
-        .from('spp_payment_proofs')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'MENUNGGU_VERIFIKASI'),
+      canSeeAcademicEws
+        ? supabase
+            .from('student_attendances')
+            .select('student_id, student:students(full_name)')
+            .eq('status', 'ALPA')
+            .is('schedule_id', null)
+            .gte('attendance_date', monthStart)
+            .limit(500)
+        : Promise.resolve({ data: [] }),
+      canSeeAcademicEws
+        ? supabase
+            .from('letter_dispositions')
+            .select('id', { count: 'exact', head: true })
+            .neq('status', 'SELESAI')
+            .lt('due_date', todayDate)
+        : Promise.resolve({ count: 0 }),
+      canSeeFinanceEws
+        ? supabase
+            .from('spp_payment_proofs')
+            .select('id', { count: 'exact', head: true })
+            .eq('status', 'MENUNGGU_VERIFIKASI')
+        : Promise.resolve({ count: 0 }),
     ]);
 
     const alphaMap = new Map<string, { fullName: string; count: number }>();
@@ -1161,49 +1175,58 @@ export async function GET(request: Request) {
     };
   }
 
-  return NextResponse.json({
-    todayDate,
-    todayDayOfWeek,
-    user: {
-      userId: session.userId,
-      fullName: session.fullName,
-      email: session.email,
-      primaryRole: session.primaryRole,
-      roles: session.roles,
-      effectiveRoles,
+  return NextResponse.json(
+    {
+      todayDate,
+      todayDayOfWeek,
+      user: {
+        userId: session.userId,
+        fullName: session.fullName,
+        email: session.email,
+        primaryRole: session.primaryRole,
+        roles: session.roles,
+        effectiveRoles,
+      },
+      academicYear: activeYear || { name: '2026/2027', semester: 'GANJIL' },
+      todayCalendarEvent: todayCalEvent || null,
+      teacherProfile: teacherRow
+        ? {
+            id: teacherRow.id,
+            full_name: teacherRow.full_name,
+            nip: teacherRow.nip,
+            nuptk: teacherRow.nuptk,
+            staff_type: teacherRow.staff_type,
+            employment_status: teacherRow.employment_status,
+            home_distance_km: Number(teacherRow.home_distance_km ?? 0),
+            additionalDuties,
+            homeroomClassrooms,
+          }
+        : null,
+      studentProfile: studentPersonalSummary,
+      linkedChildren,
+      libraryMember: libMemberRow
+        ? {
+            id: libMemberRow.id,
+            member_code: libMemberRow.member_code,
+            member_type: libMemberRow.member_type,
+            status: libMemberRow.status,
+          }
+        : null,
+      executiveSummary,
+      teachingSummary,
+      financeSummary,
+      bkSummary,
+      guruWaliSummary,
+      librarySummary,
+      alumniSummary,
+      ewsSummary,
     },
-    academicYear: activeYear || { name: '2026/2027', semester: 'GANJIL' },
-    todayCalendarEvent: todayCalEvent || null,
-    teacherProfile: teacherRow
-      ? {
-          id: teacherRow.id,
-          full_name: teacherRow.full_name,
-          nip: teacherRow.nip,
-          nuptk: teacherRow.nuptk,
-          staff_type: teacherRow.staff_type,
-          employment_status: teacherRow.employment_status,
-          home_distance_km: Number(teacherRow.home_distance_km ?? 0),
-          additionalDuties,
-          homeroomClassrooms,
-        }
-      : null,
-    studentProfile: studentPersonalSummary,
-    linkedChildren,
-    libraryMember: libMemberRow
-      ? {
-          id: libMemberRow.id,
-          member_code: libMemberRow.member_code,
-          member_type: libMemberRow.member_type,
-          status: libMemberRow.status,
-        }
-      : null,
-    executiveSummary,
-    teachingSummary,
-    financeSummary,
-    bkSummary,
-    guruWaliSummary,
-    librarySummary,
-    alumniSummary,
-    ewsSummary,
-  });
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
+  } catch (err) {
+    return NextResponse.json(
+      { error: sanitizeApiError(err, 'Gagal memuat data dashboard portal.') },
+      { status: 500 }
+    );
+  }
 }

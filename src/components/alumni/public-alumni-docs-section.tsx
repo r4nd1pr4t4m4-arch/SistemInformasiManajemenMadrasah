@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -23,12 +23,9 @@ import {
 interface PublicVerifiedDoc {
   id: string;
   document_type: AlumniGraduationDocType;
-  document_title: string;
   document_number: string | null;
   file_name: string;
-  mime_type: string | null;
   file_size: number | null;
-  updated_at: string;
 }
 
 interface VerifiedSessionState {
@@ -54,6 +51,7 @@ function formatFileSize(bytes: number | null | undefined): string {
 }
 
 export function PublicAlumniDocsSection() {
+  const idPrefix = useId();
   const captcha = useSmartCaptcha(true);
   const [fullName, setFullName] = useState('');
   const [birthDate, setBirthDate] = useState('');
@@ -61,9 +59,31 @@ export function PublicAlumniDocsSection() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState<VerifiedSessionState | null>(null);
+  const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+
+  // Otomatis akhiri sesi dokumen ketika token HMAC 15 menit kedaluwarsa
+  useEffect(() => {
+    if (!verified?.accessAllowed || !verified.expiresAt) return;
+    const expiryMs = Date.parse(verified.expiresAt);
+    if (Number.isNaN(expiryMs)) return;
+    const remainingMs = expiryMs - Date.now();
+    if (remainingMs <= 0) {
+      const t = window.setTimeout(() => {
+        setVerified(null);
+        setError('Sesi akses dokumen 15 menit telah berakhir. Silakan verifikasi ulang.');
+      }, 0);
+      return () => window.clearTimeout(t);
+    }
+    const timer = window.setTimeout(() => {
+      setVerified(null);
+      setError('Sesi akses dokumen 15 menit telah berakhir. Silakan verifikasi ulang.');
+    }, remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [verified]);
 
   async function handleVerify(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     setSubmitting(true);
     try {
@@ -78,10 +98,18 @@ export function PublicAlumniDocsSection() {
           captcha: captchaPayload,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => null);
 
-      if (!res.ok) {
-        setError(json.error || 'Verifikasi gagal. Silakan periksa kembali data Anda.');
+      if (!res.ok || !json) {
+        if (json?.turnstileUnavailable) {
+          captcha.forceLocalFallback();
+        }
+        setError(
+          (json && typeof json.error === 'string' && json.error) ||
+            (res.status === 429
+              ? 'Terlalu banyak percobaan verifikasi. Silakan tunggu beberapa menit lalu coba lagi.'
+              : 'Verifikasi gagal. Silakan periksa kembali data Anda.')
+        );
         return;
       }
 
@@ -91,14 +119,10 @@ export function PublicAlumniDocsSection() {
         token: json.token,
         expiresAt: json.expiresAt,
         student: json.student,
-        documents: json.documents || [],
+        documents: Array.isArray(json.documents) ? json.documents : [],
       });
-    } catch (err) {
-      setError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Gagal terhubung ke server. Silakan coba lagi.'
-      );
+    } catch {
+      setError('Gagal terhubung ke server. Silakan coba lagi.');
     } finally {
       setSubmitting(false);
     }
@@ -137,7 +161,7 @@ export function PublicAlumniDocsSection() {
           <button
             type="button"
             onClick={handleResetSession}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition"
           >
             <LogOut className="w-3.5 h-3.5" />
             Tutup Sesi
@@ -159,12 +183,14 @@ export function PublicAlumniDocsSection() {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700">
+              <label htmlFor={`${idPrefix}-name`} className="block text-xs font-bold text-slate-700">
                 Nama Lengkap Alumni <span className="text-rose-500">*</span>
               </label>
               <input
+                id={`${idPrefix}-name`}
                 type="text"
                 required
+                disabled={submitting}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Sesuai nama di ijazah"
@@ -173,12 +199,15 @@ export function PublicAlumniDocsSection() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700">
+              <label htmlFor={`${idPrefix}-dob`} className="block text-xs font-bold text-slate-700">
                 Tanggal Lahir <span className="text-rose-500">*</span>
               </label>
               <input
+                id={`${idPrefix}-dob`}
                 type="date"
                 required
+                max={todayIso}
+                disabled={submitting}
                 value={birthDate}
                 onChange={(e) => setBirthDate(e.target.value)}
                 className={INPUT_CLASS}
@@ -186,12 +215,14 @@ export function PublicAlumniDocsSection() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700">
+              <label htmlFor={`${idPrefix}-mother`} className="block text-xs font-bold text-slate-700">
                 Nama Ibu Kandung <span className="text-rose-500">*</span>
               </label>
               <input
+                id={`${idPrefix}-mother`}
                 type="text"
                 required
+                disabled={submitting}
                 value={motherName}
                 onChange={(e) => setMotherName(e.target.value)}
                 placeholder="Sesuai akta / data induk"
@@ -298,14 +329,14 @@ export function PublicAlumniDocsSection() {
                         href={baseFileUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+                        className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
                       >
                         <Eye className="w-3.5 h-3.5" />
                         Lihat
                       </a>
                       <a
                         href={`${baseFileUrl}&download=1`}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white transition"
+                        className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white transition"
                       >
                         <Download className="w-3.5 h-3.5" />
                         Unduh

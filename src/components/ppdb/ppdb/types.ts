@@ -19,8 +19,6 @@ export interface ActivePeriod {
 export interface AnnouncementPeriodInfo {
   id: string;
   name: string;
-  open_date: string;
-  close_date: string;
   announcement_date: string | null;
   is_announcement_open: boolean;
 }
@@ -180,8 +178,8 @@ export function validatePpdbForm(params: {
   if (trimmedParentName.length < 2) {
     return { error: 'Nama orang tua / wali minimal 2 karakter.' };
   }
-  if (form.parentPhone.length !== 12) {
-    return { error: 'No. WhatsApp Orang Tua / Wali harus tepat 12 digit angka.' };
+  if (form.parentPhone.length < 10 || form.parentPhone.length > 13) {
+    return { error: 'No. WhatsApp Orang Tua / Wali harus terdiri dari 10 hingga 13 digit angka.' };
   }
   if (!addressComplete) {
     return {

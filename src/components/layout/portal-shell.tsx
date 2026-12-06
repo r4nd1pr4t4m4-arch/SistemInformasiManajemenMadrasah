@@ -32,6 +32,7 @@ import {
   fetchPortalUser,
   type PortalSessionUser,
 } from '@/lib/hooks/use-portal-session';
+import { clearApiQueryCache } from '@/lib/hooks/use-api-query';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
 import { resolveFinanceTerminology } from '@/lib/domain/finance-terminology';
 import { usePwa } from '@/components/providers/pwa-provider';
@@ -192,10 +193,22 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     };
   }, [sidebarOpen, logoutModalOpen, loggingOut, pwaExitModalOpen]);
 
+  // Kunci scroll body saat modal konfirmasi terbuka
+  useEffect(() => {
+    if (!logoutModalOpen && !pwaExitModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [logoutModalOpen, pwaExitModalOpen]);
+
   async function handleLogout() {
+    if (loggingOut) return;
     setLoggingOut(true);
     try {
       clearPortalSessionCache();
+      clearApiQueryCache();
       await Promise.all([
         clearOfflineQueue(),
         clearServiceWorkerAuthCaches(),
@@ -1016,14 +1029,14 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 <button
                   type="button"
                   onClick={handleCancelPwaExit}
-                  className="min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition"
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition"
                 >
                   Tetap di Aplikasi
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmPwaExit}
-                  className="min-h-[38px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition shadow-xs"
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition shadow-xs"
                 >
                   Ya, Tutup Aplikasi
                 </button>
@@ -1067,7 +1080,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 disabled={loggingOut}
                 onClick={() => setLogoutModalOpen(false)}
-                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 shrink-0"
                 aria-label="Tutup modal konfirmasi keluar"
               >
                 <X className="w-4 h-4" />
@@ -1116,7 +1129,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 disabled={loggingOut}
                 onClick={() => setLogoutModalOpen(false)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="min-h-[42px] px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 Batal
               </button>
@@ -1125,7 +1138,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 aria-busy={loggingOut || undefined}
                 disabled={loggingOut}
                 onClick={handleLogout}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-60 transition"
+                className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-60 transition"
               >
                 {loggingOut ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />

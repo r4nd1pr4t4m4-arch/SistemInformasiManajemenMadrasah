@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { DEFAULT_PATHWAY_QUOTAS } from '@/lib/ppdb/pathways';
@@ -11,6 +11,49 @@ import { verifyCaptchaToken } from '@/lib/security/captcha-server';
 import type { CaptchaPayload } from '@/lib/security/captcha-types';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { notifyPpdbNewRegistration } from '@/lib/notifications/event-hooks';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
+
+const ALLOWED_DATA_DOC_URL_REGEX =
+  /^data:(application\/pdf|image\/jpeg|image\/jpg|image\/png);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_BASE64_DOC_URL_LEN = 3 * 1024 * 1024; // ~2 MB file binary
+
+function isSafeDocumentUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2000) return false;
+  if (trimmed.startsWith('/api/') && !trimmed.startsWith('//')) return true;
+  if (/^ppdb\/[A-Za-z0-9/_\-.]+$/.test(trimmed) && !trimmed.includes('..')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isSafeUploadOrDataDocUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:')) {
+    return trimmed.length <= MAX_BASE64_DOC_URL_LEN && ALLOWED_DATA_DOC_URL_REGEX.test(trimmed);
+  }
+  return isSafeDocumentUrl(trimmed);
+}
+
+const SafeDocUrlSchema = z
+  .string()
+  .trim()
+  .min(4, 'URL berkas tidak valid.')
+  .max(2000, 'URL berkas terlalu panjang.')
+  .refine(isSafeDocumentUrl, 'URL berkas harus berupa tautan HTTPS yang valid.');
+
+const SafeUploadDocUrlSchema = z
+  .string()
+  .trim()
+  .min(4, 'Berkas dokumen tidak valid.')
+  .refine(
+    isSafeUploadOrDataDocUrl,
+    'Berkas dokumen harus berupa tautan HTTPS atau data PDF/JPG/PNG maksimal 2 MB.'
+  );
 
 const PpdbDocumentInput = z.object({
   documentType: z.enum([
@@ -21,8 +64,8 @@ const PpdbDocumentInput = z.object({
     'SERTIFIKAT_PRESTASI',
     'LAINNYA',
   ]),
-  fileUrl: z.string().min(1),
-  fileName: z.string().min(1),
+  fileUrl: SafeUploadDocUrlSchema,
+  fileName: z.string().trim().min(1).max(240),
 });
 
 const PpdbRegisterSchema = z.object({
@@ -45,7 +88,7 @@ const PpdbRegisterSchema = z.object({
   captcha: z.custom<CaptchaPayload>().optional(),
 });
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json(
       { error: 'Supabase belum dikonfigurasi.' },
@@ -53,7 +96,7 @@ export async function GET(request: Request) {
     );
   }
 
-  const { searchParams } = new URL(request.url);
+  const searchParams = request.nextUrl.searchParams;
   const info = searchParams.get('info');
   const supabase = createSupabaseAdminClient();
 
@@ -111,6 +154,13 @@ export async function GET(request: Request) {
     });
   }
 
+  const rateLimitRes = await enforceProxyRateLimit(request, 'ppdb-status-check', {
+    ttlSeconds: 60,
+    maxRequests: 30,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitRes) return rateLimitRes;
+
   const code = searchParams.get('code')?.trim().toUpperCase();
 
   if (!code) {
@@ -138,10 +188,20 @@ export async function GET(request: Request) {
     );
   }
 
-  return NextResponse.json({ registration: data });
+  return NextResponse.json(
+    { registration: data },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const rateLimitRes = await enforceProxyRateLimit(request, 'ppdb-register', {
+    ttlSeconds: 300,
+    maxRequests: 10,
+    lockoutMs: 300_000,
+  });
+  if (rateLimitRes) return rateLimitRes;
+
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json(
       { error: 'Supabase belum dikonfigurasi.' },
@@ -174,8 +234,26 @@ export async function POST(request: Request) {
     const supabase = createSupabaseAdminClient();
 
     // Sinkronkan status periode secara otomatis berdasarkan tanggal buka & tutup (WIB)
-    // Mutasi Masuk tetap dibuka sepanjang tahun
+    // Mutasi Masuk tetap dibuka sepanjang tahun, tetapi kelas tingkat akhir ditolak server-side
     const isMutasi = parsed.data.pathway === 'MUTASI';
+    if (isMutasi) {
+      const normalizedGrade = parsed.data.targetGrade.trim().toUpperCase();
+      if (!normalizedGrade) {
+        return NextResponse.json(
+          { error: 'Kelas / tingkat tujuan wajib diisi untuk pengajuan mutasi masuk.' },
+          { status: 400 }
+        );
+      }
+      if (
+        ['VI', 'IX', 'XII', '6', '9', '12'].includes(normalizedGrade) ||
+        /\b(VI|IX|XII|6|9|12)\b/.test(normalizedGrade)
+      ) {
+        return NextResponse.json(
+          { error: 'Mutasi masuk pada kelas tingkat akhir tidak diperkenankan.' },
+          { status: 400 }
+        );
+      }
+    }
     const { activePeriod } = await syncPpdbPeriodsBySchedule(supabase);
 
     if (!activePeriod && !isMutasi) {
@@ -232,7 +310,7 @@ export async function POST(request: Request) {
 
     if (insertErr || !inserted) {
       return NextResponse.json(
-        { error: insertErr?.message || 'Gagal menyimpan pendaftaran.' },
+        { error: sanitizeApiError(insertErr) || 'Gagal menyimpan pendaftaran.' },
         { status: 500 }
       );
     }
@@ -273,8 +351,7 @@ export async function POST(request: Request) {
       },
       message: 'Pendaftaran PPDB berhasil disimpan.',
     });
-  } catch (error) {
-    console.error('PPDB POST error:', error);
+  } catch {
     return NextResponse.json(
       { error: 'Terjadi kesalahan saat memproses pendaftaran PPDB.' },
       { status: 500 }
@@ -293,11 +370,18 @@ const PpdbRevisionSchema = z.object({
     'SERTIFIKAT_PRESTASI',
     'LAINNYA',
   ]),
-  fileUrl: z.string().trim().min(4),
-  fileName: z.string().trim().min(2),
+  fileUrl: SafeDocUrlSchema,
+  fileName: z.string().trim().min(2).max(240),
 });
 
-export async function PATCH(request: Request) {
+export async function PATCH(request: NextRequest) {
+  const rateLimitRes = await enforceProxyRateLimit(request, 'ppdb-revision', {
+    ttlSeconds: 300,
+    maxRequests: 10,
+    lockoutMs: 300_000,
+  });
+  if (rateLimitRes) return rateLimitRes;
+
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
   }
@@ -332,21 +416,33 @@ export async function PATCH(request: Request) {
       );
     }
 
-    await supabase.from('ppdb_documents').insert({
+    const { error: docInsertErr } = await supabase.from('ppdb_documents').insert({
       registration_id: reg.id,
       document_type: parsed.data.documentType,
       file_url: parsed.data.fileUrl,
       file_name: parsed.data.fileName,
       is_verified: false,
     });
+    if (docInsertErr) {
+      return NextResponse.json(
+        { error: sanitizeApiError(docInsertErr) || 'Gagal menyimpan berkas perbaikan.' },
+        { status: 500 }
+      );
+    }
 
-    await supabase
+    const { error: statusUpdateErr } = await supabase
       .from('ppdb_registrations')
       .update({
         status: 'MENUNGGU_VERIFIKASI',
         updated_at: new Date().toISOString(),
       })
       .eq('id', reg.id);
+    if (statusUpdateErr) {
+      return NextResponse.json(
+        { error: sanitizeApiError(statusUpdateErr) || 'Gagal memperbarui status pendaftaran.' },
+        { status: 500 }
+      );
+    }
 
     return NextResponse.json({
       ok: true,

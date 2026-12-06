@@ -196,6 +196,7 @@ const CRITICAL_OFFLINE_CSS = `
   .simms-offline-btn {
     flex: 1;
     min-width: 0;
+    min-height: 44px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -208,6 +209,11 @@ const CRITICAL_OFFLINE_CSS = `
     cursor: pointer;
     border: 1px solid transparent;
     transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+  }
+  .simms-offline-btn:focus-visible,
+  .simms-offline-link:focus-visible {
+    outline: 2px solid #059669;
+    outline-offset: 2px;
   }
   .simms-offline-btn:disabled {
     cursor: not-allowed;
@@ -251,6 +257,7 @@ const CRITICAL_OFFLINE_CSS = `
   }
   .simms-offline-link {
     min-width: 0;
+    min-height: 42px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -279,6 +286,8 @@ function isValidInternalPath(path: string): boolean {
     Boolean(path) &&
     path.startsWith('/') &&
     !path.startsWith('//') &&
+    !path.startsWith('/\\') &&
+    !/[\r\n]/.test(path) &&
     !IGNORED_SAVED_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}?`) || path.startsWith(`${prefix}/`))
   );
 }
@@ -299,6 +308,7 @@ export default function OfflinePage() {
   const [checkMessage, setCheckMessage] = useState<{
     type: 'warn' | 'info';
     text: string;
+    requireLogin?: boolean;
   } | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [lastSavedPath, setLastSavedPath] = useState<string | null>(null);
@@ -471,14 +481,23 @@ export default function OfflinePage() {
 
       if (reachable) {
         setIsOnline(true);
+        if (queuedItems.length > 0) {
+          const syncRes = await flushOfflineQueue();
+          await loadOfflineQueue();
+          if (!isMountedRef.current) return;
+          if (syncRes.authRequired) {
+            setCheckMessage({
+              type: 'warn',
+              text: 'Koneksi pulih, tetapi sesi login Anda telah kedaluwarsa. Silakan masuk ulang untuk menyelesaikan sinkronisasi antrean data.',
+              requireLogin: true,
+            });
+            return;
+          }
+        }
         setCheckMessage({
           type: 'info',
           text: `Koneksi berhasil diverifikasi (${nowLabel}). Memuat halaman...`,
         });
-        if (queuedItems.length > 0) {
-          await flushOfflineQueue();
-          await loadOfflineQueue();
-        }
         navigateOnRestored(requestedPath || lastSavedPath);
         return;
       }
@@ -501,19 +520,38 @@ export default function OfflinePage() {
     setCheckMessage(null);
     try {
       const reachable = await verifyRealNetworkConnection();
+      if (!isMountedRef.current) return;
+      setLastCheckedAt(formatCheckTime(new Date()));
       if (!reachable) {
+        setIsOnline(false);
         setCheckMessage({
           type: 'warn',
           text: 'Tidak dapat menyinkronkan antrean karena perangkat masih offline. Data Anda tetap aman di perangkat.',
         });
         return;
       }
+      setIsOnline(true);
       const res = await flushOfflineQueue();
       await loadOfflineQueue();
-      if (res.syncedCount > 0) {
+      if (!isMountedRef.current) return;
+      if (res.authRequired) {
+        setCheckMessage({
+          type: 'warn',
+          text: 'Sesi login Anda telah berakhir. Silakan masuk kembali agar perubahan data offline dapat disinkronkan.',
+          requireLogin: true,
+        });
+      } else if (res.syncedCount > 0) {
         setCheckMessage({
           type: 'info',
-          text: `${res.syncedCount} perubahan data offline berhasil disinkronkan ke server.`,
+          text:
+            res.remainingCount > 0
+              ? `${res.syncedCount} perubahan data berhasil disinkronkan. ${res.remainingCount} item masih menunggu percobaan ulang.`
+              : `${res.syncedCount} perubahan data offline berhasil disinkronkan ke server.`,
+        });
+      } else if (res.remainingCount > 0) {
+        setCheckMessage({
+          type: 'warn',
+          text: `${res.remainingCount} perubahan data belum dapat disinkronkan saat ini. Data tetap tersimpan aman di perangkat.`,
         });
       }
     } finally {
@@ -525,8 +563,14 @@ export default function OfflinePage() {
 
   const handleBack = () => {
     if (typeof window !== 'undefined') {
-      const hasSameOriginReferrer =
-        Boolean(document.referrer) && document.referrer.startsWith(window.location.origin);
+      let hasSameOriginReferrer = false;
+      if (document.referrer) {
+        try {
+          hasSameOriginReferrer = new URL(document.referrer).origin === window.location.origin;
+        } catch {
+          hasSameOriginReferrer = false;
+        }
+      }
       if (window.history.length > 1 && hasSameOriginReferrer) {
         window.history.back();
         return;
@@ -597,7 +641,7 @@ export default function OfflinePage() {
               </div>
               <Link
                 href={resumeTarget}
-                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-200 text-emerald-700 text-[11px] font-semibold transition"
+                className="shrink-0 min-h-[38px] inline-flex items-center px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-200 text-emerald-700 text-[11px] font-semibold transition"
               >
                 Buka
               </Link>
@@ -619,7 +663,17 @@ export default function OfflinePage() {
               ) : (
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" width={16} height={16} />
               )}
-              <div className="min-w-0 flex-1">{checkMessage.text}</div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p>{checkMessage.text}</p>
+                {checkMessage.requireLogin && (
+                  <Link
+                    href="/login"
+                    className="min-h-[36px] inline-flex items-center font-bold text-rose-800 underline underline-offset-2 hover:text-rose-950"
+                  >
+                    Masuk Ulang ke Portal →
+                  </Link>
+                )}
+              </div>
             </div>
           )}
 
@@ -634,8 +688,9 @@ export default function OfflinePage() {
                 <button
                   type="button"
                   disabled={syncingQueue}
+                  aria-busy={syncingQueue || undefined}
                   onClick={() => void handleSyncNow()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-semibold transition disabled:opacity-50"
+                  className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-semibold transition disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-3 h-3 ${syncingQueue ? 'simms-offline-spin animate-spin' : ''}`}

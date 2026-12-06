@@ -20,8 +20,8 @@ const ATTEMPTS_TTL_SECONDS = 15 * 60; // 15 menit
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 menit
 
 const LoginSchema = z.object({
-  email: z.string().email('Masukkan alamat email yang valid.'),
-  password: z.string().min(1, 'Kata sandi wajib diisi.'),
+  email: z.string().trim().max(254, 'Alamat email terlalu panjang.').email('Masukkan alamat email yang valid.'),
+  password: z.string().min(1, 'Kata sandi wajib diisi.').max(256, 'Kata sandi terlalu panjang.'),
   captcha: z.custom<CaptchaPayload>().optional(),
 });
 

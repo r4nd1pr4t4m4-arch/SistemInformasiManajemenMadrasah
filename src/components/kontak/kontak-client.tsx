@@ -44,6 +44,25 @@ interface TrackedTicketData {
 const INPUT_CLASS =
   'w-full min-h-[44px] rounded-xl border border-slate-300/90 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100';
 
+const CATEGORY_LABELS: Record<string, string> = {
+  ASPIRASI: 'Aspirasi / Saran',
+  PENGADUAN: 'Pengaduan Layanan',
+  INFORMASI: 'Permintaan Informasi',
+};
+
+function formatTicketDate(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function isSafeHttpUrl(url: string | null | undefined): boolean {
   const trimmed = url?.trim();
   if (!trimmed) return false;
@@ -235,7 +254,11 @@ export function KontakClient() {
         if (data.turnstileUnavailable) {
           captcha.forceLocalFallback();
         }
-        setError(data.error || 'Gagal mengirim pesan.');
+        if (res.status === 429) {
+          setError('Terlalu banyak pengiriman pesan dalam waktu singkat. Silakan tunggu beberapa menit sebelum mencoba lagi.');
+        } else {
+          setError(data.error || 'Gagal mengirim pesan.');
+        }
       } else {
         setSent(true);
         setTouched({});
@@ -279,7 +302,11 @@ export function KontakClient() {
       const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted) return;
       if (!res.ok) {
-        setTrackError(data.error || 'Nomor tiket tidak ditemukan.');
+        if (res.status === 429) {
+          setTrackError('Terlalu banyak permintaan pelacakan. Silakan tunggu sebentar sebelum mencoba lagi.');
+        } else {
+          setTrackError(data.error || 'Nomor tiket tidak ditemukan.');
+        }
       } else if (data.ticket) {
         setTrackedTicket(data.ticket as TrackedTicketData);
       }
@@ -310,7 +337,7 @@ export function KontakClient() {
   ].filter((item) => isSafeHttpUrl(item.url));
 
   return (
-    <div className="max-w-6xl mx-auto py-6 sm:py-10 px-4 sm:px-6 space-y-6 sm:space-y-8">
+    <div className="max-w-6xl mx-auto py-6 sm:py-10 px-4 sm:px-6 space-y-6 sm:space-y-8 overflow-x-clip">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Form Pengaduan / Aspirasi */}
         <div className="lg:col-span-7 glass-card rounded-3xl p-5 sm:p-7 space-y-5 min-w-0">
@@ -345,7 +372,7 @@ export function KontakClient() {
                 <button
                   type="button"
                   onClick={() => void handleCopyTicket(lastTicketCode)}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-semibold text-emerald-800 transition"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-semibold text-emerald-800 transition"
                 >
                   {copiedTicket ? (
                     <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -376,6 +403,7 @@ export function KontakClient() {
                   required
                   disabled={sending}
                   type="text"
+                  maxLength={120}
                   aria-invalid={Boolean(fieldErrors.senderName) || undefined}
                   value={form.senderName}
                   onBlur={() => setTouched((prev) => ({ ...prev, senderName: true }))}
@@ -419,6 +447,7 @@ export function KontakClient() {
                 <input
                   id="kontak-email"
                   type="email"
+                  maxLength={150}
                   disabled={sending}
                   aria-invalid={Boolean(fieldErrors.senderEmail) || undefined}
                   value={form.senderEmail}
@@ -440,6 +469,7 @@ export function KontakClient() {
                   id="kontak-phone"
                   type="tel"
                   inputMode="tel"
+                  maxLength={30}
                   disabled={sending}
                   value={form.senderPhone}
                   onChange={(e) => setForm({ ...form, senderPhone: e.target.value })}
@@ -461,6 +491,7 @@ export function KontakClient() {
                 required
                 disabled={sending}
                 type="text"
+                maxLength={200}
                 aria-invalid={Boolean(fieldErrors.subject) || undefined}
                 value={form.subject}
                 onBlur={() => setTouched((prev) => ({ ...prev, subject: true }))}
@@ -483,6 +514,7 @@ export function KontakClient() {
                 required
                 disabled={sending}
                 rows={4}
+                maxLength={3000}
                 aria-invalid={Boolean(fieldErrors.message) || undefined}
                 value={form.message}
                 onBlur={() => setTouched((prev) => ({ ...prev, message: true }))}
@@ -574,7 +606,7 @@ export function KontakClient() {
                       href={soc.url!}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="min-h-[38px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-semibold text-slate-700 transition"
+                      className="min-h-[40px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-xs font-semibold text-slate-700 transition"
                     >
                       {soc.label}
                     </a>
@@ -606,19 +638,20 @@ export function KontakClient() {
                 <input
                   id="kontak-track-input"
                   type="text"
+                  maxLength={40}
                   autoComplete="off"
                   spellCheck={false}
                   value={trackCode}
                   onChange={(e) => setTrackCode(e.target.value)}
                   placeholder="ADU-YYYYMMDD-XXXX"
-                  className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white pl-3.5 pr-9 py-2 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white pl-3.5 pr-11 py-2 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
                 {trackCode && (
                   <button
                     type="button"
                     onClick={handleClearTrack}
                     aria-label="Hapus nomor tiket"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -650,9 +683,16 @@ export function KontakClient() {
                 className="rounded-2xl bg-slate-50 border border-slate-200 p-4 text-xs space-y-2"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono font-bold text-emerald-700">
-                    {trackedTicket.ticket_code}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="font-mono font-bold text-emerald-700">
+                      {trackedTicket.ticket_code}
+                    </span>
+                    {trackedTicket.category && (
+                      <span className="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[10px] font-semibold">
+                        {CATEGORY_LABELS[trackedTicket.category] || trackedTicket.category}
+                      </span>
+                    )}
+                  </div>
                   <span
                     className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
                       trackedTicket.status === 'SELESAI'
@@ -668,11 +708,23 @@ export function KontakClient() {
                 <p className="font-bold text-slate-900 [overflow-wrap:anywhere]">
                   {trackedTicket.subject}
                 </p>
+                {formatTicketDate(trackedTicket.created_at) && (
+                  <p className="text-[11px] text-slate-500">
+                    Dikirim: {formatTicketDate(trackedTicket.created_at)}
+                  </p>
+                )}
                 {trackedTicket.response ? (
-                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-950">
-                    <p className="text-[10px] font-bold uppercase text-emerald-700 mb-0.5">
-                      Tanggapan Resmi Lembaga:
-                    </p>
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-950 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <p className="text-[10px] font-bold uppercase text-emerald-700">
+                        Tanggapan Resmi Lembaga:
+                      </p>
+                      {formatTicketDate(trackedTicket.responded_at) && (
+                        <span className="text-[10px] text-emerald-700/80">
+                          {formatTicketDate(trackedTicket.responded_at)}
+                        </span>
+                      )}
+                    </div>
                     <p className="whitespace-pre-line [overflow-wrap:anywhere] leading-relaxed">
                       {trackedTicket.response}
                     </p>
@@ -726,6 +778,7 @@ export function KontakClient() {
                       <button
                         type="button"
                         aria-expanded={isOpen}
+                        aria-controls={`faq-panel-${item.id}`}
                         onClick={() => setOpenFaqId(isOpen ? null : item.id)}
                         className="w-full min-h-[48px] p-4 text-left flex items-start justify-between gap-3 hover:bg-slate-50/70 transition"
                       >
@@ -739,7 +792,10 @@ export function KontakClient() {
                         />
                       </button>
                       {isOpen && (
-                        <div className="px-4 pb-4 pt-0 text-xs text-slate-600 leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] border-t border-slate-100/80">
+                        <div
+                          id={`faq-panel-${item.id}`}
+                          className="px-4 pb-4 pt-0 text-xs text-slate-600 leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] border-t border-slate-100/80"
+                        >
                           <p className="pt-2.5">{item.answer}</p>
                         </div>
                       )}

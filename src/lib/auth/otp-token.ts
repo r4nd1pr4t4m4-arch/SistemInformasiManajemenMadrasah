@@ -8,6 +8,8 @@ import {
 
 export const OTP_COOKIE_NAME = 'simms_pwd_otp';
 export const RESET_OTP_COOKIE_NAME = 'simms_reset_otp';
+export const REGISTER_OTP_COOKIE = 'simms_register_otp';
+export const REGISTER_VERIFIED_COOKIE = 'simms_register_verified';
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 menit
 const OTP_MAX_FAILED_ATTEMPTS = 5;
 

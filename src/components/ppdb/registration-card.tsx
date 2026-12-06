@@ -139,7 +139,7 @@ export function PpdbRegistrationCard({ data }: { data: RegistrationCardData }) {
                 onClick={handleCopyCode}
                 title="Salin Nomor Pendaftaran"
                 aria-label="Salin Nomor Pendaftaran"
-                className="print:hidden min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold transition"
+                className="print:hidden min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-semibold transition"
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Disalin' : 'Salin'}</span>

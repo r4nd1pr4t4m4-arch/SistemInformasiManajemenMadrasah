@@ -2,12 +2,22 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { loadPdfBytesFromStorage } from '@/lib/tte/pdf-stamper';
 import { recordPublicTteActivity } from '@/lib/tte/activity-log';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
+
+const TTE_REF_REGEX = /^TTE-[A-Z0-9-]+$/i;
 
 export async function GET(request: NextRequest) {
+  const rateLimitRes = await enforceProxyRateLimit(request, 'pub-tte-pdf', {
+    ttlSeconds: 60,
+    maxRequests: 30,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitRes) return rateLimitRes;
+
   const ref = (request.nextUrl.searchParams.get('ref') || '').trim().toUpperCase();
   const isDownload = request.nextUrl.searchParams.get('download') === '1';
 
-  if (!ref || !ref.startsWith('TTE-')) {
+  if (!ref || !TTE_REF_REGEX.test(ref)) {
     return NextResponse.json({ error: 'Kode referensi TTE tidak valid.' }, { status: 400 });
   }
 
@@ -16,12 +26,13 @@ export async function GET(request: NextRequest) {
   }
 
   const supabase = createSupabaseAdminClient();
+  const safeRef = ref.replace(/[\\%_]/g, '\\$&');
   const { data: doc, error } = await supabase
     .from('tte_documents')
     .select(
       'id, reference_code, status, allow_public_pdf_download, signed_pdf_url, signed_pdf_key'
     )
-    .ilike('reference_code', ref)
+    .ilike('reference_code', safeRef)
     .maybeSingle();
 
   if (error || !doc) {
@@ -65,10 +76,11 @@ export async function GET(request: NextRequest) {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`,
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Robots-Tag': 'noindex, nofollow',
       },
     });
-  } catch (err) {
-    console.error('[Public TTE PDF Proxy] error:', err);
+  } catch {
     return NextResponse.json(
       { error: 'Gagal memuat berkas PDF resmi.' },
       { status: 500 }

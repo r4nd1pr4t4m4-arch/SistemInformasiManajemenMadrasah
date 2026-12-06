@@ -46,6 +46,7 @@ export function MutasiContent() {
 
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
+  const fileReadTokensRef = useRef<Record<string, number>>({});
   const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
 
   useEffect(() => {
@@ -109,6 +110,7 @@ export function MutasiContent() {
 
   const handleCloseFinalGradeModal = useCallback(() => {
     setFinalGradeModalOpen(false);
+    setForm((prev) => ({ ...prev, targetGrade: '' }));
   }, []);
 
   function showFormError(message: string) {
@@ -141,9 +143,11 @@ export function MutasiContent() {
     }
 
     setErrorMsg('');
+    const nextToken = (fileReadTokensRef.current[key] || 0) + 1;
+    fileReadTokensRef.current[key] = nextToken;
     const reader = new FileReader();
     reader.onload = () => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || fileReadTokensRef.current[key] !== nextToken) return;
       const result = typeof reader.result === 'string' ? reader.result : '';
       if (!result) {
         showFormError(`Gagal membaca berkas "${label}". Silakan pilih ulang.`);
@@ -161,13 +165,14 @@ export function MutasiContent() {
       }));
     };
     reader.onerror = () => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || fileReadTokensRef.current[key] !== nextToken) return;
       showFormError(`Gagal membaca berkas "${label}". Pastikan file tidak rusak.`);
     };
     reader.readAsDataURL(file);
   }
 
   function handleRemoveFile(key: string) {
+    fileReadTokensRef.current[key] = (fileReadTokensRef.current[key] || 0) + 1;
     setDocFiles((prev) => {
       const next = { ...prev };
       delete next[key];
@@ -176,6 +181,7 @@ export function MutasiContent() {
   }
 
   function handleResetForm() {
+    fileReadTokensRef.current = {};
     setSubmittedCard(null);
     setErrorMsg('');
     setForm(INITIAL_MUTASI_FORM);
@@ -187,6 +193,7 @@ export function MutasiContent() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setErrorMsg('');
 
     const trimmedFullName = form.fullName.trim();
@@ -232,8 +239,8 @@ export function MutasiContent() {
       showFormError('Nama orang tua / wali minimal 2 karakter.');
       return;
     }
-    if (!/^\d{12}$/.test(form.parentPhone)) {
-      showFormError('No. WhatsApp Orang Tua / Wali harus terdiri dari tepat 12 digit angka.');
+    if (!/^\d{10,13}$/.test(form.parentPhone)) {
+      showFormError('No. WhatsApp Orang Tua / Wali harus terdiri dari 10 hingga 13 digit angka.');
       return;
     }
     if (!addressComplete || !fullAddress.trim()) {
@@ -295,7 +302,12 @@ export function MutasiContent() {
         if (data.turnstileUnavailable) {
           captcha.forceLocalFallback();
         }
-        showFormError(data.error || 'Gagal mengirim pengajuan mutasi masuk.');
+        showFormError(
+          data.error ||
+            (res.status === 429
+              ? 'Terlalu banyak percobaan pengajuan. Silakan tunggu beberapa menit lalu coba lagi.'
+              : 'Gagal mengirim pengajuan mutasi masuk.')
+        );
         return;
       }
 
@@ -328,9 +340,11 @@ export function MutasiContent() {
         className="border-b border-slate-200/80 grid grid-cols-2 bg-white/60 print:hidden"
       >
         <button
+          id="tab-mutasi-daftar"
           type="button"
           role="tab"
           aria-selected={activeTab === 'daftar'}
+          aria-controls="panel-mutasi-daftar"
           onClick={() => setActiveTab('daftar')}
           className={`min-h-[48px] px-3 py-3 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 border-b-2 transition ${
             activeTab === 'daftar'
@@ -342,9 +356,11 @@ export function MutasiContent() {
           <span className="truncate">Formulir Mutasi Masuk</span>
         </button>
         <button
+          id="tab-mutasi-cek"
           type="button"
           role="tab"
           aria-selected={activeTab === 'cek'}
+          aria-controls="panel-mutasi-cek"
           onClick={() => setActiveTab('cek')}
           className={`min-h-[48px] px-3 py-3 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 border-b-2 transition ${
             activeTab === 'cek'
@@ -371,7 +387,7 @@ export function MutasiContent() {
                 setPeriodError(null);
                 setPeriodRetryTick((t) => t + 1);
               }}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-amber-300 font-semibold hover:bg-amber-100/60 transition"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-amber-300 font-semibold hover:bg-amber-100/60 transition"
             >
               <RefreshCw className="w-3.5 h-3.5" /> Muat Ulang
             </button>
@@ -392,26 +408,30 @@ export function MutasiContent() {
         )}
 
         {activeTab === 'daftar' ? (
-          <MutasiFormSection
-            form={form}
-            gradeLevels={gradeLevels}
-            todayIso={todayIso}
-            addressResetKey={addressResetKey}
-            docFiles={docFiles}
-            submitting={submitting}
-            errorMsg={errorMsg}
-            errorBannerRef={errorBannerRef}
-            submittedCard={submittedCard}
-            onFieldChange={handleFieldChange}
-            onTargetGradeChange={handleTargetGradeChange}
-            onAddressChange={handleAddressChange}
-            onFileChange={handleFileChange}
-            onRemoveFile={handleRemoveFile}
-            onResetForm={handleResetForm}
-            onSubmit={handleSubmit}
-          />
+          <div id="panel-mutasi-daftar" role="tabpanel" aria-labelledby="tab-mutasi-daftar">
+            <MutasiFormSection
+              form={form}
+              gradeLevels={gradeLevels}
+              todayIso={todayIso}
+              addressResetKey={addressResetKey}
+              docFiles={docFiles}
+              submitting={submitting}
+              errorMsg={errorMsg}
+              errorBannerRef={errorBannerRef}
+              submittedCard={submittedCard}
+              onFieldChange={handleFieldChange}
+              onTargetGradeChange={handleTargetGradeChange}
+              onAddressChange={handleAddressChange}
+              onFileChange={handleFileChange}
+              onRemoveFile={handleRemoveFile}
+              onResetForm={handleResetForm}
+              onSubmit={handleSubmit}
+            />
+          </div>
         ) : (
-          <MutasiStatusSection checkCode={checkCode} onCheckCodeChange={setCheckCode} />
+          <div id="panel-mutasi-cek" role="tabpanel" aria-labelledby="tab-mutasi-cek">
+            <MutasiStatusSection checkCode={checkCode} onCheckCodeChange={setCheckCode} />
+          </div>
         )}
       </div>
 

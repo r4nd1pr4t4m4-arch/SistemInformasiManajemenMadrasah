@@ -1,25 +1,52 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { createSignedOtpToken, verifySignedOtpToken } from '@/lib/auth/otp-token';
-import { REGISTER_OTP_COOKIE } from '@/app/api/auth/register/send-otp/route';
+import {
+  createSignedOtpToken,
+  REGISTER_OTP_COOKIE,
+  REGISTER_VERIFIED_COOKIE,
+  verifySignedOtpToken,
+} from '@/lib/auth/otp-token';
+import { getRequestClientIp } from '@/lib/security/captcha-server';
+import { getRateLimitState, incrementRateLimit } from '@/lib/security/rate-limit';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
-export const REGISTER_VERIFIED_COOKIE = 'simms_register_verified';
-
 const VerifyRegisterOtpSchema = z.object({
-  email: z.string().email('Format alamat email tidak valid.'),
-  otpCode: z.string().trim().length(6, 'Kode OTP harus 6 digit.'),
+  email: z.string().trim().max(254, 'Alamat email terlalu panjang.').email('Format alamat email tidak valid.'),
+  otpCode: z.string().trim().regex(/^\d{6}$/, 'Kode OTP harus 6 digit angka.'),
 });
 
 export async function POST(request: Request) {
   try {
+    const clientIp = getRequestClientIp(request) || 'unknown';
+    const ipRateKey = `auth:reg:verify-otp:ip:${clientIp}`;
+    const currentLimit = await getRateLimitState(ipRateKey);
+    if (currentLimit.lockedUntil && currentLimit.lockedUntil > Date.now()) {
+      const retryAfter = Math.max(1, Math.ceil((currentLimit.lockedUntil - Date.now()) / 1000));
+      return NextResponse.json(
+        { error: 'Terlalu banyak percobaan verifikasi OTP. Silakan tunggu beberapa menit.' },
+        { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+      );
+    }
+
     const body = await request.json();
     const parsed = VerifyRegisterOtpSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Data verifikasi OTP tidak valid.' },
         { status: 400 }
+      );
+    }
+
+    const nextLimit = await incrementRateLimit(ipRateKey, {
+      ttlSeconds: 300,
+      lockoutThreshold: 15,
+      lockoutDurationMs: 300_000,
+    });
+    if (nextLimit.lockedUntil && nextLimit.lockedUntil > Date.now()) {
+      return NextResponse.json(
+        { error: 'Terlalu banyak percobaan verifikasi OTP. Silakan tunggu beberapa menit.' },
+        { status: 429, headers: { 'Retry-After': '300' } }
       );
     }
 
@@ -58,7 +85,7 @@ export async function POST(request: Request) {
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
       path: '/',
-      maxAge: 15 * 60,
+      maxAge: 10 * 60,
     });
 
     return response;

@@ -11,6 +11,8 @@ interface PasswordInputProps {
   onChange: (value: string) => void;
   placeholder?: string;
   required?: boolean;
+  disabled?: boolean;
+  maxLength?: number;
   showStrength?: boolean;
   userName?: string;
   autoComplete?: string;
@@ -23,6 +25,8 @@ export function PasswordInput({
   onChange,
   placeholder = 'Masukkan kata sandi',
   required = true,
+  disabled = false,
+  maxLength,
   showStrength = false,
   userName,
   autoComplete,
@@ -56,17 +60,21 @@ export function PasswordInput({
         <input
           id={inputId}
           required={required}
+          disabled={disabled}
+          maxLength={maxLength}
           type={visible ? 'text' : 'password'}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           autoComplete={autoComplete}
-          className="w-full rounded-xl border border-slate-300/90 bg-white/95 pl-10 pr-11 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 transition"
+          className="w-full rounded-xl border border-slate-300/90 bg-white/95 pl-10 pr-11 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 disabled:bg-slate-100 disabled:cursor-not-allowed transition"
         />
         <button
           type="button"
+          disabled={disabled}
+          aria-pressed={visible}
           onClick={() => setVisible((v) => !v)}
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100/80 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100/80 disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
           aria-label={visible ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
         >
           {visible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}

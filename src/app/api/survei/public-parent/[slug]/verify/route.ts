@@ -62,23 +62,26 @@ export async function GET(
     const existingCookie = request.cookies.get(PUBLIC_PARENT_COOKIE_NAME)?.value;
     const verifiedSession = verifyPublicParentSessionToken(existingCookie, period.public_parent_slug);
 
-    return NextResponse.json({
-      period: {
-        id: period.id,
-        title: period.title,
-        academic_year_label: period.academic_year_label,
-        semester: period.semester,
-        status: period.status,
-        public_parent_slug: period.public_parent_slug,
+    return NextResponse.json(
+      {
+        period: {
+          id: period.id,
+          title: period.title,
+          academic_year_label: period.academic_year_label,
+          semester: period.semester,
+          status: period.status,
+          public_parent_slug: period.public_parent_slug,
+        },
+        classrooms: classrooms ?? [],
+        verifiedSession: verifiedSession
+          ? {
+              studentName: verifiedSession.studentName,
+              classroomName: verifiedSession.classroomName,
+            }
+          : null,
       },
-      classrooms: classrooms ?? [],
-      verifiedSession: verifiedSession
-        ? {
-            studentName: verifiedSession.studentName,
-            classroomName: verifiedSession.classroomName,
-          }
-        : null,
-    });
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch (err) {
     return apiErrorResponse(
       err,
@@ -148,19 +151,19 @@ export async function POST(
     const { classroomId, nisn } = parsed.data;
     const mainDb = createSupabaseAdminClient();
 
+    const GENERIC_MISMATCH_ERROR =
+      'Kombinasi Rombel dan NISN anak tidak ditemukan atau tidak cocok pada semester ini.';
+
     const { data: studentRow } = await mainDb
       .from('students')
       .select('id, full_name, nisn, status')
       .eq('nisn', nisn)
       .eq('status', 'AKTIF')
       .limit(1)
-      .single();
+      .maybeSingle();
 
     if (!studentRow) {
-      return NextResponse.json(
-        { error: 'Kombinasi Rombel dan NISN anak tidak ditemukan.' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: GENERIC_MISMATCH_ERROR }, { status: 404 });
     }
 
     const { data: enrollment } = await mainDb
@@ -170,13 +173,10 @@ export async function POST(
       .eq('classroom_id', classroomId)
       .eq('academic_year_id', period.academic_year_id)
       .limit(1)
-      .single();
+      .maybeSingle();
 
     if (!enrollment) {
-      return NextResponse.json(
-        { error: 'Kombinasi Rombel dan NISN anak tidak cocok pada semester ini.' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: GENERIC_MISMATCH_ERROR }, { status: 404 });
     }
 
     const clsRaw = enrollment.classrooms as
@@ -217,5 +217,24 @@ export async function POST(
       'POST /api/survei/public-parent/[slug]/verify'
     );
   }
+}
+
+/**
+ * DELETE /api/survei/public-parent/[slug]/verify
+ * Menghapus cookie sesi orang tua publik (untuk ganti anak / keluar di perangkat bersama).
+ */
+export async function DELETE() {
+  const response = NextResponse.json(
+    { cleared: true },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
+  response.cookies.set(PUBLIC_PARENT_COOKIE_NAME, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    maxAge: 0,
+    path: '/',
+  });
+  return response;
 }
 

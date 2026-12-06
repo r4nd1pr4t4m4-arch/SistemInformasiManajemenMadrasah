@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import {
   getFundingSourceLabel,
@@ -8,6 +8,18 @@ import {
   SNP_STANDARDS,
 } from '@/lib/domain/finance-terminology';
 import { DEFAULT_WITHDRAWAL_FEE_TIERS } from '@/lib/domain/tabungan-fee';
+import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
+import type { AppRole } from '@/types/database';
+
+const TRANSPARENCY_MANAGER_ROLES: AppRole[] = [
+  'SUPERADMIN',
+  'OPERATOR',
+  'KEPALA_LEMBAGA',
+  'BENDAHARA',
+  'KEPALA_TU',
+  'WAKA_HUMAS',
+];
 
 function getCurrentWibYear(): number {
   const iso = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
@@ -20,10 +32,16 @@ function getCurrentWibYear(): number {
  * Jaminan Privasi: TIDAK PERNAH mengekspos nama siswa/GTK/nasabah, NIS/NISN, nomor rekening,
  * tunggakan individu, maupun nomor rekening/QRIS pembayaran lembaga.
  */
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
+  const rateLimitRes = await enforceProxyRateLimit(request, 'pub-transparansi', {
+    ttlSeconds: 60,
+    maxRequests: 60,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitRes) return rateLimitRes;
+
   const currentYear = getCurrentWibYear();
-  const { searchParams } = new URL(request.url);
-  const requestedYear = Number(searchParams.get('year')) || currentYear;
+  const requestedYear = Number(request.nextUrl.searchParams.get('year')) || currentYear;
   const fiscalYear =
     Number.isInteger(requestedYear) && requestedYear >= 2020 && requestedYear <= 2100
       ? requestedYear
@@ -38,15 +56,31 @@ export async function GET(request: Request) {
       terminology,
       config: normalizeTransparencyConfig(null),
       institution: { name: 'Institusi Pendidikan', address: null },
+      viewer: { isAuthenticated: false, canManageTransparency: false },
     });
   }
 
   const supabase = createSupabaseAdminClient();
-  const { data: settings } = await supabase
-    .from('institution_settings')
-    .select('institution_type, education_level, name, short_name, address, finance_transparency_config')
-    .limit(1)
-    .maybeSingle();
+  const [{ data: settings, error: settingsError }, session] = await Promise.all([
+    supabase
+      .from('institution_settings')
+      .select('institution_type, education_level, name, short_name, address, finance_transparency_config')
+      .limit(1)
+      .maybeSingle(),
+    getCurrentUserWithRoles(),
+  ]);
+
+  if (settingsError) {
+    return NextResponse.json(
+      { error: 'Gagal memuat konfigurasi transparansi keuangan dari server.' },
+      { status: 500 }
+    );
+  }
+
+  const viewer = {
+    isAuthenticated: Boolean(session),
+    canManageTransparency: session ? hasAnyRole(session, TRANSPARENCY_MANAGER_ROLES) : false,
+  };
 
   const terminology = resolveFinanceTerminology(
     settings?.institution_type,
@@ -67,6 +101,7 @@ export async function GET(request: Request) {
       terminology,
       config,
       institution,
+      viewer,
     });
   }
 
@@ -99,7 +134,7 @@ export async function GET(request: Request) {
     config.show_rkam_rkas
       ? supabase
           .from('cashbook_monthly_closings')
-          .select('fiscal_year, month, funding_source, status, closed_at, verification_code')
+          .select('fiscal_year, month, status, verification_code')
           .eq('fiscal_year', fiscalYear)
           .eq('status', 'CLOSED')
           .order('month', { ascending: false })
@@ -398,16 +433,20 @@ export async function GET(request: Request) {
     };
   }
 
-  return NextResponse.json({
-    enabled: true,
-    fiscalYear,
-    availableYears,
-    terminology,
-    config,
-    institution,
-    rkamRkas,
-    komiteSpp,
-    savings,
-    philanthropy,
-  });
+  return NextResponse.json(
+    {
+      enabled: true,
+      fiscalYear,
+      availableYears,
+      terminology,
+      config,
+      institution,
+      viewer,
+      rkamRkas,
+      komiteSpp,
+      savings,
+      philanthropy,
+    },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
 }

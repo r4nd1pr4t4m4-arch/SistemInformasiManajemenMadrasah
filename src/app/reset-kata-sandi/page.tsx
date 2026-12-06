@@ -110,6 +110,7 @@ export default function ResetKataSandiPage() {
   }
 
   async function handleSendOtp() {
+    if (sendingOtp || submitting) return;
     setFeedback(null);
     setResetSuccess(false);
     const trimmedEmail = email.trim();
@@ -157,6 +158,7 @@ export default function ResetKataSandiPage() {
 
   async function handleResetSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting || sendingOtp) return;
     setFeedback(null);
     setResetSuccess(false);
 
@@ -241,12 +243,20 @@ export default function ResetKataSandiPage() {
           code: trimmedCode,
         });
         if (mfaErr) {
-          setFeedback({ type: 'error', text: `Verifikasi MFA gagal: ${mfaErr.message}` });
+          const lowerErr = mfaErr.message.toLowerCase();
+          const mfaMsg =
+            lowerErr.includes('invalid') || lowerErr.includes('totp')
+              ? 'Kode Authenticator MFA tidak valid atau sudah kedaluwarsa. Silakan periksa kembali.'
+              : 'Verifikasi MFA gagal. Silakan coba lagi.';
+          setFeedback({ type: 'error', text: mfaMsg });
           return;
         }
         const { error: updErr } = await supabase.auth.updateUser({ password: newPassword });
         if (updErr) {
-          setFeedback({ type: 'error', text: updErr.message });
+          setFeedback({
+            type: 'error',
+            text: updErr.message || 'Gagal memperbarui kata sandi.',
+          });
           return;
         }
         setNewPassword('');
@@ -269,7 +279,7 @@ export default function ResetKataSandiPage() {
   }
 
   return (
-    <div className="min-h-dvh simms-ambient flex flex-col items-center p-4 sm:p-6">
+    <div className="min-h-dvh simms-ambient flex flex-col items-center p-4 sm:p-6 overflow-x-clip">
       <div className="w-full max-w-lg my-auto space-y-4 sm:space-y-5">
         <Link
           href="/login"
@@ -364,7 +374,7 @@ export default function ResetKataSandiPage() {
                 {resetSuccess && (
                   <Link
                     href="/login"
-                    className="inline-flex items-center gap-1 font-bold text-emerald-700 hover:underline"
+                    className="min-h-[36px] inline-flex items-center gap-1 font-bold text-emerald-700 hover:underline"
                   >
                     Masuk ke Portal Sekarang →
                   </Link>
@@ -388,6 +398,8 @@ export default function ResetKataSandiPage() {
                     <input
                       id="reset-email"
                       required
+                      disabled={isBusy}
+                      maxLength={254}
                       type="email"
                       autoComplete="email"
                       inputMode="email"
@@ -399,12 +411,13 @@ export default function ResetKataSandiPage() {
                         setResendCooldown(0);
                       }}
                       placeholder="nama@lembaga.sch.id"
-                      className="w-full rounded-xl border border-slate-300/90 bg-white/95 pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 transition"
+                      className="w-full rounded-xl border border-slate-300/90 bg-white/95 pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 disabled:bg-slate-100 disabled:cursor-not-allowed transition"
                     />
                   </div>
                   <button
                     type="button"
-                    disabled={sendingOtp || !email.trim() || (otpSent && resendCooldown > 0)}
+                    aria-busy={sendingOtp || undefined}
+                    disabled={isBusy || !email.trim() || (otpSent && resendCooldown > 0)}
                     onClick={handleSendOtp}
                     className="min-h-[42px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 disabled:hover:bg-slate-900 text-white px-4 py-2.5 rounded-xl text-xs font-semibold transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                   >
@@ -444,9 +457,10 @@ export default function ResetKataSandiPage() {
                 </label>
                 <select
                   id="reset-mfa-factor"
+                  disabled={isBusy}
                   value={selectedFactorId}
                   onChange={(e) => setSelectedFactorId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300/90 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 transition"
+                  className="w-full min-h-[44px] rounded-xl border border-slate-300/90 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 disabled:bg-slate-100 disabled:cursor-not-allowed transition"
                 >
                   {factors.map((factor, idx) => (
                     <option key={factor.id} value={factor.id}>
@@ -479,6 +493,7 @@ export default function ResetKataSandiPage() {
                 <input
                   id="reset-verification-code"
                   required
+                  disabled={isBusy}
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
@@ -488,7 +503,7 @@ export default function ResetKataSandiPage() {
                     setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))
                   }
                   placeholder="000000"
-                  className="w-full rounded-xl border border-slate-300/90 bg-white/95 px-3.5 py-2.5 text-sm font-mono tracking-widest text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 transition"
+                  className="w-full rounded-xl border border-slate-300/90 bg-white/95 px-3.5 py-2.5 text-sm font-mono tracking-widest text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 disabled:bg-slate-100 disabled:cursor-not-allowed transition"
                 />
               </div>
             )}
@@ -498,6 +513,8 @@ export default function ResetKataSandiPage() {
               label="Kata Sandi Baru"
               value={newPassword}
               onChange={setNewPassword}
+              disabled={submitting}
+              maxLength={128}
               placeholder="Minimal 8 karakter kuat"
               showStrength={true}
               userName={sessionUserName}
@@ -510,6 +527,8 @@ export default function ResetKataSandiPage() {
                 label="Konfirmasi Kata Sandi Baru"
                 value={confirmPassword}
                 onChange={setConfirmPassword}
+                disabled={submitting}
+                maxLength={128}
                 placeholder="Ulangi kata sandi baru"
                 autoComplete="new-password"
               />
@@ -539,7 +558,9 @@ export default function ResetKataSandiPage() {
               aria-busy={submitting || undefined}
               disabled={
                 isBusy ||
+                (method === 'otp' && !email.trim()) ||
                 (method === 'mfa' && factors.length === 0) ||
+                verificationCode.trim().length !== 6 ||
                 !newPassword.trim() ||
                 !confirmPassword.trim()
               }

@@ -24,9 +24,8 @@ interface VerifyPageData {
     academic_year_label: string;
     semester: string;
     status: string;
-    public_parent_slug: string;
   };
-  classrooms: Array<{ id: string; name: string; grade_level: string }>;
+  classrooms: Array<{ id: string; name: string }>;
   verifiedSession: { studentName: string; classroomName: string } | null;
 }
 
@@ -61,11 +60,12 @@ export default function PublicParentSurveyPage() {
   const [classroomId, setClassroomId] = useState('');
   const [nisn, setNisn] = useState('');
   const [verifying, setVerifying] = useState(false);
+  const [switchingChild, setSwitchingChild] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const loadSurveyForm = useCallback(
-    async (signal?: AbortSignal): Promise<{ ok: boolean; error?: string }> => {
+    async (signal?: AbortSignal): Promise<{ ok: boolean; status?: number; error?: string }> => {
       try {
         const res = await fetch(
           `/api/survei/public-parent/${encodeURIComponent(slug)}/submit`,
@@ -75,6 +75,7 @@ export default function PublicParentSurveyPage() {
         if (!res.ok) {
           return {
             ok: false,
+            status: res.status,
             error:
               json?.error ||
               'Gagal memuat formulir survei. Pastikan cookie browser aktif lalu coba verifikasi ulang.',
@@ -83,7 +84,7 @@ export default function PublicParentSurveyPage() {
         if (!signal?.aborted) {
           setSurveyData(json as PublicSurveyData);
         }
-        return { ok: true };
+        return { ok: true, status: res.status };
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
           return { ok: false };
@@ -130,7 +131,15 @@ export default function PublicParentSurveyPage() {
           setError(null);
         }
         if (parsed.verifiedSession && parsed.period.status === 'OPEN') {
-          await loadSurveyForm(controller.signal);
+          const loaded = await loadSurveyForm(controller.signal);
+          if (!loaded.ok && !controller.signal.aborted) {
+            setSurveyData(null);
+            if (loaded.status === 401 && loaded.error) {
+              setVerifyError(loaded.error);
+            }
+          }
+        } else if (!controller.signal.aborted) {
+          setSurveyData(null);
         }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
@@ -207,12 +216,24 @@ export default function PublicParentSurveyPage() {
     }
   }
 
-  function handleSwitchChild() {
-    setSurveyData(null);
-    setVerifyError(null);
-    setNisn('');
-    if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+  async function handleSwitchChild() {
+    if (switchingChild) return;
+    setSwitchingChild(true);
+    try {
+      await fetch(`/api/survei/public-parent/${encodeURIComponent(slug)}/verify`, {
+        method: 'DELETE',
+        cache: 'no-store',
+      }).catch(() => {});
+    } finally {
+      setSurveyData(null);
+      setVerifyData((prev) => (prev ? { ...prev, verifiedSession: null } : prev));
+      setVerifyError(null);
+      setClassroomId('');
+      setNisn('');
+      setSwitchingChild(false);
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }
   }
 
@@ -243,7 +264,7 @@ export default function PublicParentSurveyPage() {
   }, [surveyData]);
 
   return (
-    <div className="min-h-screen min-w-0 max-w-full overflow-x-hidden bg-slate-50 px-3 py-6 sm:px-4 sm:py-8">
+    <div className="min-h-screen min-w-0 max-w-full overflow-x-clip bg-slate-50 px-3 py-6 sm:px-4 sm:py-8">
       <div className="mx-auto w-full max-w-5xl min-w-0">
         {loading ? (
           <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white px-6 py-16 text-center text-sm text-slate-500 shadow-sm">
@@ -328,11 +349,17 @@ export default function PublicParentSurveyPage() {
               </div>
               <button
                 type="button"
-                onClick={handleSwitchChild}
-                className="inline-flex min-h-[40px] w-full sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 transition"
+                disabled={switchingChild}
+                aria-busy={switchingChild || undefined}
+                onClick={() => void handleSwitchChild()}
+                className="inline-flex min-h-[40px] w-full sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-60 transition"
               >
-                <Users className="h-3.5 w-3.5" />
-                Isi untuk Anak Lain
+                {switchingChild ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Users className="h-3.5 w-3.5" />
+                )}
+                {switchingChild ? 'Mengakhiri Sesi...' : 'Isi untuk Anak Lain'}
               </button>
             </div>
 
@@ -358,6 +385,9 @@ export default function PublicParentSurveyPage() {
                   const json = await res.json().catch(() => ({}));
                   if (res.status === 401) {
                     setSurveyData(null);
+                    setVerifyData((prev) =>
+                      prev ? { ...prev, verifiedSession: null } : prev
+                    );
                     setVerifyError(
                       json?.error ||
                         'Sesi verifikasi berakhir. Silakan verifikasi Rombel & NISN anak kembali.'
@@ -367,6 +397,22 @@ export default function PublicParentSurveyPage() {
                       error:
                         json?.error ||
                         'Sesi verifikasi berakhir. Silakan verifikasi ulang.',
+                    };
+                  }
+                  if (res.status === 403) {
+                    void loadInitial(true);
+                    return {
+                      ok: false,
+                      error:
+                        json?.error || 'Periode survei ini saat ini sedang ditutup.',
+                    };
+                  }
+                  if (res.status === 429) {
+                    return {
+                      ok: false,
+                      error:
+                        json?.error ||
+                        'Terlalu banyak pengiriman dalam waktu singkat. Tunggu sebentar lalu coba lagi.',
                     };
                   }
                   if (!res.ok) {
