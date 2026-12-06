@@ -4,7 +4,7 @@ import { decimalNumber } from '@/lib/validation/decimal-schema';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { verifyGeofence } from '@/lib/domain/geofence';
 import { calculateLateJtm, getWibTodayDateString } from '@/lib/domain/jtm-late-penalty';
-import { requireApiRoles, ROLE_GROUPS } from '@/lib/auth/api-guard';
+import { requireApiRoles, PERMISSIONS, ROLE_GROUPS } from '@/lib/auth/api-guard';
 import { hasAnyRole } from '@/lib/auth/session';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { notifyStudentFamilyEvent } from '@/lib/notifications/event-hooks';
@@ -15,10 +15,12 @@ const StudentAttendanceSchema = z.object({
   student_id: z.string().uuid(),
   classroom_id: z.string().uuid(),
   schedule_id: z.string().uuid().optional().nullable(),
-  attendance_date: z.string().optional(),
+  attendance_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal tidak valid.').optional(),
   status: z.enum(['HADIR', 'SAKIT', 'IZIN', 'ALPA']),
-  notes: z.string().optional().nullable(),
+  notes: z.string().trim().max(300).optional().nullable(),
 });
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' };
 
 const TeacherAttendanceSchema = z.object({
   action: z.literal('TEACHER_ATTENDANCE'),
@@ -28,27 +30,27 @@ const TeacherAttendanceSchema = z.object({
   delegation_id: z.string().uuid().optional().nullable(),
   exam_supervisor_id: z.string().uuid().optional().nullable(),
   exam_committee_id: z.string().uuid().optional().nullable(),
-  latitude: z.number().optional().nullable(),
-  longitude: z.number().optional().nullable(),
-  notes: z.string().optional().nullable(),
+  latitude: z.number().finite().min(-90).max(90).optional().nullable(),
+  longitude: z.number().finite().min(-180).max(180).optional().nullable(),
+  notes: z.string().trim().max(500).optional().nullable(),
 });
 
 const SubmitJournalSchema = z.object({
   action: z.literal('SUBMIT_JOURNAL'),
   session_confirmation_id: z.string().uuid().optional().nullable(),
   attendance_id: z.string().uuid().optional().nullable(),
-  topic: z.string().min(3, 'Topik/materi pembelajaran minimal 3 karakter.'),
-  learning_activities: z.string().optional().nullable(),
-  present_students_count: z.number().min(0).default(0),
-  absent_students_count: z.number().min(0).default(0),
-  student_attendance_notes: z.string().optional().nullable(),
-  jtm_fallback: z.number().min(1).max(12).optional().default(2),
+  topic: z.string().trim().min(3, 'Topik/materi pembelajaran minimal 3 karakter.').max(300),
+  learning_activities: z.string().trim().max(2000).optional().nullable(),
+  present_students_count: z.number().int().min(0).max(500).default(0),
+  absent_students_count: z.number().int().min(0).max(500).default(0),
+  student_attendance_notes: z.string().trim().max(1000).optional().nullable(),
+  jtm_fallback: z.number().int().min(1).max(12).optional().default(2),
 });
 
 const ConfirmScheduleSessionSchema = z.object({
   action: z.literal('CONFIRM_SCHEDULE_SESSION'),
   session_type: z.enum(['MENGAJAR', 'PENGAWAS_UJIAN']),
-  session_date: z.string(),
+  session_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal tidak valid.'),
   teacher_id: z.string().uuid(),
   schedule_id: z.string().uuid().optional().nullable(),
   delegation_id: z.string().uuid().optional().nullable(),
@@ -57,7 +59,7 @@ const ConfirmScheduleSessionSchema = z.object({
   committee_attendance_id: z.string().uuid().optional().nullable(),
   approved_jtm: decimalNumber({ min: 0, max: 24, maxDecimals: 2, label: 'JTM disetujui' }).optional().nullable(),
   diff_recipient_teacher_id: z.string().uuid().optional().nullable(),
-  diff_reason: z.string().optional().nullable(),
+  diff_reason: z.string().trim().max(300).optional().nullable(),
 });
 
 const ConfirmAttendanceSchema = z.object({
@@ -68,23 +70,25 @@ const ConfirmAttendanceSchema = z.object({
   committee_attendance_id: z.string().uuid().optional().nullable(),
   approved_jtm: decimalNumber({ min: 0, max: 24, maxDecimals: 2, label: 'JTM disetujui' }).optional().nullable(),
   diff_recipient_teacher_id: z.string().uuid().optional().nullable(),
-  diff_reason: z.string().optional().nullable(),
+  diff_reason: z.string().trim().max(300).optional().nullable(),
 });
 
 const SubmitPicketReportSchema = z.object({
   action: z.literal('SUBMIT_PICKET_REPORT'),
   attendance_id: z.string().uuid(),
-  summary: z.string().min(5, 'Ringkasan laporan piket minimal 5 karakter.'),
-  late_students_notes: z.string().optional().nullable(),
-  teacher_substitution_notes: z.string().optional().nullable(),
-  incidents: z.string().optional().nullable(),
+  summary: z.string().trim().min(5, 'Ringkasan laporan piket minimal 5 karakter.').max(2000),
+  late_students_notes: z.string().trim().max(1000).optional().nullable(),
+  teacher_substitution_notes: z.string().trim().max(1000).optional().nullable(),
+  incidents: z.string().trim().max(1000).optional().nullable(),
 });
+
+const STRICT_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 const SetAttendanceTimesSchema = z.object({
   action: z.literal('SET_ATTENDANCE_TIMES'),
   attendance_id: z.string().uuid(),
-  check_in_hhmm: z.string().regex(/^\d{2}:\d{2}$/, 'Format jam masuk harus HH:MM.'),
-  check_out_hhmm: z.string().regex(/^\d{2}:\d{2}$/, 'Format jam pulang harus HH:MM.'),
+  check_in_hhmm: z.string().regex(STRICT_HHMM_REGEX, 'Format jam masuk harus HH:MM (00:00–23:59).'),
+  check_out_hhmm: z.string().regex(STRICT_HHMM_REGEX, 'Format jam pulang harus HH:MM (00:00–23:59).'),
   picket_attendance_id: z.string().uuid().optional().nullable(),
   committee_attendance_id: z.string().uuid().optional().nullable(),
 });
@@ -92,9 +96,9 @@ const SetAttendanceTimesSchema = z.object({
 const CreateShortLeaveSchema = z.object({
   action: z.literal('CREATE_SHORT_LEAVE'),
   attendance_id: z.string().uuid(),
-  leave_start_time: z.string().regex(/^\d{2}:\d{2}$/, 'Format jam mulai izin harus HH:MM.'),
-  leave_end_time: z.string().regex(/^\d{2}:\d{2}$/, 'Format jam selesai izin harus HH:MM.'),
-  reason: z.string().optional().nullable(),
+  leave_start_time: z.string().regex(STRICT_HHMM_REGEX, 'Format jam mulai izin harus HH:MM (00:00–23:59).'),
+  leave_end_time: z.string().regex(STRICT_HHMM_REGEX, 'Format jam selesai izin harus HH:MM (00:00–23:59).'),
+  reason: z.string().trim().max(300).optional().nullable(),
   picket_attendance_id: z.string().uuid().optional().nullable(),
   committee_attendance_id: z.string().uuid().optional().nullable(),
 });
@@ -102,13 +106,13 @@ const CreateShortLeaveSchema = z.object({
 const DelegationSchema = z.object({
   action: z.literal('CREATE_DELEGATION'),
   picket_attendance_id: z.string().uuid(),
-  delegation_date: z.string(),
+  delegation_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal tugas tidak valid.'),
   delegation_type: z.enum(['MENGAJAR', 'PIKET']).default('MENGAJAR'),
   original_teacher_id: z.string().uuid(),
   substitute_teacher_id: z.string().uuid(),
   schedule_id: z.string().uuid().optional().nullable(),
   jtm_transferred: decimalNumber({ min: 0.01, max: 12, maxDecimals: 2, label: 'JTM delegasi' }).default(2),
-  reason: z.string().optional().nullable(),
+  reason: z.string().trim().max(300).optional().nullable(),
 });
 
 export async function GET() {
@@ -118,23 +122,26 @@ export async function GET() {
   const canAdminConfirm = hasAnyRole(guard.session, ROLE_GROUPS.ADMIN_CONFIRM);
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({
-      studentAttendances: [],
-      teacherAttendances: [],
-      delegations: [],
-      journals: [],
-      picketReports: [],
-      shortLeaves: [],
-      sessionConfirmations: [],
-      schedules: [],
-      students: [],
-      classrooms: [],
-      examSupervisors: [],
-      examCommittees: [],
-      todayDate: getWibTodayDateString(),
-      geofenceConfig: { enabled: true, latitude: -6.2, longitude: 106.816666, radiusMeters: 100 },
-      canAdminConfirm,
-    });
+    return NextResponse.json(
+      {
+        studentAttendances: [],
+        teacherAttendances: [],
+        delegations: [],
+        journals: [],
+        picketReports: [],
+        shortLeaves: [],
+        sessionConfirmations: [],
+        schedules: [],
+        students: [],
+        classrooms: [],
+        examSupervisors: [],
+        examCommittees: [],
+        todayDate: getWibTodayDateString(),
+        geofenceConfig: { enabled: true, latitude: -6.2, longitude: 106.816666, radiusMeters: 100 },
+        canAdminConfirm,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const supabase = createSupabaseAdminClient();
@@ -238,29 +245,32 @@ export async function GET() {
 
   if (!isGlobalPresensiViewer) {
     if (!ta?.teacherId) {
-      return NextResponse.json({
-        studentAttendances: [],
-        teacherAttendances: [],
-        delegations: [],
-        journals: [],
-        picketReports: [],
-        shortLeaves: [],
-        sessionConfirmations: [],
-        schedules: [],
-        students: [],
-        classrooms: [],
-        enrollments: [],
-        examSupervisors: [],
-        examCommittees: [],
-        todayDate: getWibTodayDateString(),
-        geofenceConfig: {
-          enabled: settings?.geofence_enabled ?? true,
-          latitude: settings?.geofence_lat ?? -6.2,
-          longitude: settings?.geofence_lng ?? 106.816666,
-          radiusMeters: settings?.geofence_radius_meters ?? 100,
+      return NextResponse.json(
+        {
+          studentAttendances: [],
+          teacherAttendances: [],
+          delegations: [],
+          journals: [],
+          picketReports: [],
+          shortLeaves: [],
+          sessionConfirmations: [],
+          schedules: [],
+          students: [],
+          classrooms: [],
+          enrollments: [],
+          examSupervisors: [],
+          examCommittees: [],
+          todayDate: getWibTodayDateString(),
+          geofenceConfig: {
+            enabled: settings?.geofence_enabled ?? true,
+            latitude: settings?.geofence_lat ?? -6.2,
+            longitude: settings?.geofence_lng ?? 106.816666,
+            radiusMeters: settings?.geofence_radius_meters ?? 100,
+          },
+          canAdminConfirm,
         },
-        canAdminConfirm,
-      });
+        { headers: NO_STORE_HEADERS }
+      );
     }
     const myTeacherId = ta.teacherId;
     const allowedClassIds = new Set([
@@ -320,20 +330,49 @@ export async function GET() {
       ? examCommittees || []
       : (examCommittees || []).filter((ec) => ec.teacher_id === myTeacherId);
 
-    return NextResponse.json({
-      studentAttendances: scopedStudentAtt,
-      teacherAttendances: scopedTeacherAtt,
-      delegations: scopedDelegations,
-      journals: scopedJournals,
-      picketReports: scopedPicketReports,
-      shortLeaves: scopedShortLeaves,
-      sessionConfirmations: scopedSessionConfirmations,
-      schedules: scopedSchedules,
-      students: scopedStudents,
-      classrooms: scopedClassrooms,
-      enrollments: scopedEnrollments,
-      examSupervisors: scopedExamSupervisors,
-      examCommittees: scopedExamCommittees,
+    return NextResponse.json(
+      {
+        studentAttendances: scopedStudentAtt,
+        teacherAttendances: scopedTeacherAtt,
+        delegations: scopedDelegations,
+        journals: scopedJournals,
+        picketReports: scopedPicketReports,
+        shortLeaves: scopedShortLeaves,
+        sessionConfirmations: scopedSessionConfirmations,
+        schedules: scopedSchedules,
+        students: scopedStudents,
+        classrooms: scopedClassrooms,
+        enrollments: scopedEnrollments,
+        examSupervisors: scopedExamSupervisors,
+        examCommittees: scopedExamCommittees,
+        todayDate: getWibTodayDateString(),
+        geofenceConfig: {
+          enabled: settings?.geofence_enabled ?? true,
+          latitude: settings?.geofence_lat ?? -6.2,
+          longitude: settings?.geofence_lng ?? 106.816666,
+          radiusMeters: settings?.geofence_radius_meters ?? 100,
+        },
+        canAdminConfirm,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
+  }
+
+  return NextResponse.json(
+    {
+      studentAttendances: studentAtt || [],
+      teacherAttendances: teacherAtt || [],
+      delegations: delegations || [],
+      journals: journals || [],
+      picketReports: picketReports || [],
+      shortLeaves: shortLeaves || [],
+      sessionConfirmations: sessionConfirmations || [],
+      schedules: schedules || [],
+      students: students || [],
+      classrooms: classrooms || [],
+      enrollments: enrollments || [],
+      examSupervisors: examSupervisors || [],
+      examCommittees: examCommittees || [],
       todayDate: getWibTodayDateString(),
       geofenceConfig: {
         enabled: settings?.geofence_enabled ?? true,
@@ -342,32 +381,9 @@ export async function GET() {
         radiusMeters: settings?.geofence_radius_meters ?? 100,
       },
       canAdminConfirm,
-    });
-  }
-
-  return NextResponse.json({
-    studentAttendances: studentAtt || [],
-    teacherAttendances: teacherAtt || [],
-    delegations: delegations || [],
-    journals: journals || [],
-    picketReports: picketReports || [],
-    shortLeaves: shortLeaves || [],
-    sessionConfirmations: sessionConfirmations || [],
-    schedules: schedules || [],
-    students: students || [],
-    classrooms: classrooms || [],
-    enrollments: enrollments || [],
-    examSupervisors: examSupervisors || [],
-    examCommittees: examCommittees || [],
-    todayDate: getWibTodayDateString(),
-    geofenceConfig: {
-      enabled: settings?.geofence_enabled ?? true,
-      latitude: settings?.geofence_lat ?? -6.2,
-      longitude: settings?.geofence_lng ?? 106.816666,
-      radiusMeters: settings?.geofence_radius_meters ?? 100,
     },
-    canAdminConfirm,
-  });
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(request: Request) {
@@ -404,9 +420,11 @@ export async function POST(request: Request) {
         notes,
       } = parsed.data;
 
+      const isAdminActor = hasAnyRole(guard.session, ROLE_GROUPS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
       const { data: picketAtt } = await supabase
         .from('teacher_attendances')
-        .select('id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
+        .select('id, teacher_id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
         .eq('id', picket_attendance_id)
         .maybeSingle();
 
@@ -420,6 +438,15 @@ export async function POST(request: Request) {
           {
             error:
               'Hanya Guru Piket / Guru Piket Pengganti yang kehadirannya sudah dikonfirmasi Admin yang dapat melakukan absensi siswa.',
+          },
+          { status: 403 }
+        );
+      }
+      if (!isAdminActor && (!actorTeacherId || picketAtt.teacher_id !== actorTeacherId)) {
+        return NextResponse.json(
+          {
+            error:
+              'Hanya Admin atau Guru Piket pemilik presensi tersebut yang dapat mencatat absensi siswa.',
           },
           { status: 403 }
         );
@@ -464,10 +491,11 @@ export async function POST(request: Request) {
             z.object({
               student_id: z.string().uuid(),
               status: z.enum(['HADIR', 'SAKIT', 'IZIN', 'ALPA']),
-              notes: z.string().optional().nullable(),
+              notes: z.string().trim().max(300).optional().nullable(),
             })
           )
-          .min(1),
+          .min(1)
+          .max(200),
       });
 
       const parsed = schema.safeParse(body);
@@ -479,9 +507,11 @@ export async function POST(request: Request) {
       }
 
       const { picket_attendance_id, classroom_id, attendance_date, records } = parsed.data;
+      const isAdminActor = hasAnyRole(guard.session, ROLE_GROUPS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
       const { data: picketAtt } = await supabase
         .from('teacher_attendances')
-        .select('id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
+        .select('id, teacher_id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
         .eq('id', picket_attendance_id)
         .maybeSingle();
 
@@ -495,6 +525,15 @@ export async function POST(request: Request) {
           {
             error:
               'Hanya Guru Piket / Guru Piket Pengganti yang kehadirannya sudah dikonfirmasi Admin yang dapat melakukan absensi siswa.',
+          },
+          { status: 403 }
+        );
+      }
+      if (!isAdminActor && (!actorTeacherId || picketAtt.teacher_id !== actorTeacherId)) {
+        return NextResponse.json(
+          {
+            error:
+              'Hanya Admin atau Guru Piket pemilik presensi tersebut yang dapat mencatat absensi siswa.',
           },
           { status: 403 }
         );
@@ -638,6 +677,12 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'TEACHER_ATTENDANCE') {
+      if (!hasAnyRole(guard.session, PERMISSIONS.PRESENSI_SUBMIT)) {
+        return NextResponse.json(
+          { error: 'Peran akun Anda tidak memiliki izin mencatat presensi guru.' },
+          { status: 403 }
+        );
+      }
       const parsed = TeacherAttendanceSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json({ error: 'Data presensi guru tidak valid.' }, { status: 400 });
@@ -781,6 +826,12 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'SUBMIT_JOURNAL') {
+      if (!hasAnyRole(guard.session, PERMISSIONS.PRESENSI_SUBMIT)) {
+        return NextResponse.json(
+          { error: 'Peran akun Anda tidak memiliki izin mengisi jurnal pembelajaran.' },
+          { status: 403 }
+        );
+      }
       const parsed = SubmitJournalSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
@@ -859,7 +910,7 @@ export async function POST(request: Request) {
 
         if (journalErr || !journal) {
           return NextResponse.json(
-            { error: journalErr?.message || 'Gagal menyimpan jurnal pembelajaran.' },
+            { error: sanitizeApiError(journalErr, 'Gagal menyimpan jurnal pembelajaran.') },
             { status: 500 }
           );
         }
@@ -984,7 +1035,7 @@ export async function POST(request: Request) {
 
       if (journalErr || !journal) {
         return NextResponse.json(
-          { error: journalErr?.message || 'Gagal menyimpan jurnal pembelajaran.' },
+          { error: sanitizeApiError(journalErr, 'Gagal menyimpan jurnal pembelajaran.') },
           { status: 500 }
         );
       }
@@ -1011,13 +1062,19 @@ export async function POST(request: Request) {
       const { data: att } = await supabase
         .from('teacher_attendances')
         .select(
-          'id, teacher_id, attendance_type, attendance_date, schedule_id, delegation_id, exam_supervisor_id, exam_committee_id, picket_schedule_id, is_within_geofence'
+          'id, teacher_id, attendance_type, attendance_date, schedule_id, delegation_id, exam_supervisor_id, exam_committee_id, picket_schedule_id, is_within_geofence, admin_confirmed'
         )
         .eq('id', parsed.data.attendance_id)
         .single();
 
       if (!att) {
         return NextResponse.json({ error: 'Data presensi tidak ditemukan.' }, { status: 404 });
+      }
+      if (att.admin_confirmed) {
+        return NextResponse.json(
+          { error: 'Kehadiran presensi ini sudah pernah dikonfirmasi.' },
+          { status: 400 }
+        );
       }
       if (!['PIKET', 'PANITIA_UJIAN', 'MENGAJAR', 'PENGAWAS_UJIAN'].includes(att.attendance_type)) {
         return NextResponse.json(
@@ -1033,6 +1090,7 @@ export async function POST(request: Request) {
       }
 
       const isAdmin = hasAnyRole(guard.session, ROLE_GROUPS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
       let confirmedByRole: 'ADMIN' | 'GURU_PIKET' | 'PANITIA_UJIAN' = 'ADMIN';
       let confirmedByAttendanceId: string | null = null;
 
@@ -1047,7 +1105,7 @@ export async function POST(request: Request) {
         if (parsed.data.picket_attendance_id) {
           const { data: picketAtt } = await supabase
             .from('teacher_attendances')
-            .select('id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
+            .select('id, teacher_id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
             .eq('id', parsed.data.picket_attendance_id)
             .maybeSingle();
 
@@ -1062,6 +1120,15 @@ export async function POST(request: Request) {
               {
                 error:
                   'Guru Piket / Piket Pengganti belum dikonfirmasi Admin pada tanggal mengajar tersebut.',
+              },
+              { status: 403 }
+            );
+          }
+          if (!isAdmin && (!actorTeacherId || picketAtt.teacher_id !== actorTeacherId)) {
+            return NextResponse.json(
+              {
+                error:
+                  'Anda hanya dapat menggunakan presensi Guru Piket milik akun GTK Anda sendiri.',
               },
               { status: 403 }
             );
@@ -1081,7 +1148,7 @@ export async function POST(request: Request) {
         if (parsed.data.committee_attendance_id) {
           const { data: comAtt } = await supabase
             .from('teacher_attendances')
-            .select('id, attendance_type, is_within_geofence, admin_confirmed')
+            .select('id, teacher_id, attendance_type, is_within_geofence, admin_confirmed')
             .eq('id', parsed.data.committee_attendance_id)
             .maybeSingle();
 
@@ -1095,6 +1162,15 @@ export async function POST(request: Request) {
               {
                 error:
                   'Panitia Ujian / Panitia Pengganti belum dikonfirmasi Admin.',
+              },
+              { status: 403 }
+            );
+          }
+          if (!isAdmin && (!actorTeacherId || comAtt.teacher_id !== actorTeacherId)) {
+            return NextResponse.json(
+              {
+                error:
+                  'Anda hanya dapat menggunakan presensi Panitia Ujian milik akun GTK Anda sendiri.',
               },
               { status: 403 }
             );
@@ -1328,6 +1404,12 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'SUBMIT_PICKET_REPORT') {
+      if (!hasAnyRole(guard.session, PERMISSIONS.PRESENSI_SUBMIT)) {
+        return NextResponse.json(
+          { error: 'Peran akun Anda tidak memiliki izin mengisi Laporan Harian Piket.' },
+          { status: 403 }
+        );
+      }
       const parsed = SubmitPicketReportSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
@@ -1395,7 +1477,7 @@ export async function POST(request: Request) {
 
       if (repErr || !report) {
         return NextResponse.json(
-          { error: repErr?.message || 'Gagal menyimpan Laporan Harian Piket.' },
+          { error: sanitizeApiError(repErr, 'Gagal menyimpan Laporan Harian Piket.') },
           { status: 500 }
         );
       }
@@ -1439,6 +1521,7 @@ export async function POST(request: Request) {
       }
 
       const isAdmin = hasAnyRole(guard.session, ROLE_GROUPS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
       let actorRole: 'ADMIN' | 'GURU_PIKET' | 'PANITIA_UJIAN' = 'ADMIN';
 
       // Khusus jam masuk & pulang Guru Piket / Panitia Ujian wajib diisi manual oleh Admin
@@ -1456,7 +1539,7 @@ export async function POST(request: Request) {
         if (d.picket_attendance_id) {
           const { data: picketAtt } = await supabase
             .from('teacher_attendances')
-            .select('id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
+            .select('id, teacher_id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
             .eq('id', d.picket_attendance_id)
             .maybeSingle();
 
@@ -1472,11 +1555,20 @@ export async function POST(request: Request) {
               { status: 403 }
             );
           }
+          if (!isAdmin && (!actorTeacherId || picketAtt.teacher_id !== actorTeacherId)) {
+            return NextResponse.json(
+              {
+                error:
+                  'Anda hanya dapat menggunakan presensi Guru Piket milik akun GTK Anda sendiri.',
+              },
+              { status: 403 }
+            );
+          }
           actorRole = 'GURU_PIKET';
         } else if (d.committee_attendance_id) {
           const { data: comAtt } = await supabase
             .from('teacher_attendances')
-            .select('id, attendance_type, is_within_geofence, admin_confirmed')
+            .select('id, teacher_id, attendance_type, is_within_geofence, admin_confirmed')
             .eq('id', d.committee_attendance_id)
             .maybeSingle();
 
@@ -1488,6 +1580,15 @@ export async function POST(request: Request) {
           ) {
             return NextResponse.json(
               { error: 'Presensi Panitia Ujian belum dikonfirmasi Admin.' },
+              { status: 403 }
+            );
+          }
+          if (!isAdmin && (!actorTeacherId || comAtt.teacher_id !== actorTeacherId)) {
+            return NextResponse.json(
+              {
+                error:
+                  'Anda hanya dapat menggunakan presensi Panitia Ujian milik akun GTK Anda sendiri.',
+              },
               { status: 403 }
             );
           }
@@ -1520,7 +1621,7 @@ export async function POST(request: Request) {
 
       if (updErr || !updated) {
         return NextResponse.json(
-          { error: updErr?.message || 'Gagal menyimpan jam masuk & pulang.' },
+          { error: sanitizeApiError(updErr, 'Gagal menyimpan jam masuk & pulang.') },
           { status: 500 }
         );
       }
@@ -1561,13 +1662,14 @@ export async function POST(request: Request) {
       }
 
       const isAdmin = hasAnyRole(guard.session, ROLE_GROUPS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
       let recordedByRole: 'ADMIN' | 'GURU_PIKET' | 'PANITIA_UJIAN' = 'ADMIN';
       let recordedByAttendanceId: string | null = null;
 
       if (d.picket_attendance_id) {
         const { data: picketAtt } = await supabase
           .from('teacher_attendances')
-          .select('id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
+          .select('id, teacher_id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
           .eq('id', d.picket_attendance_id)
           .maybeSingle();
 
@@ -1583,12 +1685,21 @@ export async function POST(request: Request) {
             { status: 403 }
           );
         }
+        if (!isAdmin && (!actorTeacherId || picketAtt.teacher_id !== actorTeacherId)) {
+          return NextResponse.json(
+            {
+              error:
+                'Anda hanya dapat menggunakan presensi Guru Piket milik akun GTK Anda sendiri.',
+            },
+            { status: 403 }
+          );
+        }
         recordedByRole = 'GURU_PIKET';
         recordedByAttendanceId = picketAtt.id;
       } else if (d.committee_attendance_id) {
         const { data: comAtt } = await supabase
           .from('teacher_attendances')
-          .select('id, attendance_type, is_within_geofence, admin_confirmed')
+          .select('id, teacher_id, attendance_type, is_within_geofence, admin_confirmed')
           .eq('id', d.committee_attendance_id)
           .maybeSingle();
 
@@ -1600,6 +1711,15 @@ export async function POST(request: Request) {
         ) {
           return NextResponse.json(
             { error: 'Presensi Panitia Ujian belum dikonfirmasi Admin.' },
+            { status: 403 }
+          );
+        }
+        if (!isAdmin && (!actorTeacherId || comAtt.teacher_id !== actorTeacherId)) {
+          return NextResponse.json(
+            {
+              error:
+                'Anda hanya dapat menggunakan presensi Panitia Ujian milik akun GTK Anda sendiri.',
+            },
             { status: 403 }
           );
         }
@@ -1634,7 +1754,7 @@ export async function POST(request: Request) {
 
       if (lvErr || !leave) {
         return NextResponse.json(
-          { error: lvErr?.message || 'Gagal mencatat izin keluar sebentar.' },
+          { error: sanitizeApiError(lvErr, 'Gagal mencatat izin keluar sebentar.') },
           { status: 500 }
         );
       }
@@ -1649,6 +1769,7 @@ export async function POST(request: Request) {
 
       const d = parsed.data;
       const isAdmin = hasAnyRole(guard.session, ROLE_GROUPS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
       let confirmedByRole: 'ADMIN' | 'GURU_PIKET' | 'PANITIA_UJIAN' = 'ADMIN';
       let confirmedByAttendanceId: string | null = null;
 
@@ -1688,7 +1809,7 @@ export async function POST(request: Request) {
 
           if (autoAttErr || !autoAtt) {
             return NextResponse.json(
-              { error: autoAttErr?.message || 'Gagal membuat catatan presensi pengawas.' },
+              { error: sanitizeApiError(autoAttErr, 'Gagal membuat catatan presensi pengawas.') },
               { status: 500 }
             );
           }
@@ -1708,7 +1829,7 @@ export async function POST(request: Request) {
         if (d.picket_attendance_id) {
           const { data: picketAtt } = await supabase
             .from('teacher_attendances')
-            .select('id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
+            .select('id, teacher_id, attendance_type, attendance_date, is_within_geofence, admin_confirmed')
             .eq('id', d.picket_attendance_id)
             .maybeSingle();
 
@@ -1723,6 +1844,15 @@ export async function POST(request: Request) {
               {
                 error:
                   'Guru Piket / Piket Pengganti belum dikonfirmasi Admin pada tanggal mengajar tersebut.',
+              },
+              { status: 403 }
+            );
+          }
+          if (!isAdmin && (!actorTeacherId || picketAtt.teacher_id !== actorTeacherId)) {
+            return NextResponse.json(
+              {
+                error:
+                  'Anda hanya dapat menggunakan presensi Guru Piket milik akun GTK Anda sendiri.',
               },
               { status: 403 }
             );
@@ -1742,7 +1872,7 @@ export async function POST(request: Request) {
         if (d.committee_attendance_id) {
           const { data: comAtt } = await supabase
             .from('teacher_attendances')
-            .select('id, attendance_type, is_within_geofence, admin_confirmed')
+            .select('id, teacher_id, attendance_type, is_within_geofence, admin_confirmed')
             .eq('id', d.committee_attendance_id)
             .maybeSingle();
 
@@ -1754,6 +1884,15 @@ export async function POST(request: Request) {
           ) {
             return NextResponse.json(
               { error: 'Panitia Ujian / Panitia Pengganti belum dikonfirmasi Admin.' },
+              { status: 403 }
+            );
+          }
+          if (!isAdmin && (!actorTeacherId || comAtt.teacher_id !== actorTeacherId)) {
+            return NextResponse.json(
+              {
+                error:
+                  'Anda hanya dapat menggunakan presensi Panitia Ujian milik akun GTK Anda sendiri.',
+              },
               { status: 403 }
             );
           }
@@ -1890,10 +2029,12 @@ export async function POST(request: Request) {
         );
       }
 
-      // Verifikasi presensi Guru Piket sudah dikonfirmasi Admin
+      // Verifikasi presensi Guru Piket sudah dikonfirmasi Admin dan milik pemanggil (atau pemanggil adalah Admin)
+      const isAdminActor = hasAnyRole(guard.session, ROLE_GROUPS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
       const { data: picketAtt } = await supabase
         .from('teacher_attendances')
-        .select('id, attendance_type, is_within_geofence, admin_confirmed')
+        .select('id, teacher_id, attendance_type, is_within_geofence, admin_confirmed')
         .eq('id', parsed.data.picket_attendance_id)
         .maybeSingle();
 
@@ -1907,6 +2048,16 @@ export async function POST(request: Request) {
           {
             error:
               'Guru Piket wajib melakukan presensi geofencing dan dikonfirmasi kehadirannya oleh Admin terlebih dahulu sebelum menunjuk guru pengganti.',
+          },
+          { status: 403 }
+        );
+      }
+
+      if (!isAdminActor && (!actorTeacherId || picketAtt.teacher_id !== actorTeacherId)) {
+        return NextResponse.json(
+          {
+            error:
+              'Hanya Admin atau Guru Piket pemilik presensi tersebut yang dapat menunjuk guru pengganti.',
           },
           { status: 403 }
         );

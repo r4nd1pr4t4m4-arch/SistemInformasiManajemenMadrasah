@@ -27,6 +27,18 @@ import type {
   ShowToastFn,
 } from './types';
 
+const JOURNAL_PAGE_SIZE = 6;
+
+const DEFAULT_JOURNAL_FORM = {
+  session_confirmation_id: '',
+  topic: '',
+  learning_activities: '',
+  present_students_count: 30,
+  absent_students_count: 0,
+  student_attendance_notes: '',
+  jtm_fallback: 2,
+};
+
 interface JurnalSectionProps {
   journals: JournalRow[];
   pendingJournalSessions: SessionConfirmationRow[];
@@ -60,20 +72,11 @@ export function JurnalSection({
     Record<string, 'HADIR' | 'SAKIT' | 'IZIN' | 'ALPA'>
   >({});
   const [journalFallbackClassroomId, setJournalFallbackClassroomId] = useState('');
-  const [journalForm, setJournalForm] = useState({
-    session_confirmation_id: '',
-    topic: '',
-    learning_activities: '',
-    present_students_count: 30,
-    absent_students_count: 0,
-    student_attendance_notes: '',
-    jtm_fallback: 2,
-  });
+  const [journalForm, setJournalForm] = useState(DEFAULT_JOURNAL_FORM);
   const [journalSearch, setJournalSearch] = useState('');
   const [journalPage, setJournalPage] = useState(1);
   const [detailJournal, setDetailJournal] = useState<JournalRow | null>(null);
 
-  const JOURNAL_PAGE_SIZE = 6;
   const totalJtmCredited = journals.reduce((sum, j) => sum + (Number(j.jtm_credited) || 0), 0);
   const query = journalSearch.trim().toLowerCase();
   const filteredJournals = query
@@ -102,13 +105,26 @@ export function JurnalSection({
   const selectedJournalSession = pendingJournalSessions.find(
     (item) => item.id === journalForm.session_confirmation_id
   );
+  const selectedJournalBaseJtm = selectedJournalSession
+    ? Number(selectedJournalSession.approved_jtm ?? selectedJournalSession.expected_jtm ?? 2)
+    : 0;
+  const selectedJournalPreview = selectedJournalSession
+    ? calculateLateJtm(selectedJournalBaseJtm, selectedJournalSession.session_date)
+    : null;
   const resolvedClassroomId =
     selectedJournalSession?.schedule?.classroom_id || journalFallbackClassroomId;
-  const resolvedStudents = resolvedClassroomId
-    ? enrollments
-        .filter((en) => en.classroom_id === resolvedClassroomId && en.student)
-        .map((en) => en.student!)
-    : [];
+  const resolvedStudents = (() => {
+    if (!resolvedClassroomId) return [];
+    const seen = new Set<string>();
+    const list: NonNullable<EnrollmentRow['student']>[] = [];
+    for (const en of enrollments) {
+      if (en.classroom_id === resolvedClassroomId && en.student && !seen.has(en.student.id)) {
+        seen.add(en.student.id);
+        list.push(en.student);
+      }
+    }
+    return list.sort((a, b) => a.full_name.localeCompare(b.full_name, 'id'));
+  })();
   const subjectAttendanceSummary = resolvedStudents.reduce(
     (acc, st) => {
       const status = subjectStudentStatuses[st.id] || 'HADIR';
@@ -159,7 +175,7 @@ export function JurnalSection({
           type="button"
           onClick={handleRefresh}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -212,7 +228,14 @@ export function JurnalSection({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (submitting) return;
+            if (
+              !canSubmitPresensi ||
+              submitting ||
+              isSundayToday ||
+              (selectedJournalPreview && !selectedJournalPreview.allowed)
+            ) {
+              return;
+            }
             if (!journalForm.session_confirmation_id) {
               showToast('error', 'Pilih jadwal mengajar terkonfirmasi terlebih dahulu.');
               return;
@@ -263,15 +286,7 @@ export function JurnalSection({
                 );
                 setSubjectStudentStatuses({});
                 setJournalFallbackClassroomId('');
-                setJournalForm({
-                  session_confirmation_id: '',
-                  topic: '',
-                  learning_activities: '',
-                  present_students_count: 30,
-                  absent_students_count: 0,
-                  student_attendance_notes: '',
-                  jtm_fallback: 2,
-                });
+                setJournalForm(DEFAULT_JOURNAL_FORM);
                 setJournalPage(1);
               }
             } finally {
@@ -346,28 +361,20 @@ export function JurnalSection({
             </select>
           </div>
 
-          {selectedJournalSession &&
-            (() => {
-              const base = Number(
-                selectedJournalSession.approved_jtm ?? selectedJournalSession.expected_jtm ?? 2
-              );
-              const preview = calculateLateJtm(base, selectedJournalSession.session_date);
-              if (!preview.allowed) {
-                return (
-                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
-                    {preview.reason}
-                  </div>
-                );
-              }
-              return (
-                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
-                  JTM disetujui: <strong>{base} JTM</strong>{' '}
-                  {preview.delayDays === 0
-                    ? '(Tepat waktu 100%)'
-                    : `(Terlambat H+${preview.delayDays} → ${preview.percentage}% = ${preview.creditedJtm} JTM)`}
-                </div>
-              );
-            })()}
+          {selectedJournalSession && selectedJournalPreview && (
+            !selectedJournalPreview.allowed ? (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                {selectedJournalPreview.reason}
+              </div>
+            ) : (
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
+                JTM disetujui: <strong>{selectedJournalBaseJtm} JTM</strong>{' '}
+                {selectedJournalPreview.delayDays === 0
+                  ? '(Tepat waktu 100%)'
+                  : `(Terlambat H+${selectedJournalPreview.delayDays} → ${selectedJournalPreview.percentage}% = ${selectedJournalPreview.creditedJtm} JTM)`}
+              </div>
+            )
+          )}
 
           <div className="space-y-1.5">
             <label
@@ -380,6 +387,7 @@ export function JurnalSection({
               id="journal-topic"
               required
               minLength={3}
+              maxLength={300}
               placeholder="Contoh: Persamaan Linear Dua Variabel"
               value={journalForm.topic}
               onChange={(e) => setJournalForm({ ...journalForm, topic: e.target.value })}
@@ -397,6 +405,7 @@ export function JurnalSection({
             <textarea
               id="journal-activities"
               rows={2}
+              maxLength={2000}
               placeholder="Jelaskan metode, diskusi, atau tugas yang diberikan di kelas..."
               value={journalForm.learning_activities}
               onChange={(e) =>
@@ -425,7 +434,7 @@ export function JurnalSection({
                       student_attendance_notes: '',
                     }));
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold hover:bg-emerald-200 transition-colors cursor-pointer"
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold hover:bg-emerald-200 transition-colors cursor-pointer"
                 >
                   Tandai Semua Hadir ({resolvedStudents.length})
                 </button>
@@ -526,12 +535,15 @@ export function JurnalSection({
                   id="journal-present-count"
                   type="number"
                   min={0}
+                  max={500}
                   value={journalForm.present_students_count}
                   onChange={(e) => {
                     const val = Number.parseInt(e.target.value, 10);
                     setJournalForm({
                       ...journalForm,
-                      present_students_count: Number.isFinite(val) ? Math.max(0, val) : 0,
+                      present_students_count: Number.isFinite(val)
+                        ? Math.min(500, Math.max(0, val))
+                        : 0,
                     });
                   }}
                   placeholder="Jumlah Siswa Hadir"
@@ -549,12 +561,15 @@ export function JurnalSection({
                   id="journal-absent-count"
                   type="number"
                   min={0}
+                  max={500}
                   value={journalForm.absent_students_count}
                   onChange={(e) => {
                     const val = Number.parseInt(e.target.value, 10);
                     setJournalForm({
                       ...journalForm,
-                      absent_students_count: Number.isFinite(val) ? Math.max(0, val) : 0,
+                      absent_students_count: Number.isFinite(val)
+                        ? Math.min(500, Math.max(0, val))
+                        : 0,
                     });
                   }}
                   placeholder="Jumlah Tidak Hadir"
@@ -571,6 +586,7 @@ export function JurnalSection({
               </label>
               <input
                 id="journal-student-notes"
+                maxLength={1000}
                 placeholder="Nama siswa sakit/izin/alpa pada jadwal ini (opsional)"
                 value={journalForm.student_attendance_notes}
                 onChange={(e) =>
@@ -587,9 +603,11 @@ export function JurnalSection({
               submitting ||
               pendingJournalSessions.length === 0 ||
               !journalForm.session_confirmation_id ||
-              isSundayToday
+              isSundayToday ||
+              Boolean(selectedJournalPreview && !selectedJournalPreview.allowed)
             }
-            className="w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+            aria-busy={submitting}
+            className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
           >
             {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             Simpan Jurnal &amp; Hitung JTM
@@ -623,7 +641,7 @@ export function JurnalSection({
                   setJournalPage(1);
                 }}
                 aria-label="Hapus pencarian jurnal"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -632,25 +650,39 @@ export function JurnalSection({
         </div>
 
         {filteredJournals.length === 0 ? (
-          <AkademikEmptyState
-            icon={<BookOpen className="w-6 h-6 text-slate-400" />}
-            message={
-              journals.length === 0
-                ? 'Belum ada jurnal pembelajaran. Jurnal yang Anda simpan setelah presensi mengajar terkonfirmasi akan muncul di sini.'
-                : 'Tidak ada riwayat jurnal yang cocok dengan kata kunci pencarian Anda.'
-            }
-          />
+          <div className="space-y-2 text-center">
+            <AkademikEmptyState
+              icon={<BookOpen className="w-6 h-6 text-slate-400" />}
+              message={
+                journals.length === 0
+                  ? 'Belum ada jurnal pembelajaran. Jurnal yang Anda simpan setelah presensi mengajar terkonfirmasi akan muncul di sini.'
+                  : 'Tidak ada riwayat jurnal yang cocok dengan kata kunci pencarian Anda.'
+              }
+            />
+            {journalSearch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setJournalSearch('');
+                  setJournalPage(1);
+                }}
+                className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+              >
+                Reset Pencarian
+              </button>
+            )}
+          </div>
         ) : (
           <>
             <div className="space-y-2">
               {paginatedJournals.map((j) => (
                 <div
                   key={j.id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-slate-50/90 border border-slate-200/80 hover:border-emerald-200 transition-colors"
+                  className="min-w-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-slate-50/90 border border-slate-200/80 hover:border-emerald-200 transition-colors"
                 >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="text-xs font-semibold text-slate-900 truncate">
+                      <p className="text-xs font-semibold text-slate-900 break-words">
                         {j.topic}
                       </p>
                       {j.schedule?.classroom?.name && (
@@ -675,7 +707,7 @@ export function JurnalSection({
                     <button
                       type="button"
                       onClick={() => setDetailJournal(j)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5 text-slate-500" />
                       Detail
@@ -696,7 +728,7 @@ export function JurnalSection({
                     type="button"
                     disabled={safeJournalPage <= 1}
                     onClick={() => setJournalPage((p) => Math.max(1, p - 1))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold"
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                     Sebelumnya
@@ -707,7 +739,7 @@ export function JurnalSection({
                     onClick={() =>
                       setJournalPage((p) => Math.min(totalJournalPages, p + 1))
                     }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold"
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold"
                   >
                     Berikutnya
                     <ChevronRight className="w-3.5 h-3.5" />
@@ -730,16 +762,16 @@ export function JurnalSection({
               {detailJournal.journal_date} • {detailJournal.teacher?.full_name || 'Guru'}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
+              <div className="min-w-0 p-3 rounded-2xl bg-slate-50 border border-slate-200">
                 <p className="text-[11px] font-medium text-slate-500">
                   Kelas &amp; Mata Pelajaran
                 </p>
-                <p className="text-xs font-bold text-slate-900 mt-0.5">
+                <p className="text-xs font-bold text-slate-900 mt-0.5 break-words">
                   {detailJournal.schedule?.classroom?.name || '-'} •{' '}
                   {detailJournal.schedule?.subject?.name || '-'}
                 </p>
               </div>
-              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
+              <div className="min-w-0 p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
                 <p className="text-[11px] font-medium text-emerald-700">JTM Tercatat</p>
                 <p className="text-sm font-bold text-emerald-900 mt-0.5">
                   +{detailJournal.jtm_credited} JTM
@@ -750,15 +782,26 @@ export function JurnalSection({
               <p className="text-xs font-semibold text-slate-600">
                 Topik / Materi Pembelajaran
               </p>
-              <p className="text-sm font-semibold text-slate-900">{detailJournal.topic}</p>
+              <p className="text-sm font-semibold text-slate-900 break-words">
+                {detailJournal.topic}
+              </p>
             </div>
             <div className="space-y-1">
               <p className="text-xs font-semibold text-slate-600">
                 Uraian Aktivitas Pembelajaran
               </p>
-              <p className="text-xs text-slate-700 whitespace-pre-line leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <p className="text-xs text-slate-700 whitespace-pre-line break-words leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3">
                 {detailJournal.learning_activities || 'Tidak ada uraian aktivitas.'}
               </p>
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setDetailJournal(null)}
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+              >
+                Tutup
+              </button>
             </div>
           </div>
         )}

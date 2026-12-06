@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   Award,
@@ -13,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { validateMediaUrlLive } from '@/lib/cbt/media-url';
@@ -62,13 +64,42 @@ function createEmptyForm() {
 const INPUT_CLASS =
   'w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition';
 
+async function requestAchievements(signal: AbortSignal): Promise<{
+  achievements: AchievementRow[];
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const res = await fetch('/api/cms/achievements', { cache: 'no-store', signal });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    return {
+      achievements: [],
+      unauthorized: true,
+      error: data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!res.ok) {
+    return {
+      achievements: [],
+      unauthorized: false,
+      error: data?.error || 'Gagal memuat daftar prestasi.',
+    };
+  }
+  return {
+    achievements: Array.isArray(data?.achievements) ? data.achievements : [],
+    unauthorized: false,
+  };
+}
+
 export default function CmsPrestasiPage() {
   const { hasPermission } = usePortalSession();
   const canManage = hasPermission(PERMISSIONS.CMS_MANAGE);
 
   const [rows, setRows] = useState<AchievementRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [saving, setSaving] = useState(false);
   const [imageUrlState, setImageUrlState] = useState<DriveUrlValidationState>({
     active: false,
@@ -87,6 +118,9 @@ export default function CmsPrestasiPage() {
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(deleteModalRef, Boolean(confirmDeleteRow));
 
   const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -103,31 +137,35 @@ export default function CmsPrestasiPage() {
 
   useEffect(() => {
     if (!confirmDeleteRow) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !deletingId) setConfirmDeleteRow(null);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [confirmDeleteRow, deletingId]);
 
-  const loadRows = useCallback(async () => {
+  const loadRows = useCallback(async (isSilent = false) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setLoading(true);
+    if (!isSilent) setLoading(true);
+    else setRefreshing(true);
     setLoadError(null);
     try {
-      const res = await fetch('/api/cms/achievements', {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => ({}));
+      const result = await requestAchievements(controller.signal);
       if (controller.signal.aborted) return;
-      if (res.ok) {
-        setRows(Array.isArray(data.achievements) ? data.achievements : []);
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLoadError(result.error);
       } else {
-        setLoadError(data.error || 'Gagal memuat daftar prestasi.');
+        setRows(result.achievements);
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
@@ -135,44 +173,104 @@ export default function CmsPrestasiPage() {
         setLoadError('Tidak dapat terhubung ke server untuk memuat data prestasi.');
       }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (abortRef.current === controller) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadRows();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [loadRows]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    requestAchievements(controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLoadError(result.error);
+        } else {
+          setRows(result.achievements);
+          setLoadError(null);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setLoadError('Tidak dapat terhubung ke server untuk memuat data prestasi.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!canManage || saving) return;
+
+    const trimmedTitle = form.title.trim();
+    const trimmedParticipant = form.participant_name.trim();
     const trimmedImage = form.image_url.trim();
-    if (trimmedImage) {
-      const check = await validateMediaUrlLive(trimmedImage, 'CMS_IMAGE');
-      if (!check.valid) {
-        showToast(`URL Foto Prestasi: ${check.message}`, 'err');
-        return;
-      }
+
+    if (trimmedTitle.length < 3) {
+      showToast('Judul prestasi minimal 3 karakter.', 'err');
+      return;
     }
+    if (trimmedParticipant.length < 2) {
+      showToast('Nama siswa / tim peraih minimal 2 karakter.', 'err');
+      return;
+    }
+    if (!form.achieved_at.trim()) {
+      showToast('Tanggal prestasi wajib diisi.', 'err');
+      return;
+    }
+
     setSaving(true);
     try {
+      if (trimmedImage) {
+        const check = await validateMediaUrlLive(trimmedImage, 'CMS_IMAGE');
+        if (!check.valid) {
+          showToast(`URL Foto Prestasi: ${check.message}`, 'err');
+          return;
+        }
+      }
+
+      const activeEditId = editingId;
+      const payload = {
+        title: trimmedTitle,
+        level: form.level,
+        rank: form.rank.trim() || null,
+        participant_name: trimmedParticipant,
+        achieved_at: form.achieved_at.trim(),
+        organizer: form.organizer.trim() || null,
+        image_url: trimmedImage || null,
+        description: form.description.trim() || null,
+      };
       const res = await fetch('/api/cms/achievements', {
-        method: editingId ? 'PATCH' : 'POST',
+        method: activeEditId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editingId ? { id: editingId, ...form } : form),
+        body: JSON.stringify(activeEditId ? { id: activeEditId, ...payload } : payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         showToast(data.error || 'Gagal menyimpan data prestasi.', 'err');
         return;
       }
-      showToast(editingId ? 'Data prestasi berhasil diperbarui.' : 'Prestasi berhasil ditambahkan.');
+      if (activeEditId) {
+        setBrokenImages((prev) => {
+          const next = { ...prev };
+          delete next[activeEditId];
+          return next;
+        });
+      }
+      showToast(activeEditId ? 'Data prestasi berhasil diperbarui.' : 'Prestasi berhasil ditambahkan.');
       setEditingId(null);
       setForm(createEmptyForm());
-      await loadRows();
+      await loadRows(true);
     } catch {
       showToast('Terjadi kesalahan jaringan saat menyimpan prestasi.', 'err');
     } finally {
@@ -195,7 +293,7 @@ export default function CmsPrestasiPage() {
           setForm(createEmptyForm());
         }
         showToast('Data prestasi berhasil dihapus.');
-        await loadRows();
+        await loadRows(true);
       } else {
         showToast(data.error || 'Gagal menghapus prestasi.', 'err');
       }
@@ -207,7 +305,7 @@ export default function CmsPrestasiPage() {
   }
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
+    <div className="max-w-6xl mx-auto space-y-6 min-w-0 overflow-x-clip">
       {toast && (
         <div
           role={toast.type === 'err' ? 'alert' : 'status'}
@@ -230,9 +328,9 @@ export default function CmsPrestasiPage() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -270,6 +368,8 @@ export default function CmsPrestasiPage() {
               </label>
               <input
                 required
+                minLength={3}
+                maxLength={200}
                 value={form.title}
                 onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
                 placeholder="mis. Kompetisi Sains Madrasah (KSM) Matematika"
@@ -297,6 +397,7 @@ export default function CmsPrestasiPage() {
                 Peringkat / Medali
               </label>
               <input
+                maxLength={100}
                 value={form.rank}
                 onChange={(e) => setForm((prev) => ({ ...prev, rank: e.target.value }))}
                 placeholder="mis. Juara 1 / Medali Emas"
@@ -309,6 +410,8 @@ export default function CmsPrestasiPage() {
               </label>
               <input
                 required
+                minLength={2}
+                maxLength={150}
                 value={form.participant_name}
                 onChange={(e) => setForm((prev) => ({ ...prev, participant_name: e.target.value }))}
                 placeholder="Nama lengkap siswa atau tim"
@@ -332,6 +435,7 @@ export default function CmsPrestasiPage() {
                 Penyelenggara
               </label>
               <input
+                maxLength={150}
                 value={form.organizer}
                 onChange={(e) => setForm((prev) => ({ ...prev, organizer: e.target.value }))}
                 placeholder="mis. Kemenag RI"
@@ -343,6 +447,9 @@ export default function CmsPrestasiPage() {
                 URL Foto Dokumentasi (Opsional)
               </label>
               <input
+                type="text"
+                inputMode="url"
+                maxLength={2048}
                 value={form.image_url}
                 onChange={(e) => setForm((prev) => ({ ...prev, image_url: e.target.value }))}
                 placeholder="https://drive.google.com/file/d/..."
@@ -358,6 +465,7 @@ export default function CmsPrestasiPage() {
               <label className="block text-xs font-semibold text-slate-700 mb-1">Deskripsi</label>
               <textarea
                 rows={2}
+                maxLength={2000}
                 value={form.description}
                 onChange={(e) => setForm((prev) => ({ ...prev, description: e.target.value }))}
                 placeholder="Ringkasan capaian..."
@@ -368,6 +476,7 @@ export default function CmsPrestasiPage() {
               <button
                 type="submit"
                 disabled={saving || isImageBlocked}
+                aria-busy={saving}
                 className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition"
               >
                 {saving ? (
@@ -387,11 +496,11 @@ export default function CmsPrestasiPage() {
           <h2 className="text-base font-bold text-slate-900">Daftar Prestasi ({rows.length})</h2>
           <button
             type="button"
-            disabled={loading}
-            onClick={() => void loadRows()}
+            disabled={loading || refreshing}
+            onClick={() => void loadRows(true)}
             className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50 transition"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Segarkan
+            <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} /> Segarkan
           </button>
         </div>
 
@@ -404,13 +513,22 @@ export default function CmsPrestasiPage() {
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
               <span>{loadError}</span>
             </span>
-            <button
-              type="button"
-              onClick={() => void loadRows()}
-              className="min-h-[34px] px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
-            >
-              Coba Lagi
-            </button>
+            {isUnauthorized ? (
+              <Link
+                href="/login?redirect=/portal/cms/prestasi"
+                className="min-h-[36px] inline-flex items-center px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 transition"
+              >
+                Masuk Kembali
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loadRows(false)}
+                className="min-h-[36px] px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+              >
+                Coba Lagi
+              </button>
+            )}
           </div>
         )}
 
@@ -431,7 +549,9 @@ export default function CmsPrestasiPage() {
               return (
                 <div
                   key={row.id}
-                  className="modular-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs border border-slate-200/80 min-w-0"
+                  className={`modular-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs border border-slate-200/80 min-w-0 ${
+                    editingId === row.id ? 'ring-2 ring-emerald-500/60 border-emerald-400' : ''
+                  }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0 flex-1">
                     {showImage && safeImageUrl && (
@@ -475,6 +595,7 @@ export default function CmsPrestasiPage() {
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
+                        disabled={saving || Boolean(deletingId)}
                         onClick={() => {
                           setEditingId(row.id);
                           setForm({
@@ -489,15 +610,15 @@ export default function CmsPrestasiPage() {
                           });
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
-                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-emerald-300 text-slate-700 font-semibold transition"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-emerald-300 text-slate-700 font-semibold disabled:opacity-50 transition"
                       >
                         <Pencil className="w-3 h-3" /> Edit
                       </button>
                       <button
                         type="button"
-                        disabled={deletingId === row.id}
+                        disabled={deletingId === row.id || saving}
                         onClick={() => setConfirmDeleteRow(row)}
-                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold disabled:opacity-50 transition"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold disabled:opacity-50 transition"
                       >
                         {deletingId === row.id ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -526,6 +647,7 @@ export default function CmsPrestasiPage() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
         >
           <div
+            ref={deleteModalRef}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
           >
@@ -540,15 +662,16 @@ export default function CmsPrestasiPage() {
                 type="button"
                 disabled={Boolean(deletingId)}
                 onClick={() => setConfirmDeleteRow(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={Boolean(deletingId)}
+                aria-busy={Boolean(deletingId)}
                 onClick={() => void handleDelete(confirmDeleteRow)}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
               >
                 {deletingId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>Ya, Hapus</span>

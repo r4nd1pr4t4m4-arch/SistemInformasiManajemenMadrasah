@@ -80,6 +80,11 @@ export function GpsSection({
   postPresensi,
   showToast,
 }: GpsSectionProps) {
+  const isDailyDuplicate = Boolean(
+    selectedTeacherDailyCheckIn &&
+      ['HARIAN', 'MENGAJAR', 'PENGAWAS_UJIAN'].includes(teacherAttForm.attendance_type)
+  );
+
   return (
     <div className="space-y-5">
       <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
@@ -102,7 +107,7 @@ export function GpsSection({
               type="button"
               disabled={refreshing}
               onClick={handleRefresh}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 transition"
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 transition"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               <span>Muat Ulang</span>
@@ -112,7 +117,7 @@ export function GpsSection({
                 type="button"
                 disabled={locationStatus === 'checking'}
                 onClick={() => captureBrowserGps(true)}
-                className="text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 px-3 py-2 rounded-xl inline-flex items-center gap-1.5 transition"
+                className="min-h-[36px] text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 px-3 py-2 rounded-xl inline-flex items-center gap-1.5 transition"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${locationStatus === 'checking' ? 'animate-spin' : ''}`}
@@ -182,7 +187,7 @@ export function GpsSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (submitting || isLocationBlocked) return;
+              if (!canSubmitPresensi || submitting || isLocationBlocked || isDailyDuplicate) return;
 
               // Verifikasi radius di sisi klien terlebih dahulu jika geofencing aktif (Req #2)
               if (
@@ -485,6 +490,7 @@ export function GpsSection({
               <input
                 id="gps-notes"
                 type="text"
+                maxLength={500}
                 placeholder="Keterangan tambahan jika diperlukan..."
                 value={teacherAttForm.notes}
                 onChange={(e) =>
@@ -523,15 +529,18 @@ export function GpsSection({
 
             <button
               type="submit"
-              disabled={submitting || isLocationBlocked}
-              className="w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-semibold py-2.5 rounded-xl text-xs transition"
+              disabled={submitting || isLocationBlocked || isDailyDuplicate}
+              aria-busy={submitting}
+              className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-semibold py-2.5 rounded-xl text-xs transition"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               {submitting
                 ? 'Memproses...'
-                : geofenceConfig.enabled
-                  ? 'Catat Presensi GPS'
-                  : 'Catat Presensi'}
+                : isDailyDuplicate
+                  ? 'Sudah Presensi Hari Ini'
+                  : geofenceConfig.enabled
+                    ? 'Catat Presensi GPS'
+                    : 'Catat Presensi'}
             </button>
           </form>
         ) : (
@@ -556,7 +565,7 @@ export function GpsSection({
             {todayAttendances.map((att) => (
               <div
                 key={att.id}
-                className="modular-card rounded-2xl p-3.5 flex flex-col justify-between gap-2 text-xs"
+                className="min-w-0 modular-card rounded-2xl p-3.5 flex flex-col justify-between gap-2 text-xs"
               >
                 <div className="min-w-0 space-y-0.5">
                   <p className="font-bold text-slate-900 break-words">

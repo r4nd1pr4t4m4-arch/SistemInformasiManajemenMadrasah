@@ -18,6 +18,7 @@ export interface UjianModalsProps {
   loadData: () => Promise<void>;
   postUjian: (body: unknown, msg: string) => Promise<boolean>;
   showToast: (type: 'success' | 'error', text: string) => void;
+  onUnauthorized?: (msg: string) => void;
   teachers: TeacherOpt[];
   confirmCommitteeId: string;
   supAdjustModal: SupAdjustModalState | null;
@@ -34,6 +35,7 @@ export function UjianModals({
   loadData,
   postUjian,
   showToast,
+  onUnauthorized,
   teachers,
   confirmCommitteeId,
   supAdjustModal,
@@ -44,6 +46,10 @@ export function UjianModals({
   setRemoveRoomMemberModal,
 }: UjianModalsProps) {
   const [supJtmDraft, setSupJtmDraft] = useState<{ key: string; value: string } | null>(null);
+  const closeSupAdjustModal = () => {
+    setSupJtmDraft(null);
+    setSupAdjustModal(null);
+  };
   const currentSupKey = supAdjustModal
     ? `${supAdjustModal.sup.id}:${supAdjustModal.expectedJtm}`
     : '';
@@ -59,7 +65,7 @@ export function UjianModals({
       <AkademikModal
         open={Boolean(supAdjustModal)}
         onClose={() => {
-          if (!submitting) setSupAdjustModal(null);
+          if (!submitting) closeSupAdjustModal();
         }}
         title="Konfirmasi Kehadiran & Penyesuaian JTM Pengawas"
       >
@@ -105,14 +111,15 @@ export function UjianModals({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => setSupAdjustModal(null)}
-                className="w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                onClick={closeSupAdjustModal}
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={submitting}
+                aria-busy={submitting}
                 onClick={async () => {
                   const raw = Number(supAdjustModal.approvedJtm);
                   const clampedApproved = Number.isFinite(raw)
@@ -128,7 +135,7 @@ export function UjianModals({
                       recipientTeacherId: '',
                       reason: '',
                     });
-                    setSupAdjustModal(null);
+                    closeSupAdjustModal();
                     return;
                   }
                   if (submitting) return;
@@ -147,13 +154,20 @@ export function UjianModals({
                         approved_jtm: clampedApproved,
                       }),
                     });
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
+                    if (res.status === 401) {
+                      const msg = data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.';
+                      onUnauthorized?.(msg);
+                      showToast('error', msg);
+                      closeSupAdjustModal();
+                      return;
+                    }
                     if (!res.ok) {
-                      showToast('error', data.error || 'Gagal mengonfirmasi pengawas.');
+                      showToast('error', data?.error || 'Gagal mengonfirmasi pengawas.');
                       return;
                     }
                     showToast('success', 'Jadwal Pengawas Ujian dikonfirmasi. Pengawas siap mengisi BAP.');
-                    setSupAdjustModal(null);
+                    closeSupAdjustModal();
                     await loadData();
                   } catch {
                     showToast('error', 'Terjadi kesalahan jaringan. Silakan coba lagi.');
@@ -161,7 +175,7 @@ export function UjianModals({
                     setSubmitting(false);
                   }
                 }}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {supAdjustModal.approvedJtm < supAdjustModal.expectedJtm
@@ -224,6 +238,7 @@ export function UjianModals({
               </label>
               <input
                 id="sup-diff-reason-input"
+                maxLength={300}
                 placeholder="Contoh: Pengawasan sesi kedua digantikan guru lain"
                 value={supDiffModal.reason}
                 onChange={(e) => setSupDiffModal({ ...supDiffModal, reason: e.target.value })}
@@ -235,13 +250,14 @@ export function UjianModals({
                 type="button"
                 disabled={submitting}
                 onClick={() => setSupDiffModal(null)}
-                className="w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={submitting || !supDiffModal.recipientTeacherId}
+                aria-busy={submitting}
                 onClick={async () => {
                   if (submitting || !supDiffModal.recipientTeacherId) return;
                   setSubmitting(true);
@@ -262,9 +278,16 @@ export function UjianModals({
                         diff_reason: trimmedReason || null,
                       }),
                     });
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
+                    if (res.status === 401) {
+                      const msg = data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.';
+                      onUnauthorized?.(msg);
+                      showToast('error', msg);
+                      setSupDiffModal(null);
+                      return;
+                    }
                     if (!res.ok) {
-                      showToast('error', data.error || 'Gagal mengonfirmasi & mengalokasikan selisih.');
+                      showToast('error', data?.error || 'Gagal mengonfirmasi & mengalokasikan selisih.');
                       return;
                     }
                     showToast(
@@ -279,7 +302,7 @@ export function UjianModals({
                     setSubmitting(false);
                   }
                 }}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Konfirmasi &amp; Alokasikan Selisih
@@ -310,14 +333,16 @@ export function UjianModals({
                 type="button"
                 disabled={submitting}
                 onClick={() => setRemoveRoomMemberModal(null)}
-                className="w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={submitting}
+                aria-busy={submitting}
                 onClick={async () => {
+                  if (submitting) return;
                   const ok = await postUjian(
                     {
                       action: 'REMOVE_EXAM_ROOM_STUDENT',
@@ -327,7 +352,7 @@ export function UjianModals({
                   );
                   if (ok) setRemoveRoomMemberModal(null);
                 }}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Ya, Keluarkan Siswa

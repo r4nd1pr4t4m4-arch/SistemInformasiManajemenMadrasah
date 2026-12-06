@@ -8,15 +8,23 @@ import { notifyStudentFamilyEvent } from '@/lib/notifications/event-hooks';
 import { sendWhatsAppMessage } from '@/lib/notifications/whatsapp-gateway';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' };
+const QR_SCAN_ROLES = Array.from(
+  new Set([...PERMISSIONS.PRESENSI_SUBMIT, ...PERMISSIONS.ADMIN_CONFIRM])
+);
+const SAFE_REF_REGEX = /^[A-Za-z0-9._:@/-]{2,120}$/;
+
 const ScanSchema = z.object({
-  rawCode: z.string().trim().min(2),
+  rawCode: z.string().trim().min(2).max(512),
   scanType: z.enum(['MASUK', 'PULANG']).default('MASUK'),
 });
 
 export async function GET() {
   const guard = await requireApiRoles(PERMISSIONS.PRESENSI_VIEW);
   if (guard.errorResponse) return guard.errorResponse;
-  if (!isSupabaseAdminConfigured()) return NextResponse.json({ logs: [] });
+  if (!isSupabaseAdminConfigured()) {
+    return NextResponse.json({ logs: [] }, { headers: NO_STORE_HEADERS });
+  }
 
   const today = getWibTodayDateString();
   const supabase = createSupabaseAdminClient();
@@ -28,14 +36,16 @@ export async function GET() {
     .limit(100);
 
   if (error) {
-    if (error.code === '42P01') return NextResponse.json({ logs: [] });
+    if (error.code === '42P01') {
+      return NextResponse.json({ logs: [] }, { headers: NO_STORE_HEADERS });
+    }
     return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
   }
-  return NextResponse.json({ logs: data || [] });
+  return NextResponse.json({ logs: data || [] }, { headers: NO_STORE_HEADERS });
 }
 
 export async function POST(request: Request) {
-  const guard = await requireApiRoles(PERMISSIONS.PRESENSI_VIEW);
+  const guard = await requireApiRoles(QR_SCAN_ROLES);
   if (guard.errorResponse) return guard.errorResponse;
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
@@ -50,6 +60,12 @@ export async function POST(request: Request) {
 
     const { ref } = extractVerificationParams(parsed.data.rawCode);
     const cleanRef = ref.trim();
+    if (!SAFE_REF_REGEX.test(cleanRef)) {
+      return NextResponse.json(
+        { error: 'Format kode QR atau nomor induk tidak valid.' },
+        { status: 400 }
+      );
+    }
     const supabase = createSupabaseAdminClient();
     const todayDate = getWibTodayDateString();
     const wibTime = new Intl.DateTimeFormat('id-ID', {
@@ -58,13 +74,28 @@ export async function POST(request: Request) {
       minute: '2-digit',
     }).format(new Date());
 
-    // 1. Cari Siswa
-    const { data: student } = await supabase
-      .from('students')
-      .select('id, full_name, nis, nisn, guardian_phone')
-      .or(`qr_token.eq.${cleanRef},nisn.eq.${cleanRef},nis.eq.${cleanRef}`)
-      .limit(1)
-      .maybeSingle();
+    // 1. Cari Siswa (parameterized .eq() untuk mencegah PostgREST filter injection)
+    const [byQr, byNisn, byNis] = await Promise.all([
+      supabase
+        .from('students')
+        .select('id, full_name, nis, nisn, guardian_phone')
+        .eq('qr_token', cleanRef)
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from('students')
+        .select('id, full_name, nis, nisn, guardian_phone')
+        .eq('nisn', cleanRef)
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from('students')
+        .select('id, full_name, nis, nisn, guardian_phone')
+        .eq('nis', cleanRef)
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    const student = byQr.data || byNisn.data || byNis.data;
 
     if (student) {
       const { data: logRow, error: logErr } = await supabase
@@ -132,13 +163,22 @@ export async function POST(request: Request) {
       });
     }
 
-    // 2. Cari GTK
-    const { data: teacher } = await supabase
-      .from('teachers_staff')
-      .select('id, full_name, nip, nuptk')
-      .or(`nip.eq.${cleanRef},nuptk.eq.${cleanRef}`)
-      .limit(1)
-      .maybeSingle();
+    // 2. Cari GTK (parameterized .eq() untuk mencegah PostgREST filter injection)
+    const [byNip, byNuptk] = await Promise.all([
+      supabase
+        .from('teachers_staff')
+        .select('id, full_name, nip, nuptk')
+        .eq('nip', cleanRef)
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from('teachers_staff')
+        .select('id, full_name, nip, nuptk')
+        .eq('nuptk', cleanRef)
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    const teacher = byNip.data || byNuptk.data;
 
     if (teacher) {
       const { data: logRow, error: logErr } = await supabase

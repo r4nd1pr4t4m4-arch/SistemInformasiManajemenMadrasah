@@ -27,6 +27,8 @@ import {
   type TeacherOpt,
 } from './types';
 
+const KONFIRMASI_PAGE_SIZE = 8;
+
 interface KonfirmasiSectionProps {
   activeDate: string;
   canAdminConfirm: boolean;
@@ -55,7 +57,6 @@ export function KonfirmasiSection({
   const [konfirmasiFilter, setKonfirmasiFilter] = useState<'ALL' | 'MENGAJAR' | 'ADMIN'>('ALL');
   const [konfirmasiPage, setKonfirmasiPage] = useState(1);
 
-  const KONFIRMASI_PAGE_SIZE = 8;
   const confirmedPicketAttendancesToday = confirmedPicketAttendances.filter(
     (p) => p.attendance_date === activeDate
   );
@@ -138,7 +139,7 @@ export function KonfirmasiSection({
           type="button"
           onClick={handleRefresh}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -237,11 +238,12 @@ export function KonfirmasiSection({
             <button
               key={tab.id}
               type="button"
+              aria-pressed={konfirmasiFilter === tab.id}
               onClick={() => {
                 setKonfirmasiFilter(tab.id);
                 setKonfirmasiPage(1);
               }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                 konfirmasiFilter === tab.id
                   ? 'bg-emerald-700 text-white shadow-xs'
                   : 'bg-white/80 text-slate-600 border border-slate-200 hover:bg-slate-50'
@@ -272,7 +274,7 @@ export function KonfirmasiSection({
                 setKonfirmasiPage(1);
               }}
               aria-label="Hapus pencarian konfirmasi"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -281,14 +283,29 @@ export function KonfirmasiSection({
       </div>
 
       {filteredItems.length === 0 ? (
-        <AkademikEmptyState
-          icon={<CheckCircle2 className="w-6 h-6 text-slate-400" />}
-          message={
-            totalPendingAll === 0
-              ? 'Tidak ada presensi atau jadwal hari ini yang menunggu konfirmasi kehadiran.'
-              : 'Tidak ada item konfirmasi yang cocok dengan filter atau pencarian Anda.'
-          }
-        />
+        <div className="space-y-2 text-center">
+          <AkademikEmptyState
+            icon={<CheckCircle2 className="w-6 h-6 text-slate-400" />}
+            message={
+              totalPendingAll === 0
+                ? 'Tidak ada presensi atau jadwal hari ini yang menunggu konfirmasi kehadiran.'
+                : 'Tidak ada item konfirmasi yang cocok dengan filter atau pencarian Anda.'
+            }
+          />
+          {(konfirmasiSearch || konfirmasiFilter !== 'ALL') && (
+            <button
+              type="button"
+              onClick={() => {
+                setKonfirmasiSearch('');
+                setKonfirmasiFilter('ALL');
+                setKonfirmasiPage(1);
+              }}
+              className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+            >
+              Reset Filter
+            </button>
+          )}
+        </div>
       ) : (
         <>
           <div className="space-y-2.5">
@@ -298,11 +315,11 @@ export function KonfirmasiSection({
                 return (
                   <div
                     key={entry.key}
-                    className="p-3.5 rounded-2xl bg-white/85 border border-emerald-200/80 hover:border-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition-colors"
+                    className="min-w-0 p-3.5 rounded-2xl bg-white/85 border border-emerald-200/80 hover:border-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition-colors"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="font-bold text-slate-900 truncate">
+                        <p className="font-bold text-slate-900 break-words">
                           {item.teacher_name}
                         </p>
                         <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-semibold">
@@ -319,7 +336,8 @@ export function KonfirmasiSection({
                     <button
                       type="button"
                       disabled={!canConfirmMengajar}
-                      onClick={() =>
+                      onClick={() => {
+                        if (!canConfirmMengajar) return;
                         setJtmAdjustModal({
                           sessionItem: item,
                           teacherName: item.teacher_name,
@@ -327,9 +345,9 @@ export function KonfirmasiSection({
                           expectedJtm: item.expectedJtm,
                           approvedJtm: item.expectedJtm,
                           picketAttendanceId: effectivePicketId || null,
-                        })
-                      }
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-semibold shrink-0 transition cursor-pointer"
+                        });
+                      }}
+                      className="min-h-[38px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-semibold shrink-0 transition cursor-pointer"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
                       Konfirmasi Jadwal
@@ -350,11 +368,11 @@ export function KonfirmasiSection({
               return (
                 <div
                   key={entry.key}
-                  className="p-3.5 rounded-2xl bg-white/85 border border-slate-200 hover:border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition-colors"
+                  className="min-w-0 p-3.5 rounded-2xl bg-white/85 border border-slate-200 hover:border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition-colors"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="font-bold text-slate-900 truncate">
+                      <p className="font-bold text-slate-900 break-words">
                         {a.teacher?.full_name || 'Guru'}
                       </p>
                       <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
@@ -378,7 +396,8 @@ export function KonfirmasiSection({
                         ? 'Hanya Admin / Operator / Pimpinan / TU yang dapat mengonfirmasi Piket & Panitia Ujian'
                         : undefined
                     }
-                    onClick={() =>
+                    onClick={() => {
+                      if (!canAdminConfirm) return;
                       setJtmAdjustModal({
                         att: a,
                         teacherName: a.teacher?.full_name || 'Guru',
@@ -386,9 +405,9 @@ export function KonfirmasiSection({
                         expectedJtm,
                         approvedJtm: expectedJtm,
                         picketAttendanceId: null,
-                      })
-                    }
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold shrink-0 transition cursor-pointer"
+                      });
+                    }}
+                    className="min-h-[38px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold shrink-0 transition cursor-pointer"
                   >
                     <UserCheck className="w-3.5 h-3.5" />
                     Konfirmasi Hadir
@@ -409,7 +428,7 @@ export function KonfirmasiSection({
                   type="button"
                   disabled={safeKonfirmasiPage <= 1}
                   onClick={() => setKonfirmasiPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   Sebelumnya
@@ -420,7 +439,7 @@ export function KonfirmasiSection({
                   onClick={() =>
                     setKonfirmasiPage((p) => Math.min(totalKonfirmasiPages, p + 1))
                   }
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                 >
                   Berikutnya
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -433,6 +452,8 @@ export function KonfirmasiSection({
     </div>
   );
 }
+
+const PENGGANTI_PAGE_SIZE = 6;
 
 interface PenggantiSectionProps {
   delegations: DelegationRow[];
@@ -473,7 +494,6 @@ export function PenggantiSection({
   const [penggantiFilter, setPenggantiFilter] = useState<'ALL' | 'MENGAJAR' | 'PIKET'>('ALL');
   const [penggantiPage, setPenggantiPage] = useState(1);
 
-  const PENGGANTI_PAGE_SIZE = 6;
   const mengajarDelegationCount = delegations.filter(
     (d) => d.delegation_type === 'MENGAJAR'
   ).length;
@@ -536,7 +556,7 @@ export function PenggantiSection({
           type="button"
           onClick={handleRefresh}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -581,7 +601,7 @@ export function PenggantiSection({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (submitting) return;
+          if (submitting || confirmedPicketAttendances.length === 0 || isSameTeacher) return;
           if (!delegationForm.picket_attendance_id) {
             showToast('error', 'Pilih Guru Piket terkonfirmasi Admin terlebih dahulu.');
             return;
@@ -859,6 +879,7 @@ export function PenggantiSection({
             </label>
             <input
               id="pengganti-reason-input"
+              maxLength={300}
               placeholder="Contoh: Sakit, Dinas Luar, Izin Keluarga"
               value={delegationForm.reason}
               onChange={(e) =>
@@ -874,7 +895,8 @@ export function PenggantiSection({
           disabled={
             submitting || confirmedPicketAttendances.length === 0 || isSameTeacher
           }
-          className="w-full inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+          aria-busy={submitting}
+          className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
         >
           {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
           Tunjuk Guru Pengganti
@@ -895,11 +917,12 @@ export function PenggantiSection({
               <button
                 key={tab.id}
                 type="button"
+                aria-pressed={penggantiFilter === tab.id}
                 onClick={() => {
                   setPenggantiFilter(tab.id);
                   setPenggantiPage(1);
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                   penggantiFilter === tab.id
                     ? 'bg-emerald-700 text-white shadow-xs'
                     : 'bg-white/80 text-slate-600 border border-slate-200 hover:bg-slate-50'
@@ -930,7 +953,7 @@ export function PenggantiSection({
                   setPenggantiPage(1);
                 }}
                 aria-label="Hapus pencarian delegasi"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -939,29 +962,44 @@ export function PenggantiSection({
         </div>
 
         {filteredDelegations.length === 0 ? (
-          <AkademikEmptyState
-            icon={<UserCheck className="w-6 h-6 text-slate-400" />}
-            message={
-              delegations.length === 0
-                ? 'Belum ada penunjukkan guru pengganti yang tercatat.'
-                : 'Tidak ada data penunjukkan guru pengganti yang cocok dengan filter atau pencarian Anda.'
-            }
-          />
+          <div className="space-y-2 text-center">
+            <AkademikEmptyState
+              icon={<UserCheck className="w-6 h-6 text-slate-400" />}
+              message={
+                delegations.length === 0
+                  ? 'Belum ada penunjukkan guru pengganti yang tercatat.'
+                  : 'Tidak ada data penunjukkan guru pengganti yang cocok dengan filter atau pencarian Anda.'
+              }
+            />
+            {(penggantiSearch || penggantiFilter !== 'ALL') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPenggantiSearch('');
+                  setPenggantiFilter('ALL');
+                  setPenggantiPage(1);
+                }}
+                className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+              >
+                Reset Filter
+              </button>
+            )}
+          </div>
         ) : (
           <>
             <div className="space-y-2">
               {paginatedDelegations.map((del) => (
                 <div
                   key={del.id}
-                  className="p-3.5 rounded-2xl bg-white/85 border border-slate-200/80 hover:border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs transition-colors"
+                  className="min-w-0 p-3.5 rounded-2xl bg-white/85 border border-slate-200/80 hover:border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs transition-colors"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-bold text-slate-900">
+                      <span className="font-bold text-slate-900 break-words">
                         {del.substitute?.full_name || 'Guru Pengganti'}
                       </span>
                       <span className="text-slate-400">→</span>
-                      <span className="text-slate-700 font-medium">
+                      <span className="text-slate-700 font-medium break-words">
                         menggantikan {del.original?.full_name || 'Guru'}
                       </span>
                       <span
@@ -1001,7 +1039,7 @@ export function PenggantiSection({
                     type="button"
                     disabled={safePenggantiPage <= 1}
                     onClick={() => setPenggantiPage((p) => Math.max(1, p - 1))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                     Sebelumnya
@@ -1012,7 +1050,7 @@ export function PenggantiSection({
                     onClick={() =>
                       setPenggantiPage((p) => Math.min(totalPenggantiPages, p + 1))
                     }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                   >
                     Berikutnya
                     <ChevronRight className="w-3.5 h-3.5" />

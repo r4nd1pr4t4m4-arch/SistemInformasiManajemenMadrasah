@@ -49,13 +49,13 @@ export default function CmsProfilPage() {
   const [retryTick, setRetryTick] = useState(0);
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [confirmRemoveLogo, setConfirmRemoveLogo] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [settings, setSettings] = useState<InstitutionSettings | null>(null);
   const [geoLatInput, setGeoLatInput] = useState('');
   const [geoLngInput, setGeoLngInput] = useState('');
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const toastBannerRef = useRef<HTMLDivElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -167,7 +167,7 @@ export default function CmsProfilPage() {
   async function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !settings || !canManage) return;
+    if (!file || !settings || !canManage || uploadingLogo || saving) return;
 
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
     const allowedTypes = [
@@ -217,12 +217,13 @@ export default function CmsProfilPage() {
   }
 
   async function handleRemoveLogo() {
-    if (!settings || !canManage || !settings.logo_url) return;
+    if (!settings || !canManage || !settings.logo_url || uploadingLogo || saving) return;
     setUploadingLogo(true);
     try {
       const payload = buildSettingsPayload({ logo_url: null });
       if (payload) {
         await persistSettings(payload, 'Logo lembaga dihapus dan dikembalikan ke default.');
+        setConfirmRemoveLogo(false);
       }
     } catch {
       showToast('error', 'Gagal menghapus logo lembaga.');
@@ -233,7 +234,7 @@ export default function CmsProfilPage() {
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
-    if (!settings || !canManage) return;
+    if (!settings || !canManage || saving || uploadingLogo) return;
 
     const trimmedName = (settings.name || '').trim();
     if (trimmedName.length < 3) {
@@ -288,30 +289,47 @@ export default function CmsProfilPage() {
   }
 
   if (loadError && !settings) {
+    const isSessionExpired =
+      loadError.toLowerCase().includes('unauthorized') ||
+      loadError.toLowerCase().includes('login');
     return (
       <div className="max-w-5xl mx-auto glass-card rounded-3xl p-8 sm:p-10 text-center space-y-3 border border-rose-200">
         <AlertCircle className="w-9 h-9 text-rose-500 mx-auto" />
         <h1 className="text-base sm:text-lg font-bold text-slate-900">
-          Gagal Memuat Pengaturan CMS
+          {isSessionExpired ? 'Sesi Login Anda Telah Berakhir' : 'Gagal Memuat Pengaturan CMS'}
         </h1>
-        <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">{loadError}</p>
-        <button
-          type="button"
-          onClick={() => {
-            setLoading(true);
-            setLoadError(null);
-            setRetryTick((t) => t + 1);
-          }}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-        </button>
+        <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+          {isSessionExpired
+            ? 'Silakan masuk kembali untuk mengelola pengaturan lembaga.'
+            : loadError}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          {isSessionExpired && (
+            <Link
+              href="/login?next=/portal/cms/profil"
+              className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              Masuk Kembali
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              setLoadError(null);
+              setRetryTick((t) => t + 1);
+            }}
+            className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-5 sm:space-y-6">
+    <div className="max-w-5xl mx-auto space-y-5 sm:space-y-6 overflow-x-clip">
       {/* Quick CMS Sub-navigation */}
       <nav
         aria-label="Navigasi Modul CMS"
@@ -338,7 +356,6 @@ export default function CmsProfilPage() {
 
       {toast && (
         <div
-          ref={toastBannerRef}
           role={toast.type === 'error' ? 'alert' : 'status'}
           aria-live="polite"
           className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
@@ -359,7 +376,7 @@ export default function CmsProfilPage() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -413,9 +430,9 @@ export default function CmsProfilPage() {
                   />
                   <button
                     type="button"
-                    disabled={uploadingLogo}
+                    disabled={uploadingLogo || saving}
                     onClick={() => logoInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition disabled:opacity-50"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition disabled:opacity-50"
                   >
                     {uploadingLogo ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -424,22 +441,39 @@ export default function CmsProfilPage() {
                     )}
                     <span>{uploadingLogo ? 'Mengunggah...' : 'Upload Logo'}</span>
                   </button>
-                  {settings.logo_url && (
-                    <button
-                      type="button"
-                      aria-busy={uploadingLogo || undefined}
-                      disabled={uploadingLogo}
-                      onClick={handleRemoveLogo}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition disabled:opacity-50"
-                    >
-                      {uploadingLogo ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
+                  {settings.logo_url &&
+                    (confirmRemoveLogo ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-busy={uploadingLogo || undefined}
+                          disabled={uploadingLogo || saving}
+                          onClick={handleRemoveLogo}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition disabled:opacity-50"
+                        >
+                          {uploadingLogo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Yakin Hapus</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={uploadingLogo}
+                          onClick={() => setConfirmRemoveLogo(false)}
+                          className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold transition disabled:opacity-50"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={uploadingLogo || saving}
+                        onClick={() => setConfirmRemoveLogo(true)}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition disabled:opacity-50"
+                      >
                         <Trash2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>Hapus</span>
-                    </button>
-                  )}
+                        <span>Hapus</span>
+                      </button>
+                    ))}
                 </div>
               )}
             </div>
@@ -712,7 +746,7 @@ export default function CmsProfilPage() {
                         mission: [...(settings.mission || []), ''],
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition"
+                    className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition"
                   >
                     <Plus className="w-3.5 h-3.5" /> Tambah Poin Misi
                   </button>
@@ -802,13 +836,14 @@ export default function CmsProfilPage() {
 
               <div className="pt-2 space-y-3">
                 <p className="text-xs font-semibold text-slate-700">Media Sosial Resmi</p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div className="min-w-0">
                     <label className="block text-xs font-medium text-slate-600 mb-1.5">
                       Facebook
                     </label>
                     <input
                       type="url"
+                      maxLength={300}
                       value={settings.social_links?.facebook || ''}
                       onChange={(e) =>
                         setSettings({
@@ -829,6 +864,7 @@ export default function CmsProfilPage() {
                     </label>
                     <input
                       type="url"
+                      maxLength={300}
                       value={settings.social_links?.instagram || ''}
                       onChange={(e) =>
                         setSettings({
@@ -849,6 +885,7 @@ export default function CmsProfilPage() {
                     </label>
                     <input
                       type="url"
+                      maxLength={300}
                       value={settings.social_links?.youtube || ''}
                       onChange={(e) =>
                         setSettings({
@@ -860,6 +897,27 @@ export default function CmsProfilPage() {
                         })
                       }
                       placeholder="https://youtube.com/@..."
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      TikTok
+                    </label>
+                    <input
+                      type="url"
+                      maxLength={300}
+                      value={settings.social_links?.tiktok || ''}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          social_links: {
+                            ...(settings.social_links || {}),
+                            tiktok: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="https://tiktok.com/@..."
                       className={INPUT_CLASS}
                     />
                   </div>

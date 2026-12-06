@@ -25,6 +25,16 @@ import type {
   StudentOpt,
 } from './types';
 
+const EXAM_ATT_PAGE_SIZE = 10;
+const LPJ_PAGE_SIZE = 6;
+
+function statusBadgeClass(status: string) {
+  if (status === 'HADIR') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  if (status === 'SAKIT') return 'bg-amber-50 text-amber-800 border-amber-200';
+  if (status === 'IZIN') return 'bg-sky-50 text-sky-700 border-sky-200';
+  return 'bg-rose-50 text-rose-700 border-rose-200';
+}
+
 export interface AbsensiSiswaSectionProps {
   canManageCommittees: boolean;
   submitting: boolean;
@@ -69,7 +79,6 @@ export function AbsensiSiswaSection({
   >('ALL');
   const [examStudentAttPage, setExamStudentAttPage] = useState(1);
 
-  const EXAM_ATT_PAGE_SIZE = 10;
   const totalHadir = examStudentAttendances.filter((esa) => esa.status === 'HADIR').length;
   const totalSakitIzin = examStudentAttendances.filter(
     (esa) => esa.status === 'SAKIT' || esa.status === 'IZIN'
@@ -126,13 +135,6 @@ export function AbsensiSiswaSection({
 
   const canShowForm = canManageCommittees || confirmedCommitteeAtts.length > 0;
 
-  const statusBadgeClass = (status: string) => {
-    if (status === 'HADIR') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-    if (status === 'SAKIT') return 'bg-amber-50 text-amber-800 border-amber-200';
-    if (status === 'IZIN') return 'bg-sky-50 text-sky-700 border-sky-200';
-    return 'bg-rose-50 text-rose-700 border-rose-200';
-  };
-
   return (
     <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
@@ -154,7 +156,7 @@ export function AbsensiSiswaSection({
           type="button"
           disabled={refreshing}
           onClick={onRefresh}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -201,6 +203,7 @@ export function AbsensiSiswaSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!canShowForm || submitting || confirmedCommitteeAtts.length === 0) return;
               if (!examStudentAttForm.committee_attendance_id) {
                 showToast(
                   'error',
@@ -210,6 +213,10 @@ export function AbsensiSiswaSection({
               }
               if (!examStudentAttForm.exam_period_id || !examStudentAttForm.student_id) {
                 showToast('error', 'Pilih periode ujian dan siswa terlebih dahulu.');
+                return;
+              }
+              if (!examStudentAttForm.exam_date) {
+                showToast('error', 'Tanggal ujian wajib diisi.');
                 return;
               }
               const trimmedSession = examStudentAttForm.session_name.trim();
@@ -360,6 +367,7 @@ export function AbsensiSiswaSection({
                 <input
                   id="ujian-abs-session-input"
                   required
+                  maxLength={80}
                   placeholder="Sesi (mis. Sesi 1)"
                   value={examStudentAttForm.session_name}
                   onChange={(e) =>
@@ -431,7 +439,8 @@ export function AbsensiSiswaSection({
             <button
               type="submit"
               disabled={submitting || confirmedCommitteeAtts.length === 0}
-              className="w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              aria-busy={submitting}
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Simpan Absensi Siswa Ujian
@@ -454,11 +463,12 @@ export function AbsensiSiswaSection({
                 <button
                   key={tab.id}
                   type="button"
+                  aria-pressed={examStudentAttFilter === tab.id}
                   onClick={() => {
                     setExamStudentAttFilter(tab.id);
                     setExamStudentAttPage(1);
                   }}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
                     examStudentAttFilter === tab.id
                       ? 'bg-emerald-700 text-white shadow-xs'
                       : 'bg-white/80 text-slate-600 border border-slate-200 hover:bg-slate-50'
@@ -489,7 +499,7 @@ export function AbsensiSiswaSection({
                     setExamStudentAttPage(1);
                   }}
                   aria-label="Hapus pencarian absensi siswa ujian"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -498,21 +508,38 @@ export function AbsensiSiswaSection({
           </div>
 
           {filteredExamAtts.length === 0 ? (
-            <AkademikEmptyState
-              icon={<UserCheck className="w-6 h-6 text-slate-400" />}
-              message={
-                examStudentAttendances.length === 0
-                  ? 'Belum ada catatan absensi siswa ujian.'
-                  : 'Tidak ada catatan absensi siswa ujian yang cocok dengan filter atau pencarian Anda.'
-              }
-            />
+            <div className="space-y-2">
+              <AkademikEmptyState
+                icon={<UserCheck className="w-6 h-6 text-slate-400" />}
+                message={
+                  examStudentAttendances.length === 0
+                    ? 'Belum ada catatan absensi siswa ujian.'
+                    : 'Tidak ada catatan absensi siswa ujian yang cocok dengan filter atau pencarian Anda.'
+                }
+              />
+              {(examStudentAttFilter !== 'ALL' || examStudentAttSearch.trim()) && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExamStudentAttFilter('ALL');
+                      setExamStudentAttSearch('');
+                      setExamStudentAttPage(1);
+                    }}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <>
               <div className="space-y-2">
                 {paginatedExamAtts.map((esa) => (
                   <div
                     key={esa.id}
-                    className="modular-card rounded-xl p-3 flex items-center justify-between gap-3 text-xs"
+                    className="modular-card rounded-xl p-3 min-w-0 flex items-center justify-between gap-3 text-xs"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-slate-900 truncate">
@@ -544,7 +571,7 @@ export function AbsensiSiswaSection({
                       type="button"
                       disabled={safeExamAttPage <= 1}
                       onClick={() => setExamStudentAttPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Sebelumnya
@@ -555,7 +582,7 @@ export function AbsensiSiswaSection({
                       onClick={() =>
                         setExamStudentAttPage((p) => Math.min(totalExamAttPages, p + 1))
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       Berikutnya
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -606,7 +633,6 @@ export function LpjPanitiaSection({
   const [lpjPage, setLpjPage] = useState(1);
   const [detailLpj, setDetailLpj] = useState<CommitteeDailyReportRow | null>(null);
 
-  const LPJ_PAGE_SIZE = 6;
   const totalJtmPanitia = committeeDailyReports.reduce(
     (sum, cr) => sum + (Number(cr.jtm_credited) || 0),
     0
@@ -657,7 +683,7 @@ export function LpjPanitiaSection({
           type="button"
           disabled={refreshing}
           onClick={onRefresh}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -704,6 +730,7 @@ export function LpjPanitiaSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!canSubmitUjian || submitting || pendingCommitteeReports.length === 0) return;
               if (!committeeReportForm.attendance_id) {
                 showToast(
                   'error',
@@ -788,6 +815,7 @@ export function LpjPanitiaSection({
                 id="lpj-panitia-summary"
                 required
                 minLength={5}
+                maxLength={2000}
                 rows={3}
                 placeholder="Ringkasan pelaksanaan tugas & koordinasi panitia ujian hari ini (minimal 5 karakter)..."
                 value={committeeReportForm.activities_summary}
@@ -810,6 +838,7 @@ export function LpjPanitiaSection({
               </label>
               <input
                 id="lpj-panitia-logistics"
+                maxLength={1000}
                 placeholder="Distribusi naskah, kesiapan ruang, kehadiran pengawas..."
                 value={committeeReportForm.logistics_notes}
                 onChange={(e) =>
@@ -831,6 +860,7 @@ export function LpjPanitiaSection({
               </label>
               <input
                 id="lpj-panitia-issues"
+                maxLength={1000}
                 placeholder="Kendala & solusi penanganan selama ujian (opsional)"
                 value={committeeReportForm.issues_and_solutions}
                 onChange={(e) =>
@@ -850,7 +880,8 @@ export function LpjPanitiaSection({
                 pendingCommitteeReports.length === 0 ||
                 !committeeReportForm.attendance_id
               }
-              className="w-full inline-flex items-center justify-center gap-2 bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              aria-busy={submitting}
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Simpan LPJ Harian Panitia &amp; Hitung JTM
@@ -879,7 +910,7 @@ export function LpjPanitiaSection({
                   setLpjPage(1);
                 }}
                 aria-label="Hapus pencarian LPJ"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -887,28 +918,46 @@ export function LpjPanitiaSection({
           </div>
 
           {filteredLpj.length === 0 ? (
-            <AkademikEmptyState
-              icon={<ClipboardCheck className="w-6 h-6 text-slate-400" />}
-              message={
-                committeeDailyReports.length === 0
-                  ? 'Belum ada LPJ Harian Panitia Ujian yang dikirimkan.'
-                  : 'Tidak ada LPJ Harian yang cocok dengan kata kunci pencarian Anda.'
-              }
-            />
+            <div className="space-y-2">
+              <AkademikEmptyState
+                icon={<ClipboardCheck className="w-6 h-6 text-slate-400" />}
+                message={
+                  committeeDailyReports.length === 0
+                    ? 'Belum ada LPJ Harian Panitia Ujian yang dikirimkan.'
+                    : 'Tidak ada LPJ Harian yang cocok dengan kata kunci pencarian Anda.'
+                }
+              />
+              {lpjSearch.trim() && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLpjSearch('');
+                      setLpjPage(1);
+                    }}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                  >
+                    Reset Pencarian
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <>
               <div className="space-y-2">
                 {paginatedLpj.map((cr) => (
                   <div
                     key={cr.id}
-                    className="modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                    className="modular-card rounded-xl p-3 min-w-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="font-bold text-slate-900 truncate">
                         {cr.report_date} • {cr.teacher?.full_name || 'Panitia'} (
                         {cr.committee?.committee_role || 'Panitia'})
                       </p>
-                      <p className="text-slate-600 line-clamp-2">{cr.activities_summary}</p>
+                      <p className="text-slate-600 line-clamp-2 break-words">
+                        {cr.activities_summary}
+                      </p>
                     </div>
                     <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                       <span className="px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-bold text-[11px]">
@@ -917,7 +966,7 @@ export function LpjPanitiaSection({
                       <button
                         type="button"
                         onClick={() => setDetailLpj(cr)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors cursor-pointer"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5 text-slate-500" />
                         Detail
@@ -938,7 +987,7 @@ export function LpjPanitiaSection({
                       type="button"
                       disabled={safeLpjPage <= 1}
                       onClick={() => setLpjPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Sebelumnya
@@ -947,7 +996,7 @@ export function LpjPanitiaSection({
                       type="button"
                       disabled={safeLpjPage >= totalLpjPages}
                       onClick={() => setLpjPage((p) => Math.min(totalLpjPages, p + 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       Berikutnya
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -967,17 +1016,17 @@ export function LpjPanitiaSection({
       >
         {detailLpj && (
           <div className="space-y-4 text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 border border-slate-200">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 border border-slate-200 min-w-0">
+              <div className="min-w-0">
                 <p className="text-[11px] font-medium text-slate-500">
                   Tanggal &amp; Panitia
                 </p>
-                <p className="text-xs font-bold text-slate-900 mt-0.5">
+                <p className="text-xs font-bold text-slate-900 mt-0.5 break-words">
                   {detailLpj.report_date} • {detailLpj.teacher?.full_name || 'Panitia'} (
                   {detailLpj.committee?.committee_role || 'Panitia'})
                 </p>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-sky-100 text-sky-800 text-xs font-bold">
+              <span className="px-2.5 py-1 rounded-full bg-sky-100 text-sky-800 text-xs font-bold shrink-0">
                 +{detailLpj.jtm_credited} JTM
               </span>
             </div>
@@ -986,7 +1035,7 @@ export function LpjPanitiaSection({
               <p className="text-xs font-semibold text-slate-600">
                 Ringkasan Pelaksanaan Tugas &amp; Koordinasi
               </p>
-              <p className="text-xs text-slate-800 whitespace-pre-line leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <p className="text-xs text-slate-800 whitespace-pre-line break-words leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3">
                 {detailLpj.activities_summary}
               </p>
             </div>
@@ -994,7 +1043,7 @@ export function LpjPanitiaSection({
             {detailLpj.logistics_notes && (
               <div className="space-y-1">
                 <p className="text-xs font-semibold text-slate-600">Catatan Logistik</p>
-                <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <p className="text-xs text-slate-700 whitespace-pre-line break-words bg-slate-50 border border-slate-200 rounded-xl p-3">
                   {detailLpj.logistics_notes}
                 </p>
               </div>
@@ -1005,11 +1054,21 @@ export function LpjPanitiaSection({
                 <p className="text-xs font-semibold text-slate-600">
                   Kendala &amp; Solusi Penanganan
                 </p>
-                <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <p className="text-xs text-slate-700 whitespace-pre-line break-words bg-slate-50 border border-slate-200 rounded-xl p-3">
                   {detailLpj.issues_and_solutions}
                 </p>
               </div>
             )}
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setDetailLpj(null)}
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         )}
       </AkademikModal>

@@ -21,22 +21,28 @@ function isValidAchievementImageUrl(val: string | null | undefined): boolean {
   }
 }
 
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
 const AchievementCreateSchema = z.object({
-  title: z.string().trim().min(3, 'Judul prestasi minimal 3 karakter.'),
+  title: z.string().trim().min(3, 'Judul prestasi minimal 3 karakter.').max(200),
   level: z.enum(['SEKOLAH', 'KECAMATAN', 'KABUPATEN', 'PROVINSI', 'NASIONAL', 'INTERNASIONAL']),
-  rank: z.string().trim().optional().nullable(),
-  participant_name: z.string().trim().min(2, 'Nama peserta / tim wajib diisi.'),
-  achieved_at: z.string().trim().min(4, 'Tanggal prestasi wajib diisi.'),
-  organizer: z.string().trim().optional().nullable(),
+  rank: z.string().trim().max(100).optional().nullable(),
+  participant_name: z.string().trim().min(2, 'Nama peserta / tim wajib diisi.').max(150),
+  achieved_at: z
+    .string()
+    .trim()
+    .regex(ISO_DATE_REGEX, 'Format tanggal prestasi harus YYYY-MM-DD.'),
+  organizer: z.string().trim().max(150).optional().nullable(),
   image_url: z
     .string()
     .trim()
+    .max(2048, 'URL gambar prestasi terlalu panjang.')
     .optional()
     .nullable()
     .refine((val) => isValidAchievementImageUrl(val), {
       message: 'URL gambar prestasi tidak valid.',
     }),
-  description: z.string().trim().optional().nullable(),
+  description: z.string().trim().max(2000).optional().nullable(),
 });
 
 const AchievementUpdateSchema = AchievementCreateSchema.extend({
@@ -60,7 +66,14 @@ export async function GET() {
     ...item,
     image_url: item.image_url ? toPublicMediaProxyUrl(item.image_url) : null,
   }));
-  return NextResponse.json({ achievements });
+  return NextResponse.json(
+    { achievements },
+    {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {

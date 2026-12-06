@@ -18,6 +18,9 @@ import type {
   TeacherAttendanceRow,
 } from './types';
 
+const MANUAL_TIME_PAGE_SIZE = 6;
+const STRICT_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 interface JamManualSectionProps {
   teacherAttendances: TeacherAttendanceRow[];
   confirmedPicketAttendances: TeacherAttendanceRow[];
@@ -53,7 +56,6 @@ export function JamManualSection({
   const [manualTimeFilter, setManualTimeFilter] = useState<'ALL' | 'MISSING' | 'FILLED'>('ALL');
   const [manualTimePage, setManualTimePage] = useState(1);
 
-  const MANUAL_TIME_PAGE_SIZE = 6;
   const validAttendances = teacherAttendances.filter((a) => a.is_within_geofence);
   const missingCheckoutCount = validAttendances.filter((a) => !a.check_out_time).length;
   const filledCheckoutCount = validAttendances.filter((a) => Boolean(a.check_out_time)).length;
@@ -74,7 +76,7 @@ export function JamManualSection({
     return /^\d{2}:\d{2}$/.test(formatted) ? formatted : null;
   };
 
-  const selectAttendanceForManualTime = (attendanceId: string) => {
+  const selectAttendanceForManualTime = (attendanceId: string, scrollToForm = false) => {
     const target = validAttendances.find((a) => a.id === attendanceId);
     const existingIn = toWibHhmm(target?.check_in_time);
     const existingOut = toWibHhmm(target?.check_out_time);
@@ -84,6 +86,9 @@ export function JamManualSection({
       check_in_hhmm: existingIn || prev.check_in_hhmm || '07:30',
       check_out_hhmm: existingOut || prev.check_out_hhmm || '12:30',
     }));
+    if (scrollToForm) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const selectedAttendance = validAttendances.find(
@@ -153,7 +158,7 @@ export function JamManualSection({
           type="button"
           onClick={handleRefresh}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -192,7 +197,7 @@ export function JamManualSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (submitting) return;
+              if (!canAccessForm || submitting) return;
               if (!manualTimeForm.attendance_id) {
                 showToast('error', 'Pilih data presensi terlebih dahulu.');
                 return;
@@ -219,10 +224,10 @@ export function JamManualSection({
                 return;
               }
               if (
-                !/^\d{2}:\d{2}$/.test(manualTimeForm.check_in_hhmm) ||
-                !/^\d{2}:\d{2}$/.test(manualTimeForm.check_out_hhmm)
+                !STRICT_HHMM_REGEX.test(manualTimeForm.check_in_hhmm) ||
+                !STRICT_HHMM_REGEX.test(manualTimeForm.check_out_hhmm)
               ) {
-                showToast('error', 'Format jam masuk dan jam pulang harus HH:MM.');
+                showToast('error', 'Format jam masuk dan jam pulang harus HH:MM (00:00–23:59).');
                 return;
               }
               if (manualTimeForm.check_out_hhmm <= manualTimeForm.check_in_hhmm) {
@@ -374,7 +379,8 @@ export function JamManualSection({
                 (!canAdminConfirm && isAdminOnlyTarget) ||
                 isPicketDateMismatch
               }
-              className="w-full inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              aria-busy={submitting}
+              className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Simpan Jam Masuk &amp; Jam Pulang
@@ -395,11 +401,12 @@ export function JamManualSection({
                   <button
                     key={tab.id}
                     type="button"
+                    aria-pressed={manualTimeFilter === tab.id}
                     onClick={() => {
                       setManualTimeFilter(tab.id);
                       setManualTimePage(1);
                     }}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
                       manualTimeFilter === tab.id
                         ? 'bg-emerald-700 text-white shadow-xs'
                         : 'bg-white/80 text-slate-600 border border-slate-200 hover:bg-slate-50'
@@ -430,7 +437,7 @@ export function JamManualSection({
                       setManualTimePage(1);
                     }}
                     aria-label="Hapus pencarian presensi"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -439,14 +446,29 @@ export function JamManualSection({
             </div>
 
             {filteredAttendances.length === 0 ? (
-              <AkademikEmptyState
-                icon={<Clock className="w-6 h-6 text-slate-400" />}
-                message={
-                  validAttendances.length === 0
-                    ? 'Belum ada data presensi valid dalam radius geofencing.'
-                    : 'Tidak ada data presensi yang cocok dengan filter atau pencarian Anda.'
-                }
-              />
+              <div className="space-y-2 text-center">
+                <AkademikEmptyState
+                  icon={<Clock className="w-6 h-6 text-slate-400" />}
+                  message={
+                    validAttendances.length === 0
+                      ? 'Belum ada data presensi valid dalam radius geofencing.'
+                      : 'Tidak ada data presensi yang cocok dengan filter atau pencarian Anda.'
+                  }
+                />
+                {(manualTimeSearch || manualTimeFilter !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualTimeSearch('');
+                      setManualTimeFilter('ALL');
+                      setManualTimePage(1);
+                    }}
+                    className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+                  >
+                    Reset Filter
+                  </button>
+                )}
+              </div>
             ) : (
               <>
                 <div className="space-y-2">
@@ -458,13 +480,13 @@ export function JamManualSection({
                     return (
                       <div
                         key={a.id}
-                        className={`modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs transition-colors ${
+                        className={`min-w-0 modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs transition-colors ${
                           isSelected ? 'ring-2 ring-emerald-500 border-emerald-400' : ''
                         }`}
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="font-bold text-slate-900 truncate">
+                            <p className="font-bold text-slate-900 break-words">
                               {a.teacher?.full_name || 'Guru'}
                             </p>
                             <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-semibold">
@@ -478,8 +500,8 @@ export function JamManualSection({
                         </div>
                         <button
                           type="button"
-                          onClick={() => selectAttendanceForManualTime(a.id)}
-                          className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
+                          onClick={() => selectAttendanceForManualTime(a.id, true)}
+                          className={`min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-semibold shrink-0 transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-emerald-700 text-white'
                               : 'border border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
@@ -503,7 +525,7 @@ export function JamManualSection({
                         type="button"
                         disabled={safeManualPage <= 1}
                         onClick={() => setManualTimePage((p) => Math.max(1, p - 1))}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                         Sebelumnya
@@ -514,7 +536,7 @@ export function JamManualSection({
                         onClick={() =>
                           setManualTimePage((p) => Math.min(totalManualPages, p + 1))
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                       >
                         Berikutnya
                         <ChevronRight className="w-3.5 h-3.5" />
@@ -535,6 +557,8 @@ export function JamManualSection({
     </div>
   );
 }
+
+const SHORT_LEAVE_PAGE_SIZE = 6;
 
 interface IzinKeluarSectionProps {
   activeDate: string;
@@ -575,7 +599,6 @@ export function IzinKeluarSection({
   const [shortLeaveSearch, setShortLeaveSearch] = useState('');
   const [shortLeavePage, setShortLeavePage] = useState(1);
 
-  const SHORT_LEAVE_PAGE_SIZE = 6;
   const validAttendances = teacherAttendances.filter((a) => a.is_within_geofence);
   const totalDurationMinutes = shortLeaves.reduce(
     (sum, lv) => sum + (Number(lv.duration_minutes) || 0),
@@ -599,7 +622,7 @@ export function IzinKeluarSection({
     selectedPicketActor!.attendance_date !== selectedAttendance!.attendance_date;
 
   const computeDurationMinutes = (start: string, end: string): number | null => {
-    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return null;
+    if (!STRICT_HHMM_REGEX.test(start) || !STRICT_HHMM_REGEX.test(end)) return null;
     const [sh, sm] = start.split(':').map(Number);
     const [eh, em] = end.split(':').map(Number);
     const diff = eh * 60 + em - (sh * 60 + sm);
@@ -659,7 +682,7 @@ export function IzinKeluarSection({
           type="button"
           onClick={handleRefresh}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -698,7 +721,7 @@ export function IzinKeluarSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (submitting) return;
+              if (!canAccessForm || submitting) return;
               if (!shortLeaveForm.attendance_id) {
                 showToast('error', 'Pilih presensi guru / pengawas terlebih dahulu.');
                 return;
@@ -718,10 +741,10 @@ export function IzinKeluarSection({
                 return;
               }
               if (
-                !/^\d{2}:\d{2}$/.test(shortLeaveForm.leave_start_time) ||
-                !/^\d{2}:\d{2}$/.test(shortLeaveForm.leave_end_time)
+                !STRICT_HHMM_REGEX.test(shortLeaveForm.leave_start_time) ||
+                !STRICT_HHMM_REGEX.test(shortLeaveForm.leave_end_time)
               ) {
-                showToast('error', 'Format jam keluar dan jam kembali harus HH:MM.');
+                showToast('error', 'Format jam keluar dan jam kembali harus HH:MM (00:00–23:59).');
                 return;
               }
               if (shortLeaveForm.leave_end_time <= shortLeaveForm.leave_start_time) {
@@ -880,6 +903,7 @@ export function IzinKeluarSection({
               </label>
               <input
                 id="izin-keluar-reason"
+                maxLength={300}
                 placeholder="Contoh: Urusan keluarga / ke bank / dinas singkat"
                 value={shortLeaveForm.reason}
                 onChange={(e) =>
@@ -897,7 +921,8 @@ export function IzinKeluarSection({
                 previewDuration === null ||
                 isPicketDateMismatch
               }
-              className="w-full inline-flex items-center justify-center gap-2 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              aria-busy={submitting}
+              className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Catat Izin Keluar Sebentar
@@ -931,7 +956,7 @@ export function IzinKeluarSection({
                   setShortLeavePage(1);
                 }}
                 aria-label="Hapus pencarian izin keluar"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -939,25 +964,39 @@ export function IzinKeluarSection({
           </div>
 
           {filteredLeaves.length === 0 ? (
-            <AkademikEmptyState
-              icon={<Clock className="w-6 h-6 text-slate-400" />}
-              message={
-                shortLeaves.length === 0
-                  ? 'Belum ada catatan izin keluar sebentar.'
-                  : 'Tidak ada catatan izin keluar yang cocok dengan kata kunci pencarian Anda.'
-              }
-            />
+            <div className="space-y-2 text-center">
+              <AkademikEmptyState
+                icon={<Clock className="w-6 h-6 text-slate-400" />}
+                message={
+                  shortLeaves.length === 0
+                    ? 'Belum ada catatan izin keluar sebentar.'
+                    : 'Tidak ada catatan izin keluar yang cocok dengan kata kunci pencarian Anda.'
+                }
+              />
+              {shortLeaveSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShortLeaveSearch('');
+                    setShortLeavePage(1);
+                  }}
+                  className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+                >
+                  Reset Pencarian
+                </button>
+              )}
+            </div>
           ) : (
             <>
               <div className="space-y-2">
                 {paginatedLeaves.map((lv) => (
                   <div
                     key={lv.id}
-                    className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    className="min-w-0 p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="font-bold text-slate-900 truncate">
+                        <p className="font-bold text-slate-900 break-words">
                           {lv.leave_date} • {lv.teacher?.full_name || 'Guru'}
                         </p>
                         {lv.recorded_by_role && (
@@ -990,7 +1029,7 @@ export function IzinKeluarSection({
                       type="button"
                       disabled={safeShortLeavePage <= 1}
                       onClick={() => setShortLeavePage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Sebelumnya
@@ -1001,7 +1040,7 @@ export function IzinKeluarSection({
                       onClick={() =>
                         setShortLeavePage((p) => Math.min(totalShortLeavePages, p + 1))
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       Berikutnya
                       <ChevronRight className="w-3.5 h-3.5" />

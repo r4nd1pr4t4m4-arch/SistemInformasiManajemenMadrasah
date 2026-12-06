@@ -135,11 +135,12 @@ async function getTeacherLmsScope(
 const materialPayloadSchema = z.object({
   subject_id: z.string().uuid('Mata pelajaran wajib dipilih.'),
   classroom_id: z.string().uuid('Rombel wajib dipilih.'),
-  title: z.string().trim().min(3, 'Judul materi minimal 3 karakter.'),
-  chapter_label: z.string().optional().nullable(),
+  title: z.string().trim().min(3, 'Judul materi minimal 3 karakter.').max(200, 'Judul materi maksimal 200 karakter.'),
+  chapter_label: z.string().trim().max(100).optional().nullable(),
   material_type: z.enum(['MODUL_PDF', 'VIDEO', 'LINK', 'CATATAN']).default('MODUL_PDF'),
   file_url: z
     .string()
+    .max(1000, 'URL terlalu panjang.')
     .optional()
     .nullable()
     .refine(
@@ -150,15 +151,15 @@ const materialPayloadSchema = z.object({
       },
       { message: 'URL file/tautan harus diawali http://, https://, atau /.' }
     ),
-  content: z.string().optional().nullable(),
+  content: z.string().max(10000, 'Catatan materi maksimal 10.000 karakter.').optional().nullable(),
 });
 
 const assignmentPayloadSchema = z.object({
   subject_id: z.string().uuid('Mata pelajaran wajib dipilih.'),
   classroom_id: z.string().uuid('Rombel wajib dipilih.'),
-  title: z.string().trim().min(3, 'Judul tugas minimal 3 karakter.'),
-  description: z.string().optional().nullable(),
-  due_at: z.string().optional().nullable(),
+  title: z.string().trim().min(3, 'Judul tugas minimal 3 karakter.').max(200, 'Judul tugas maksimal 200 karakter.'),
+  description: z.string().max(5000, 'Deskripsi tugas maksimal 5.000 karakter.').optional().nullable(),
+  due_at: z.string().max(64).optional().nullable(),
   max_score: decimalNumber({ min: 1, max: 100, maxDecimals: 2, label: 'Nilai maksimal' }).default(100),
 });
 
@@ -185,6 +186,12 @@ const quizPayloadSchema = z.object({
 export async function GET() {
   const session = await getCurrentUserWithRoles();
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!hasAnyRole(session, PERMISSIONS.PEMBELAJARAN_VIEW)) {
+    return NextResponse.json(
+      { error: 'Akses ditolak. Peran akun Anda tidak memiliki izin membuka Ruang Belajar.' },
+      { status: 403 }
+    );
+  }
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({
       isTeacher: false,
@@ -283,9 +290,20 @@ export async function GET() {
       materials = materials.filter((m) => !m.classroom_id || m.classroom_id === myClassroomId);
       assignments = assignments.filter((a) => a.classroom_id === myClassroomId);
       quizzes = quizzes.filter((q) => q.is_published && q.classroom_id === myClassroomId);
+    } else {
+      materials = [];
+      assignments = [];
+      quizzes = [];
     }
     submissions = submissions.filter((s) => s.student_id === myStudentId);
     attempts = attempts.filter((a) => a.student_id === myStudentId);
+  } else {
+    // Pengguna non-guru & non-siswa: jangan bocorkan materi/pengumpulan siswa lintas kelas
+    materials = [];
+    assignments = [];
+    submissions = [];
+    quizzes = [];
+    attempts = [];
   }
 
   // Keamanan CBT: jangan kirim kunci jawaban (correctIndex) ke akun non-guru/siswa
@@ -301,19 +319,22 @@ export async function GET() {
     }));
   }
 
-  return NextResponse.json({
-    isTeacher,
-    hasTeachingSchedule: Boolean(teacherScope && teacherScope.pairKeys.size > 0),
-    studentId: myStudentId,
-    materials,
-    assignments,
-    submissions,
-    quizzes,
-    attempts,
-    subjects: isTeacher && teacherScope ? teacherScope.subjects : subjRes.data || [],
-    classrooms: isTeacher && teacherScope ? teacherScope.classrooms : clsRes.data || [],
-    classroomsBySubject: isTeacher && teacherScope ? teacherScope.classroomsBySubject : {},
-  });
+  return NextResponse.json(
+    {
+      isTeacher,
+      hasTeachingSchedule: Boolean(teacherScope && teacherScope.pairKeys.size > 0),
+      studentId: myStudentId,
+      materials,
+      assignments,
+      submissions,
+      quizzes,
+      attempts,
+      subjects: isTeacher && teacherScope ? teacherScope.subjects : subjRes.data || [],
+      classrooms: isTeacher && teacherScope ? teacherScope.classrooms : clsRes.data || [],
+      classroomsBySubject: isTeacher && teacherScope ? teacherScope.classroomsBySubject : {},
+    },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
 }
 
 export async function POST(request: Request) {
@@ -521,11 +542,28 @@ export async function POST(request: Request) {
       const p = z
         .object({
           assignment_id: z.string().uuid(),
-          submission_text: z.string().optional().nullable(),
-          attachment_url: z.string().optional().nullable(),
+          submission_text: z.string().trim().max(5000, 'Jawaban maksimal 5.000 karakter.').optional().nullable(),
+          attachment_url: z
+            .string()
+            .trim()
+            .max(1000, 'URL lampiran terlalu panjang.')
+            .optional()
+            .nullable()
+            .refine(
+              (val) => {
+                if (!val) return true;
+                return /^https?:\/\//i.test(val) || val.startsWith('/');
+              },
+              { message: 'URL lampiran harus diawali http://, https://, atau /.' }
+            ),
         })
         .safeParse(body);
-      if (!p.success) return NextResponse.json({ error: 'Data pengumpulan tugas tidak valid.' }, { status: 400 });
+      if (!p.success) {
+        return NextResponse.json(
+          { error: p.error.issues[0]?.message || 'Data pengumpulan tugas tidak valid.' },
+          { status: 400 }
+        );
+      }
 
       const { data: st } = await supabase
         .from('students')
@@ -533,6 +571,31 @@ export async function POST(request: Request) {
         .eq('profile_id', session.userId)
         .maybeSingle();
       if (!st?.id) return NextResponse.json({ error: 'Profil siswa tidak ditemukan.' }, { status: 400 });
+
+      const [{ data: targetAsg }, { data: studentEnr }] = await Promise.all([
+        supabase
+          .from('lms_assignments')
+          .select('id, classroom_id')
+          .eq('id', p.data.assignment_id)
+          .maybeSingle(),
+        supabase
+          .from('student_enrollments')
+          .select('classroom_id')
+          .eq('student_id', st.id)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      if (!targetAsg) {
+        return NextResponse.json({ error: 'Tugas tidak ditemukan.' }, { status: 404 });
+      }
+      if (targetAsg.classroom_id && studentEnr?.classroom_id !== targetAsg.classroom_id) {
+        return NextResponse.json(
+          { error: 'Anda tidak terdaftar pada rombel untuk tugas ini.' },
+          { status: 403 }
+        );
+      }
 
       const { data, error } = await supabase
         .from('lms_submissions')
@@ -558,7 +621,7 @@ export async function POST(request: Request) {
         .object({
           submission_id: z.string().uuid(),
           score: decimalNumber({ min: 0, max: 100, maxDecimals: 2, label: 'Nilai tugas' }),
-          teacher_feedback: z.string().optional().nullable(),
+          teacher_feedback: z.string().trim().max(1000, 'Catatan maksimal 1.000 karakter.').optional().nullable(),
         })
         .safeParse(body);
       if (!p.success) return NextResponse.json({ error: 'Nilai tidak valid.' }, { status: 400 });
@@ -699,12 +762,29 @@ export async function POST(request: Request) {
         .maybeSingle();
       if (!st?.id) return NextResponse.json({ error: 'Hanya akun siswa yang dapat mengerjakan CBT.' }, { status: 400 });
 
-      const { data: quiz } = await supabase
-        .from('lms_quizzes')
-        .select('id, questions')
-        .eq('id', p.data.quiz_id)
-        .single();
-      if (!quiz) return NextResponse.json({ error: 'Kuis tidak ditemukan.' }, { status: 404 });
+      const [{ data: quiz }, { data: studentEnr }] = await Promise.all([
+        supabase
+          .from('lms_quizzes')
+          .select('id, questions, classroom_id, is_published')
+          .eq('id', p.data.quiz_id)
+          .maybeSingle(),
+        supabase
+          .from('student_enrollments')
+          .select('classroom_id')
+          .eq('student_id', st.id)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+      if (!quiz || !quiz.is_published) {
+        return NextResponse.json({ error: 'Kuis tidak ditemukan.' }, { status: 404 });
+      }
+      if (quiz.classroom_id && studentEnr?.classroom_id !== quiz.classroom_id) {
+        return NextResponse.json(
+          { error: 'Anda tidak terdaftar pada rombel untuk kuis ini.' },
+          { status: 403 }
+        );
+      }
 
       const questions = Array.isArray(quiz.questions)
         ? (quiz.questions as Array<{ correctIndex: number }>)

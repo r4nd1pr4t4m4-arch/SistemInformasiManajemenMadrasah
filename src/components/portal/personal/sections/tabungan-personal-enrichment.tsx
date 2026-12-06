@@ -43,6 +43,8 @@ export function TabunganPersonalEnrichmentPanel({
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(false);
   const [autoSaveAmount, setAutoSaveAmount] = useState(100000);
   const [busy, setBusy] = useState(false);
+  const [deletingGoalId, setDeletingGoalId] = useState<string | null>(null);
+  const [confirmDeleteGoalId, setConfirmDeleteGoalId] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [goalForm, setGoalForm] = useState({ title: '', target_amount: 500000, target_date: '' });
@@ -55,26 +57,42 @@ export function TabunganPersonalEnrichmentPanel({
     notes: '',
   });
 
-  const loadEnrichment = useCallback(async () => {
-    const res = await fetch(`/api/keuangan/tabungan/enrichment?accountId=${encodeURIComponent(account.id)}`, {
-      cache: 'no-store',
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      setGoals(Array.isArray(data.goals) ? data.goals : []);
-      setWReqs(Array.isArray(data.withdrawalRequests) ? data.withdrawalRequests : []);
-      if (data.accountMeta) {
-        setAutoSaveEnabled(Boolean(data.accountMeta.auto_save_from_honorarium));
-        setAutoSaveAmount(Number(data.accountMeta.auto_save_amount || 100000));
+  const loadEnrichment = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const res = await fetch(
+          `/api/keuangan/tabungan/enrichment?accountId=${encodeURIComponent(account.id)}`,
+          {
+            cache: 'no-store',
+            signal,
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (signal?.aborted) return;
+        if (res.ok) {
+          setGoals(Array.isArray(data.goals) ? data.goals : []);
+          setWReqs(Array.isArray(data.withdrawalRequests) ? data.withdrawalRequests : []);
+          if (data.accountMeta) {
+            setAutoSaveEnabled(Boolean(data.accountMeta.auto_save_from_honorarium));
+            setAutoSaveAmount(Number(data.accountMeta.auto_save_amount || 100000));
+          }
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
       }
-    }
-  }, [account.id]);
+    },
+    [account.id]
+  );
 
   useEffect(() => {
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void loadEnrichment();
+      void loadEnrichment(controller.signal);
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [loadEnrichment]);
 
   async function handleAddGoal(e: FormEvent) {
@@ -103,8 +121,35 @@ export function TabunganPersonalEnrichmentPanel({
       setShowGoalForm(false);
       setMsg({ type: 'ok', text: 'Target tabungan berhasil ditambahkan.' });
       await loadEnrichment();
+    } catch {
+      setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menyimpan target tabungan.' });
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleDeleteGoal(goalId: string) {
+    if (deletingGoalId || busy) return;
+    setDeletingGoalId(goalId);
+    setMsg(null);
+    try {
+      const res = await fetch('/api/keuangan/tabungan/enrichment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'DELETE_GOAL', id: goalId }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMsg({ type: 'err', text: json.error || 'Gagal menghapus target tabungan.' });
+        return;
+      }
+      setConfirmDeleteGoalId(null);
+      setMsg({ type: 'ok', text: 'Target tabungan berhasil dihapus.' });
+      await loadEnrichment();
+    } catch {
+      setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menghapus target.' });
+    } finally {
+      setDeletingGoalId(null);
     }
   }
 
@@ -137,12 +182,15 @@ export function TabunganPersonalEnrichmentPanel({
         text: 'Pengajuan penarikan terencana dikirim ke Pengelola Tabungan. Notifikasi akan dikirim saat dicairkan.',
       });
       await loadEnrichment();
+    } catch {
+      setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat mengirim pengajuan penarikan.' });
     } finally {
       setBusy(false);
     }
   }
 
   async function handleSaveAutoSave() {
+    if (busy) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -156,9 +204,17 @@ export function TabunganPersonalEnrichmentPanel({
           auto_save_amount: Number(autoSaveAmount) || 0,
         }),
       });
-      if (res.ok) {
-        setMsg({ type: 'ok', text: 'Pengaturan tabungan sukarela dari honorarium GTK tersimpan.' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMsg({
+          type: 'err',
+          text: json.error || 'Gagal menyimpan pengaturan tabungan sukarela.',
+        });
+        return;
       }
+      setMsg({ type: 'ok', text: 'Pengaturan tabungan sukarela dari honorarium GTK tersimpan.' });
+    } catch {
+      setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menyimpan pengaturan.' });
     } finally {
       setBusy(false);
     }
@@ -178,7 +234,12 @@ export function TabunganPersonalEnrichmentPanel({
             {msg.type === 'ok' ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
             {msg.text}
           </span>
-          <button type="button" onClick={() => setMsg(null)}>
+          <button
+            type="button"
+            onClick={() => setMsg(null)}
+            aria-label="Tutup pesan notifikasi"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -200,7 +261,7 @@ export function TabunganPersonalEnrichmentPanel({
             <button
               type="button"
               onClick={() => setShowGoalForm((v) => !v)}
-              className="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 inline-flex items-center gap-1"
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 inline-flex items-center gap-1"
             >
               <Plus className="w-3.5 h-3.5" /> Tambah Target
             </button>
@@ -208,7 +269,7 @@ export function TabunganPersonalEnrichmentPanel({
               <button
                 type="button"
                 onClick={() => setShowWithdrawForm((v) => !v)}
-                className="px-3 py-1.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-bold hover:bg-amber-100 inline-flex items-center gap-1"
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-bold hover:bg-amber-100 inline-flex items-center gap-1"
               >
                 <Banknote className="w-3.5 h-3.5" /> Ajukan Penarikan
               </button>
@@ -221,24 +282,28 @@ export function TabunganPersonalEnrichmentPanel({
             <input
               type="text"
               required
+              maxLength={120}
+              disabled={busy}
               placeholder="Tujuan (mis. Study Tour / Qurban)"
               value={goalForm.title}
               onChange={(e) => setGoalForm({ ...goalForm, title: e.target.value })}
-              className="sm:col-span-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+              className="sm:col-span-2 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs disabled:bg-slate-100"
             />
             <input
               type="number"
               min={1000}
               step={1000}
               required
+              disabled={busy}
               value={goalForm.target_amount}
               onChange={(e) => setGoalForm({ ...goalForm, target_amount: Number(e.target.value) || 0 })}
-              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+              className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs disabled:bg-slate-100"
             />
             <button
               type="submit"
               disabled={busy}
-              className="rounded-xl bg-emerald-700 text-white text-xs font-bold px-3 py-2 hover:bg-emerald-800"
+              aria-busy={busy || undefined}
+              className="min-h-[40px] rounded-xl bg-emerald-700 text-white text-xs font-bold px-3 py-2 hover:bg-emerald-800 disabled:opacity-50"
             >
               Simpan Target
             </button>
@@ -253,31 +318,36 @@ export function TabunganPersonalEnrichmentPanel({
               step={1000}
               max={Number(account.balance)}
               required
+              disabled={busy}
               value={withdrawForm.requested_amount}
               onChange={(e) =>
                 setWithdrawForm({ ...withdrawForm, requested_amount: Number(e.target.value) || 0 })
               }
               placeholder="Nominal (kelipatan Rp 1.000)"
-              className="rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs"
+              className="min-h-[40px] rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs disabled:bg-slate-100"
             />
             <input
               type="date"
               required
+              disabled={busy}
               value={withdrawForm.planned_date}
               onChange={(e) => setWithdrawForm({ ...withdrawForm, planned_date: e.target.value })}
-              className="rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs"
+              className="min-h-[40px] rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs disabled:bg-slate-100"
             />
             <input
               type="text"
+              maxLength={300}
+              disabled={busy}
               placeholder="Keperluan (opsional)"
               value={withdrawForm.notes}
               onChange={(e) => setWithdrawForm({ ...withdrawForm, notes: e.target.value })}
-              className="rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs"
+              className="min-h-[40px] rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs disabled:bg-slate-100"
             />
             <button
               type="submit"
               disabled={busy}
-              className="rounded-xl bg-amber-600 text-white text-xs font-bold px-3 py-2 hover:bg-amber-700"
+              aria-busy={busy || undefined}
+              className="min-h-[40px] rounded-xl bg-amber-600 text-white text-xs font-bold px-3 py-2 hover:bg-amber-700 disabled:opacity-50"
             >
               Kirim Pengajuan
             </button>
@@ -296,20 +366,36 @@ export function TabunganPersonalEnrichmentPanel({
                       <span className="text-[11px] font-extrabold text-emerald-700">
                         {prog.progressPct}%
                       </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await fetch('/api/keuangan/tabungan/enrichment', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ action: 'DELETE_GOAL', id: g.id }),
-                          });
-                          await loadEnrichment();
-                        }}
-                        className="text-slate-400 hover:text-rose-600"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmDeleteGoalId === g.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={deletingGoalId === g.id}
+                            onClick={() => void handleDeleteGoal(g.id)}
+                            className="min-h-[30px] px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-bold hover:bg-rose-700 disabled:opacity-50"
+                          >
+                            {deletingGoalId === g.id ? '...' : 'Hapus'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingGoalId === g.id}
+                            onClick={() => setConfirmDeleteGoalId(null)}
+                            className="min-h-[30px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-semibold hover:bg-slate-200"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(deletingGoalId)}
+                          onClick={() => setConfirmDeleteGoalId(g.id)}
+                          aria-label={`Hapus target ${g.title}`}
+                          className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
@@ -391,8 +477,9 @@ export function TabunganPersonalEnrichmentPanel({
             <button
               type="button"
               disabled={busy}
+              aria-busy={busy || undefined}
               onClick={() => void handleSaveAutoSave()}
-              className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700"
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 disabled:opacity-50"
             >
               Simpan
             </button>

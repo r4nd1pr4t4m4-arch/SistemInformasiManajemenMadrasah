@@ -59,6 +59,7 @@ export function TabunganSection({
   const [trxAccountFilter, setTrxAccountFilter] = useState<string>('ALL');
   const [trxVisibleCount, setTrxVisibleCount] = useState<number>(15);
   const [exportingPdfMode, setExportingPdfMode] = useState<'filtered' | 'all' | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   if (data.savingsAccounts.length === 0) {
     return (
@@ -139,6 +140,7 @@ export function TabunganSection({
     if (targetTransactions.length === 0 || exportingPdfMode) return;
 
     setExportingPdfMode(mode);
+    setPdfError(null);
     try {
       await exportSavingsHistoryToPdf({
         institutionName: school.name || school.short_name || 'SiM-M',
@@ -156,6 +158,8 @@ export function TabunganSection({
         customStartDate: mode === 'all' ? undefined : customStartDate,
         customEndDate: mode === 'all' ? undefined : customEndDate,
       });
+    } catch {
+      setPdfError('Gagal membuat file PDF riwayat tabungan. Silakan coba lagi.');
     } finally {
       setExportingPdfMode(null);
     }
@@ -227,7 +231,13 @@ export function TabunganSection({
 
       {data.savingsAccounts.length > 0 && (
         <TabunganPersonalEnrichmentPanel
-          account={data.savingsAccounts.find((a) => a.is_active) || data.savingsAccounts[0]}
+          account={
+            (effectiveAccountFilter !== 'ALL'
+              ? data.savingsAccounts.find((a) => a.id === effectiveAccountFilter)
+              : null) ||
+            data.savingsAccounts.find((a) => a.is_active) ||
+            data.savingsAccounts[0]
+          }
           scope={scope}
         />
       )}
@@ -312,6 +322,26 @@ export function TabunganSection({
           )}
         </div>
 
+        {pdfError && (
+          <div
+            role="alert"
+            className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700 flex items-center justify-between gap-2"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{pdfError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setPdfError(null)}
+              aria-label="Tutup pesan gagal PDF"
+              className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg hover:bg-rose-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {data.savingsTransactions.length > 0 && (
           <div className="space-y-3 pt-1">
             {/* Baris 1: Pencarian, Rekening & Jenis Transaksi */}
@@ -327,7 +357,7 @@ export function TabunganSection({
                   }}
                   placeholder="Cari referensi, tanggal, atau keterangan..."
                   aria-label="Cari transaksi tabungan"
-                  className="w-full min-h-[40px] rounded-xl border border-slate-300/90 bg-white pl-9 pr-8 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  className="w-full min-h-[40px] rounded-xl border border-slate-300/90 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
                 {trxSearch && (
                   <button
@@ -337,7 +367,7 @@ export function TabunganSection({
                       setTrxVisibleCount(15);
                     }}
                     aria-label="Hapus pencarian transaksi"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -412,7 +442,7 @@ export function TabunganSection({
                           if (!customStartDate) setCustomStartDate(todayIso);
                         }
                       }}
-                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${trxDatePreset === preset.key
+                      className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${trxDatePreset === preset.key
                           ? 'bg-slate-900 text-white border-slate-900'
                           : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                         }`}
@@ -426,7 +456,7 @@ export function TabunganSection({
                   <button
                     type="button"
                     onClick={resetAllFilters}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-700 transition"
+                    className="min-h-[34px] px-2 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-emerald-700 transition"
                   >
                     <RotateCcw className="w-3 h-3" /> Reset Filter
                   </button>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   Loader2,
@@ -109,7 +110,7 @@ export function PersonalWorkspace({
   const childrenList = Array.isArray(data?.children) ? data.children : [];
 
   return (
-    <div className="space-y-6 min-w-0">
+    <div className="space-y-6 min-w-0 overflow-x-clip">
       {/* Header & Identity Banner */}
       <div className="glass-card rounded-3xl p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="min-w-0">
@@ -213,17 +214,27 @@ export function PersonalWorkspace({
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setLoading(true);
-              setError(null);
-              setReloadTick((t) => t + 1);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {(error.toLowerCase().includes('login') || error.toLowerCase().includes('unauthorized')) && (
+              <Link
+                href="/login"
+                className="min-h-[38px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-rose-700 text-white font-semibold hover:bg-rose-800 transition"
+              >
+                Masuk Kembali
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setError(null);
+                setReloadTick((t) => t + 1);
+              }}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+            </button>
+          </div>
         </div>
       )}
 

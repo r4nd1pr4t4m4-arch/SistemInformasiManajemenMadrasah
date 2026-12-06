@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 
 interface PpdbDocRow {
@@ -63,12 +64,47 @@ const CMS_QUICK_LINKS = [
 
 function isSafeDocUrl(url: string | null | undefined): boolean {
   if (!url) return false;
+  const trimmed = url.trim();
   return (
-    url.startsWith('https://') ||
-    url.startsWith('http://') ||
-    url.startsWith('/') ||
-    url.startsWith('data:')
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('ppdb/') ||
+    trimmed.startsWith('student-documents/')
   );
+}
+
+function sanitizeExcelCell(val: string | null | undefined): string {
+  const s = String(val ?? '');
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+}
+
+async function requestPpdbRegistrations(signal: AbortSignal): Promise<{
+  registrations: PpdbRow[];
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const res = await fetch('/api/cms/ppdb', { cache: 'no-store', signal });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    return {
+      registrations: [],
+      unauthorized: true,
+      error: data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!res.ok) {
+    return {
+      registrations: [],
+      unauthorized: false,
+      error: data?.error || 'Gagal memuat data pendaftar PPDB.',
+    };
+  }
+  return {
+    registrations: Array.isArray(data?.registrations) ? data.registrations : [],
+    unauthorized: false,
+  };
 }
 
 export default function CmsPpdbPage() {
@@ -77,10 +113,12 @@ export default function CmsPpdbPage() {
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [bulkSyncing, setBulkSyncing] = useState(false);
+  const [verifyingDocId, setVerifyingDocId] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [filterTab, setFilterTab] = useState<
@@ -96,12 +134,21 @@ export default function CmsPpdbPage() {
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const detailModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(detailModalRef, Boolean(detailRow));
 
   function showToast(text: string, type: 'ok' | 'err' = 'ok') {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ type, text });
     toastTimerRef.current = setTimeout(() => setToast(null), 5000);
   }
+
+  const closeDetailModal = useCallback(() => {
+    if (savingNotes || verifyingDocId) return;
+    setDetailRow(null);
+    setDetailNotesDraft('');
+  }, [savingNotes, verifyingDocId]);
 
   const loadRegistrations = useCallback(async (isSilent = false) => {
     abortRef.current?.abort();
@@ -112,16 +159,14 @@ export default function CmsPpdbPage() {
     else setRefreshing(true);
 
     try {
-      const res = await fetch('/api/cms/ppdb', {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data?.error || 'Gagal memuat data pendaftar PPDB.');
+      const result = await requestPpdbRegistrations(controller.signal);
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLoadError(result.error);
+      } else {
+        setPpdbList(result.registrations);
+        setLoadError(null);
       }
-      setPpdbList(Array.isArray(data?.registrations) ? data.registrations : []);
-      setLoadError(null);
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setLoadError((err as Error)?.message || 'Tidak dapat terhubung ke server.');
@@ -137,15 +182,15 @@ export default function CmsPpdbPage() {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    fetch('/api/cms/ppdb', { cache: 'no-store', signal: controller.signal })
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data?.error || 'Gagal memuat data pendaftar PPDB.');
-        return data;
-      })
-      .then((data) => {
-        setPpdbList(Array.isArray(data?.registrations) ? data.registrations : []);
-        setLoadError(null);
+    requestPpdbRegistrations(controller.signal)
+      .then((result) => {
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLoadError(result.error);
+        } else {
+          setPpdbList(result.registrations);
+          setLoadError(null);
+        }
       })
       .catch((err) => {
         if ((err as { name?: string })?.name === 'AbortError') return;
@@ -166,15 +211,21 @@ export default function CmsPpdbPage() {
 
   useEffect(() => {
     if (!detailRow) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDetailRow(null);
+      if (e.key === 'Escape') closeDetailModal();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [detailRow]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [detailRow, closeDetailModal]);
 
   async function handleSaveAdminNotes() {
-    if (!detailRow) return;
+    if (!canManage || !detailRow || savingNotes) return;
     setSavingNotes(true);
     try {
       const res = await fetch('/api/cms/ppdb', {
@@ -205,6 +256,8 @@ export default function CmsPpdbPage() {
   }
 
   async function handleToggleDocVerify(docId: string, nextVerified: boolean) {
+    if (!canManage || verifyingDocId) return;
+    setVerifyingDocId(docId);
     try {
       const res = await fetch('/api/cms/ppdb', {
         method: 'POST',
@@ -241,10 +294,13 @@ export default function CmsPpdbPage() {
       showToast(nextVerified ? 'Berkas ditandai terverifikasi.' : 'Status verifikasi berkas dibatalkan.');
     } catch {
       showToast('Gagal terhubung ke server.', 'err');
+    } finally {
+      setVerifyingDocId(null);
     }
   }
 
   async function handleUpdatePpdbStatus(id: string, status: string) {
+    if (!canManage || updatingId) return;
     setUpdatingId(id);
     try {
       const res = await fetch('/api/cms/ppdb', {
@@ -272,6 +328,7 @@ export default function CmsPpdbPage() {
   }
 
   async function handleSyncSingle(row: PpdbRow) {
+    if (!canManage || syncingId || bulkSyncing) return;
     setSyncingId(row.id);
     try {
       const res = await fetch('/api/cms/ppdb', {
@@ -295,13 +352,24 @@ export default function CmsPpdbPage() {
     }
   }
 
-  const unsyncedLulusIds = useMemo(
-    () => ppdbList.filter((r) => r.status === 'LULUS' && !r.synced_student_id).map((r) => r.id),
-    [ppdbList]
-  );
+  const tabCounts = useMemo(() => {
+    let synced = 0;
+    let mutasi = 0;
+    let pending = 0;
+    const unsyncedIds: string[] = [];
+    for (const r of ppdbList) {
+      if (r.status === 'LULUS' && !r.synced_student_id) unsyncedIds.push(r.id);
+      if (r.synced_student_id) synced += 1;
+      if (r.pathway === 'MUTASI') mutasi += 1;
+      if (r.status === 'MENUNGGU_VERIFIKASI') pending += 1;
+    }
+    return { unsyncedIds, synced, mutasi, pending };
+  }, [ppdbList]);
+
+  const unsyncedLulusIds = tabCounts.unsyncedIds;
 
   async function handleBulkSync() {
-    if (unsyncedLulusIds.length === 0) return;
+    if (!canManage || bulkSyncing || syncingId || unsyncedLulusIds.length === 0) return;
     setBulkSyncing(true);
     try {
       const res = await fetch('/api/cms/ppdb', {
@@ -363,16 +431,16 @@ export default function CmsPpdbPage() {
       'Catatan Admin',
     ];
     const rows = filtered.map((r) => [
-      r.registration_number,
-      r.full_name,
-      r.nisn || '-',
-      r.nik || '-',
-      r.previous_school || '-',
-      r.pathway,
-      r.parent_name,
-      r.parent_phone,
-      r.status,
-      r.admin_notes || '',
+      sanitizeExcelCell(r.registration_number),
+      sanitizeExcelCell(r.full_name),
+      sanitizeExcelCell(r.nisn || '-'),
+      sanitizeExcelCell(r.nik || '-'),
+      sanitizeExcelCell(r.previous_school || '-'),
+      sanitizeExcelCell(r.pathway),
+      sanitizeExcelCell(r.parent_name),
+      sanitizeExcelCell(r.parent_phone),
+      sanitizeExcelCell(r.status),
+      sanitizeExcelCell(r.admin_notes || ''),
     ]);
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
     const wb = XLSX.utils.book_new();
@@ -394,22 +462,33 @@ export default function CmsPpdbPage() {
       <div className="max-w-6xl mx-auto glass-card rounded-3xl p-8 sm:p-10 text-center space-y-3 border border-rose-200">
         <AlertCircle className="w-9 h-9 text-rose-500 mx-auto" />
         <h1 className="text-base sm:text-lg font-bold text-slate-900">
-          Gagal Memuat Data Pendaftar PPDB
+          {isUnauthorized ? 'Sesi Login Berakhir' : 'Gagal Memuat Data Pendaftar PPDB'}
         </h1>
         <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">{loadError}</p>
-        <button
-          type="button"
-          onClick={() => void loadRegistrations(false)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          {isUnauthorized ? (
+            <Link
+              href="/login?redirect=/portal/cms/ppdb"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              Masuk Kembali
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void loadRegistrations(false)}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+            </button>
+          )}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6">
+    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0 overflow-x-clip">
       {/* Quick CMS Sub-navigation */}
       <nav
         aria-label="Navigasi Modul CMS"
@@ -456,9 +535,9 @@ export default function CmsPpdbPage() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5 -mt-1"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -528,15 +607,15 @@ export default function CmsPpdbPage() {
               { id: 'LULUS_UNSYNCED', label: `Lulus Siap Sinkron (${unsyncedLulusIds.length})` },
               {
                 id: 'SYNCED',
-                label: `Sudah Tersinkron (${ppdbList.filter((r) => !!r.synced_student_id).length})`,
+                label: `Sudah Tersinkron (${tabCounts.synced})`,
               },
               {
                 id: 'MUTASI',
-                label: `Mutasi Masuk (${ppdbList.filter((r) => r.pathway === 'MUTASI').length})`,
+                label: `Mutasi Masuk (${tabCounts.mutasi})`,
               },
               {
                 id: 'PENDING',
-                label: `Menunggu (${ppdbList.filter((r) => r.status === 'MENUNGGU_VERIFIKASI').length})`,
+                label: `Menunggu (${tabCounts.pending})`,
               },
             ].map((t) => (
               <button
@@ -578,7 +657,7 @@ export default function CmsPpdbPage() {
                   setVisibleCount(PAGE_SIZE);
                 }}
                 aria-label="Hapus pencarian"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -683,12 +762,12 @@ export default function CmsPpdbPage() {
                             aria-label={`Ubah status ${row.full_name}`}
                             className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-50"
                           >
-                            <option value="MENUNGGU_VERIFIKASI">MENUNGGU_VERIFIKASI</option>
-                            <option value="TERVERIFIKASI">TERVERIFIKASI</option>
-                            <option value="PERLU_PERBAIKAN">PERLU_PERBAIKAN</option>
-                            <option value="LULUS">LULUS</option>
-                            <option value="CADANGAN">CADANGAN</option>
-                            <option value="TIDAK_LULUS">TIDAK_LULUS</option>
+                            <option value="MENUNGGU_VERIFIKASI">Menunggu Verifikasi</option>
+                            <option value="TERVERIFIKASI">Terverifikasi</option>
+                            <option value="PERLU_PERBAIKAN">Perlu Perbaikan</option>
+                            <option value="LULUS">Lulus</option>
+                            <option value="CADANGAN">Cadangan</option>
+                            <option value="TIDAK_LULUS">Tidak Lulus</option>
                           </select>
 
                           {row.status === 'LULUS' && (
@@ -743,16 +822,17 @@ export default function CmsPpdbPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="ppdb-detail-title"
-          onClick={() => setDetailRow(null)}
+          onClick={closeDetailModal}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5"
         >
           <div
+            ref={detailModalRef}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
+            className="w-full max-w-xl max-h-[90dvh] flex flex-col rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
           >
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+            <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-100 bg-white/95 backdrop-blur shrink-0">
               <div className="min-w-0">
-                <span className="font-mono text-xs font-bold text-emerald-700">
+                <span className="font-mono text-xs font-bold text-emerald-700 break-all">
                   {detailRow.registration_number}
                 </span>
                 <h2
@@ -764,14 +844,16 @@ export default function CmsPpdbPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setDetailRow(null)}
+                disabled={savingNotes || Boolean(verifyingDocId)}
+                onClick={closeDetailModal}
                 aria-label="Tutup detail pendaftar"
-                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition shrink-0"
+                className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 transition shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            <div className="overflow-y-auto overscroll-contain flex-1 p-5 sm:p-6 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
               <div>
                 <span className="text-slate-500">NISN / NIK:</span>
@@ -809,16 +891,19 @@ export default function CmsPpdbPage() {
                   <div className="space-y-2">
                     <textarea
                       rows={2}
+                      maxLength={2000}
+                      disabled={savingNotes}
                       value={detailNotesDraft}
                       onChange={(e) => setDetailNotesDraft(e.target.value)}
                       placeholder="Tambahkan catatan verifikasi, alasan perbaikan, atau info kelas tujuan mutasi..."
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:opacity-60"
                     />
                     <button
                       type="button"
                       disabled={savingNotes}
+                      aria-busy={savingNotes}
                       onClick={handleSaveAdminNotes}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold transition"
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold transition"
                     >
                       {savingNotes && <Loader2 className="w-3 h-3 animate-spin" />}
                       Simpan Catatan
@@ -843,66 +928,74 @@ export default function CmsPpdbPage() {
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {detailRow.ppdb_documents.map((doc) => (
-                    <div
-                      key={doc.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs min-w-0"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold text-slate-800 truncate">
-                          {doc.file_name || doc.document_type}
-                        </p>
-                        <p className="text-[10px] text-slate-500">
-                          {doc.document_type} •{' '}
-                          <span className={doc.is_verified ? 'text-emerald-700 font-bold' : 'text-amber-700'}>
-                            {doc.is_verified ? 'Terverifikasi' : 'Belum Diverifikasi'}
-                          </span>
-                        </p>
+                  {detailRow.ppdb_documents.map((doc) => {
+                    const isVerifyingDoc = verifyingDocId === doc.id;
+                    return (
+                      <div
+                        key={doc.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs min-w-0"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-slate-800 truncate">
+                            {doc.file_name || doc.document_type}
+                          </p>
+                          <p className="text-[10px] text-slate-500">
+                            {doc.document_type} •{' '}
+                            <span className={doc.is_verified ? 'text-emerald-700 font-bold' : 'text-amber-700'}>
+                              {doc.is_verified ? 'Terverifikasi' : 'Belum Diverifikasi'}
+                            </span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {canManage && (
+                            <button
+                              type="button"
+                              disabled={Boolean(verifyingDocId)}
+                              aria-busy={isVerifyingDoc}
+                              onClick={() => void handleToggleDocVerify(doc.id, !doc.is_verified)}
+                              className={`min-h-[36px] inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border disabled:opacity-50 transition ${
+                                doc.is_verified
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
+                              }`}
+                            >
+                              {isVerifyingDoc && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>{doc.is_verified ? '✓ Valid' : 'Verifikasi'}</span>
+                            </button>
+                          )}
+                          {isSafeDocUrl(doc.file_url) && (
+                            <a
+                              href={`/api/cms/ppdb/document?id=${encodeURIComponent(doc.id)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[36px] inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-emerald-300 text-emerald-700 font-semibold transition"
+                            >
+                              <span>Buka</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {canManage && (
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleDocVerify(doc.id, !doc.is_verified)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
-                              doc.is_verified
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                                : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
-                            }`}
-                          >
-                            {doc.is_verified ? '✓ Valid' : 'Verifikasi'}
-                          </button>
-                        )}
-                        {isSafeDocUrl(doc.file_url) && (
-                          <a
-                            href={`/api/cms/ppdb/document?id=${encodeURIComponent(doc.id)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-emerald-300 text-emerald-700 font-semibold transition"
-                          >
-                            <span>Buka</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
+            </div>
 
-            <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-5 sm:px-6 py-3.5 border-t border-slate-100 bg-slate-50/80 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleExportPpdbExcel}
-                className="px-4 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold transition"
+                className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold transition"
               >
                 Ekspor Daftar PPDB (.xlsx)
               </button>
               <button
                 type="button"
-                onClick={() => setDetailRow(null)}
-                className="w-full sm:w-auto min-h-[40px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+                disabled={savingNotes || Boolean(verifyingDocId)}
+                onClick={closeDetailModal}
+                className="w-full sm:w-auto min-h-[40px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition"
               >
                 Tutup
               </button>

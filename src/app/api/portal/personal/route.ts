@@ -438,32 +438,35 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({
-    scope,
-    profile: {
-      userId: session.userId,
-      fullName: session.fullName,
-      email: session.email,
-      roles: session.roles,
+  return NextResponse.json(
+    {
+      scope,
+      profile: {
+        userId: session.userId,
+        fullName: session.fullName,
+        email: session.email,
+        roles: session.roles,
+      },
+      student: activeStudent,
+      children,
+      teacher: activeTeacher,
+      classroom: activeClassroom,
+      schedules,
+      pickets,
+      savingsAccounts,
+      savingsTransactions,
+      attendances,
+      bills,
+      payments,
+      financePaymentChannels,
+      sppDispensations,
+      honorariums,
+      bkRecords,
+      examRooms,
+      cbtExamCard,
+      guruWaliTeacher,
+      guruWaliLogs,
     },
-    student: activeStudent,
-    children,
-    teacher: activeTeacher,
-    classroom: activeClassroom,
-    schedules,
-    pickets,
-    savingsAccounts,
-    savingsTransactions,
-    attendances,
-    bills,
-    payments,
-    financePaymentChannels,
-    sppDispensations,
-    honorariums,
-    bkRecords,
-    examRooms,
-    cbtExamCard,
-    guruWaliTeacher,
-    guruWaliLogs,
-  });
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
 }

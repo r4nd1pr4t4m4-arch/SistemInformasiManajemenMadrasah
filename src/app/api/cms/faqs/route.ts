@@ -5,9 +5,9 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
 const FaqCreateSchema = z.object({
-  question: z.string().trim().min(5, 'Pertanyaan minimal 5 karakter.'),
-  answer: z.string().trim().min(5, 'Jawaban minimal 5 karakter.'),
-  sort_order: z.coerce.number().int().min(0).default(0),
+  question: z.string().trim().min(5, 'Pertanyaan minimal 5 karakter.').max(500),
+  answer: z.string().trim().min(5, 'Jawaban minimal 5 karakter.').max(5000),
+  sort_order: z.coerce.number().int().min(0).max(100000).default(0),
   is_published: z.boolean().default(true),
 });
 
@@ -37,7 +37,14 @@ export async function GET() {
     .order('created_at', { ascending: false });
 
   if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-  return NextResponse.json({ faqs: data || [] });
+  return NextResponse.json(
+    { faqs: data || [] },
+    {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {
@@ -152,9 +159,10 @@ export async function DELETE(request: Request) {
         { status: 400 }
       );
     }
-    const { error } = await supabase.from('faqs').delete().in('id', parsed.data.ids);
+    const uniqueIds = Array.from(new Set(parsed.data.ids));
+    const { error } = await supabase.from('faqs').delete().in('id', uniqueIds);
     if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-    return NextResponse.json({ ok: true, deletedCount: parsed.data.ids.length });
+    return NextResponse.json({ ok: true, deletedCount: uniqueIds.length });
   } catch {
     return NextResponse.json({ error: 'Gagal menghapus FAQ terpilih.' }, { status: 500 });
   }

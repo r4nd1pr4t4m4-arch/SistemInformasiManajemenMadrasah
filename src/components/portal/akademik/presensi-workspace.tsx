@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { verifyGeofence } from '@/lib/domain/geofence';
 import { getWibTodayDateString } from '@/lib/domain/jtm-late-penalty';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
@@ -42,14 +43,136 @@ import { PresensiModals } from './presensi/presensi-modals';
 
 export type { PresensiSection };
 
+async function requestPresensiData(signal: AbortSignal): Promise<{
+  teachers: TeacherOpt[];
+  classrooms: ClassroomOpt[];
+  enrollments: EnrollmentRow[];
+  studentAttendances: StudentAttendanceRow[];
+  schedules: ScheduleRow[];
+  examSupervisors: ExamSupervisorOpt[];
+  examCommittees: ExamCommitteeOpt[];
+  teacherAttendances: TeacherAttendanceRow[];
+  delegations: DelegationRow[];
+  journals: JournalRow[];
+  picketReports: PicketReportRow[];
+  shortLeaves: ShortLeaveRow[];
+  sessionConfirmations: SessionConfirmationRow[];
+  todayDate: string | null;
+  canAdminConfirm: boolean;
+  geofenceConfig: {
+    enabled: boolean;
+    latitude: number;
+    longitude: number;
+    radiusMeters: number;
+  } | null;
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const [biRes, prRes] = await Promise.all([
+    fetch('/api/akademik/buku-induk', { cache: 'no-store', signal }),
+    fetch('/api/akademik/presensi', { cache: 'no-store', signal }),
+  ]);
+  const [bi, pr] = await Promise.all([
+    biRes.json().catch(() => ({})),
+    prRes.json().catch(() => ({})),
+  ]);
+  if (biRes.status === 401 || prRes.status === 401) {
+    return {
+      teachers: [],
+      classrooms: [],
+      enrollments: [],
+      studentAttendances: [],
+      schedules: [],
+      examSupervisors: [],
+      examCommittees: [],
+      teacherAttendances: [],
+      delegations: [],
+      journals: [],
+      picketReports: [],
+      shortLeaves: [],
+      sessionConfirmations: [],
+      todayDate: null,
+      canAdminConfirm: false,
+      geofenceConfig: null,
+      unauthorized: true,
+      error: bi?.error || pr?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!biRes.ok) {
+    return {
+      teachers: [],
+      classrooms: [],
+      enrollments: [],
+      studentAttendances: [],
+      schedules: [],
+      examSupervisors: [],
+      examCommittees: [],
+      teacherAttendances: [],
+      delegations: [],
+      journals: [],
+      picketReports: [],
+      shortLeaves: [],
+      sessionConfirmations: [],
+      todayDate: null,
+      canAdminConfirm: false,
+      geofenceConfig: null,
+      unauthorized: false,
+      error: bi?.error || 'Gagal memuat data GTK.',
+    };
+  }
+  if (!prRes.ok) {
+    return {
+      teachers: [],
+      classrooms: [],
+      enrollments: [],
+      studentAttendances: [],
+      schedules: [],
+      examSupervisors: [],
+      examCommittees: [],
+      teacherAttendances: [],
+      delegations: [],
+      journals: [],
+      picketReports: [],
+      shortLeaves: [],
+      sessionConfirmations: [],
+      todayDate: null,
+      canAdminConfirm: false,
+      geofenceConfig: null,
+      unauthorized: false,
+      error: pr?.error || 'Gagal memuat data presensi.',
+    };
+  }
+  return {
+    teachers: Array.isArray(bi?.teachers) ? bi.teachers : [],
+    classrooms: Array.isArray(pr?.classrooms) ? pr.classrooms : [],
+    enrollments: Array.isArray(pr?.enrollments) ? pr.enrollments : [],
+    studentAttendances: Array.isArray(pr?.studentAttendances) ? pr.studentAttendances : [],
+    schedules: Array.isArray(pr?.schedules) ? pr.schedules : [],
+    examSupervisors: Array.isArray(pr?.examSupervisors) ? pr.examSupervisors : [],
+    examCommittees: Array.isArray(pr?.examCommittees) ? pr.examCommittees : [],
+    teacherAttendances: Array.isArray(pr?.teacherAttendances) ? pr.teacherAttendances : [],
+    delegations: Array.isArray(pr?.delegations) ? pr.delegations : [],
+    journals: Array.isArray(pr?.journals) ? pr.journals : [],
+    picketReports: Array.isArray(pr?.picketReports) ? pr.picketReports : [],
+    shortLeaves: Array.isArray(pr?.shortLeaves) ? pr.shortLeaves : [],
+    sessionConfirmations: Array.isArray(pr?.sessionConfirmations) ? pr.sessionConfirmations : [],
+    todayDate: typeof pr?.todayDate === 'string' ? pr.todayDate : null,
+    canAdminConfirm: Boolean(pr?.canAdminConfirm),
+    geofenceConfig: pr?.geofenceConfig || null,
+    unauthorized: false,
+  };
+}
+
 export function PresensiWorkspace({ section }: { section: PresensiSection }) {
   const { hasPermission } = usePortalSession();
   const canSubmitPresensi = hasPermission(PERMISSIONS.PRESENSI_SUBMIT);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const { toast, showToast, dismissToast } = useAkademikToast();
+  const abortRef = useRef<AbortController | null>(null);
 
   const [teachers, setTeachers] = useState<TeacherOpt[]>([]);
   const [classrooms, setClassrooms] = useState<ClassroomOpt[]>([]);
@@ -102,45 +225,52 @@ export function PresensiWorkspace({ section }: { section: PresensiSection }) {
   });
 
   const loadData = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const [biRes, prRes] = await Promise.all([
-        fetch('/api/akademik/buku-induk', { cache: 'no-store' }),
-        fetch('/api/akademik/presensi', { cache: 'no-store' }),
-      ]);
-      const bi = await biRes.json();
-      const pr = await prRes.json();
-      if (!biRes.ok) throw new Error(bi.error || 'Gagal memuat data GTK.');
-      if (!prRes.ok) throw new Error(pr.error || 'Gagal memuat data presensi.');
-      setLoadError(null);
-      const loadedTeachers: TeacherOpt[] = bi.teachers || [];
-      setTeachers(loadedTeachers);
-      if (loadedTeachers.length === 1) {
-        setTeacherAttForm((prev) =>
-          prev.teacher_id ? prev : { ...prev, teacher_id: loadedTeachers[0].id }
-        );
-      }
-      setClassrooms(pr.classrooms || []);
-      setEnrollments(pr.enrollments || []);
-      setStudentAttendances(pr.studentAttendances || []);
-      setSchedules(pr.schedules || []);
-      setExamSupervisors(pr.examSupervisors || []);
-      setExamCommittees(pr.examCommittees || []);
-      setTeacherAttendances(pr.teacherAttendances || []);
-      setDelegations(pr.delegations || []);
-      setJournals(pr.journals || []);
-      setPicketReports(pr.picketReports || []);
-      setShortLeaves(pr.shortLeaves || []);
-      setSessionConfirmations(pr.sessionConfirmations || []);
-      if (pr.todayDate) setTodayDate(pr.todayDate);
-      setCanAdminConfirm(Boolean(pr.canAdminConfirm));
-      if (pr.geofenceConfig) {
-        setGeofenceConfig(pr.geofenceConfig);
+      const result = await requestPresensiData(controller.signal);
+      if (controller.signal.aborted) return;
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLoadError(result.error);
+      } else {
+        setLoadError(null);
+        setTeachers(result.teachers);
+        if (result.teachers.length === 1) {
+          setTeacherAttForm((prev) =>
+            prev.teacher_id ? prev : { ...prev, teacher_id: result.teachers[0].id }
+          );
+        }
+        setClassrooms(result.classrooms);
+        setEnrollments(result.enrollments);
+        setStudentAttendances(result.studentAttendances);
+        setSchedules(result.schedules);
+        setExamSupervisors(result.examSupervisors);
+        setExamCommittees(result.examCommittees);
+        setTeacherAttendances(result.teacherAttendances);
+        setDelegations(result.delegations);
+        setJournals(result.journals);
+        setPicketReports(result.picketReports);
+        setShortLeaves(result.shortLeaves);
+        setSessionConfirmations(result.sessionConfirmations);
+        if (result.todayDate) setTodayDate(result.todayDate);
+        setCanAdminConfirm(result.canAdminConfirm);
+        if (result.geofenceConfig) {
+          setGeofenceConfig(result.geofenceConfig);
+        }
       }
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Gagal terhubung ke server.');
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (!controller.signal.aborted) {
+        setLoadError(err instanceof Error ? err.message : 'Gagal terhubung ke server.');
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (abortRef.current === controller) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -195,12 +325,106 @@ export function PresensiWorkspace({ section }: { section: PresensiSection }) {
   );
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadData();
-      captureBrowserGps(false);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadData, captureBrowserGps]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    requestPresensiData(controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLoadError(result.error);
+        } else {
+          setLoadError(null);
+          setTeachers(result.teachers);
+          if (result.teachers.length === 1) {
+            setTeacherAttForm((prev) =>
+              prev.teacher_id ? prev : { ...prev, teacher_id: result.teachers[0].id }
+            );
+          }
+          setClassrooms(result.classrooms);
+          setEnrollments(result.enrollments);
+          setStudentAttendances(result.studentAttendances);
+          setSchedules(result.schedules);
+          setExamSupervisors(result.examSupervisors);
+          setExamCommittees(result.examCommittees);
+          setTeacherAttendances(result.teacherAttendances);
+          setDelegations(result.delegations);
+          setJournals(result.journals);
+          setPicketReports(result.picketReports);
+          setShortLeaves(result.shortLeaves);
+          setSessionConfirmations(result.sessionConfirmations);
+          if (result.todayDate) setTodayDate(result.todayDate);
+          setCanAdminConfirm(result.canAdminConfirm);
+          if (result.geofenceConfig) {
+            setGeofenceConfig(result.geofenceConfig);
+          }
+        }
+      })
+      .catch((err) => {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setLoadError(err instanceof Error ? err.message : 'Gagal terhubung ke server.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (section !== 'gps') return;
+    let active = true;
+    if (typeof window === 'undefined' || !navigator.geolocation) {
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setLocationStatus('unsupported');
+        setGpsCaptured(false);
+        setLocationError('Browser/perangkat Anda tidak mendukung layanan lokasi (GPS).');
+      });
+      return () => {
+        active = false;
+      };
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (!active) return;
+        setTeacherAttForm((prev) => ({
+          ...prev,
+          latitude: Number(pos.coords.latitude.toFixed(6)),
+          longitude: Number(pos.coords.longitude.toFixed(6)),
+        }));
+        setLocationStatus('granted');
+        setGpsCaptured(true);
+        setLocationError(null);
+      },
+      (err) => {
+        if (!active) return;
+        setLocationStatus('denied');
+        setGpsCaptured(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocationError(
+            'Izin lokasi (GPS) ditolak. Aktifkan izin lokasi pada browser agar tombol presensi dapat digunakan.'
+          );
+        } else {
+          setLocationError(
+            'Gagal membaca koordinat GPS perangkat. Pastikan GPS aktif lalu klik "Ambil GPS Perangkat".'
+          );
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+
+    return () => {
+      active = false;
+    };
+  }, [section]);
 
   const postPresensi = useCallback(
     async (body: unknown): Promise<PostPresensiResponse | null> => {
@@ -210,13 +434,19 @@ export function PresensiWorkspace({ section }: { section: PresensiSection }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          setIsUnauthorized(true);
+          setLoadError(data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.');
+          showToast('error', data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.');
+          return null;
+        }
         if (!res.ok) {
-          if (res.status === 403 && data.code === 'OUTSIDE_GEOFENCE' && data.geofence) {
+          if (res.status === 403 && data?.code === 'OUTSIDE_GEOFENCE' && data?.geofence) {
             setOutsideModal(data.geofence);
             return null;
           }
-          showToast('error', data.error || 'Terjadi kesalahan.');
+          showToast('error', data?.error || 'Terjadi kesalahan.');
           return null;
         }
         await loadData();
@@ -390,9 +620,24 @@ export function PresensiWorkspace({ section }: { section: PresensiSection }) {
     geofenceConfig.enabled && (locationStatus !== 'granted' || !gpsCaptured);
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6 min-w-0 overflow-x-clip">
       <AkademikToast toast={toast} onDismiss={dismissToast} />
-      <AkademikErrorBanner error={loadError} onRetry={handleRefresh} />
+      {isUnauthorized ? (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-200 bg-rose-50/90 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900"
+        >
+          <span>{loadError || 'Sesi Anda telah berakhir. Silakan login kembali.'}</span>
+          <Link
+            href={`/login?redirect=${encodeURIComponent(`/portal/akademik/presensi/${section}`)}`}
+            className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition"
+          >
+            Masuk Kembali
+          </Link>
+        </div>
+      ) : (
+        <AkademikErrorBanner error={loadError} onRetry={handleRefresh} />
+      )}
 
       {section === 'gps' && (
         <GpsSection

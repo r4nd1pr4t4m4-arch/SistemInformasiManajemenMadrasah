@@ -27,18 +27,21 @@ async function getActiveAcademicYearId(
   return created!.id;
 }
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' };
+const DATE_YYYYMMDD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
 const PeriodSchema = z.object({
   action: z.literal('CREATE_PERIOD'),
-  name: z.string().min(3),
-  start_date: z.string(),
-  end_date: z.string(),
+  name: z.string().trim().min(3).max(120),
+  start_date: z.string().regex(DATE_YYYYMMDD_REGEX, 'Format tanggal mulai tidak valid.'),
+  end_date: z.string().regex(DATE_YYYYMMDD_REGEX, 'Format tanggal selesai tidak valid.'),
 });
 
 const RoomSchema = z.object({
   action: z.literal('CREATE_ROOM'),
   exam_period_id: z.string().uuid(),
-  room_name: z.string().min(1),
-  capacity: z.number().min(1).default(30),
+  room_name: z.string().trim().min(1).max(80),
+  capacity: z.number().int().min(1).max(500).default(30),
 });
 
 const SupervisorSchema = z.object({
@@ -46,18 +49,18 @@ const SupervisorSchema = z.object({
   exam_period_id: z.string().uuid(),
   exam_room_id: z.string().uuid().optional().nullable(),
   teacher_id: z.string().uuid(),
-  exam_date: z.string(),
-  session_name: z.string().min(1),
-  subject_name: z.string().optional().nullable(),
-  jtm_allocated: z.number().min(1).max(24).default(2),
+  exam_date: z.string().regex(DATE_YYYYMMDD_REGEX, 'Format tanggal ujian tidak valid.'),
+  session_name: z.string().trim().min(1).max(80),
+  subject_name: z.string().trim().max(120).optional().nullable(),
+  jtm_allocated: z.number().int().min(1).max(24).default(2),
 });
 
 const CommitteeSchema = z.object({
   action: z.literal('ASSIGN_COMMITTEE'),
   exam_period_id: z.string().uuid(),
   teacher_id: z.string().uuid(),
-  committee_role: z.string().min(2),
-  jtm_allocated: z.number().min(1).max(40).default(4),
+  committee_role: z.string().trim().min(2).max(80),
+  jtm_allocated: z.number().int().min(1).max(40).default(4),
 });
 
 const ExamStudentAttendanceSchema = z.object({
@@ -66,25 +69,29 @@ const ExamStudentAttendanceSchema = z.object({
   exam_period_id: z.string().uuid(),
   exam_room_id: z.string().uuid().optional().nullable(),
   student_id: z.string().uuid(),
-  exam_date: z.string(),
-  session_name: z.string().min(1),
+  exam_date: z.string().regex(DATE_YYYYMMDD_REGEX, 'Format tanggal ujian tidak valid.'),
+  session_name: z.string().trim().min(1).max(80),
   status: z.enum(['HADIR', 'SAKIT', 'IZIN', 'ALPA']),
 });
 
 const SubmitBapSchema = z.object({
   action: z.literal('SUBMIT_BAP'),
   exam_supervisor_id: z.string().uuid(),
-  present_students_count: z.number().min(0).default(0),
-  absent_students_count: z.number().min(0).default(0),
-  incidents: z.string().optional().nullable(),
+  present_students_count: z.number().int().min(0).max(5000).default(0),
+  absent_students_count: z.number().int().min(0).max(5000).default(0),
+  incidents: z.string().trim().max(2000).optional().nullable(),
 });
 
 const SubmitCommitteeReportSchema = z.object({
   action: z.literal('SUBMIT_COMMITTEE_REPORT'),
   attendance_id: z.string().uuid(),
-  activities_summary: z.string().min(5, 'Ringkasan pertanggungjawaban minimal 5 karakter.'),
-  logistics_notes: z.string().optional().nullable(),
-  issues_and_solutions: z.string().optional().nullable(),
+  activities_summary: z
+    .string()
+    .trim()
+    .min(5, 'Ringkasan pertanggungjawaban minimal 5 karakter.')
+    .max(2000),
+  logistics_notes: z.string().trim().max(1000).optional().nullable(),
+  issues_and_solutions: z.string().trim().max(1000).optional().nullable(),
 });
 
 const SubstituteSupervisorSchema = z.object({
@@ -92,21 +99,21 @@ const SubstituteSupervisorSchema = z.object({
   exam_supervisor_id: z.string().uuid(),
   committee_attendance_id: z.string().uuid(),
   substitute_teacher_id: z.string().uuid(),
-  reason: z.string().optional().nullable(),
+  reason: z.string().trim().max(300).optional().nullable(),
 });
 
 const SubstituteCommitteeSchema = z.object({
   action: z.literal('SUBSTITUTE_COMMITTEE'),
   exam_committee_id: z.string().uuid(),
   substitute_teacher_id: z.string().uuid(),
-  reason: z.string().optional().nullable(),
+  reason: z.string().trim().max(300).optional().nullable(),
 });
 
 const AssignExamRoomStudentsSchema = z.object({
   action: z.literal('ASSIGN_EXAM_ROOM_STUDENTS'),
   exam_period_id: z.string().uuid(),
   exam_room_id: z.string().uuid(),
-  student_ids: z.array(z.string().uuid()).min(1, 'Pilih minimal 1 siswa.'),
+  student_ids: z.array(z.string().uuid()).min(1, 'Pilih minimal 1 siswa.').max(500),
 });
 
 const RemoveExamRoomStudentSchema = z.object({
@@ -121,23 +128,26 @@ export async function GET() {
   if (guard.errorResponse) return guard.errorResponse;
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({
-      periods: [],
-      rooms: [],
-      supervisors: [],
-      committees: [],
-      studentAttendances: [],
-      bapReports: [],
-      committeeDailyReports: [],
-      supervisorAttendances: [],
-      committeeAttendances: [],
-      dailyGeofenceAttendances: [],
-      supervisorSessionConfirmations: [],
-      students: [],
-      examRoomStudents: [],
-      canManageCommittees: false,
-      geofenceEnabled: true,
-    });
+    return NextResponse.json(
+      {
+        periods: [],
+        rooms: [],
+        supervisors: [],
+        committees: [],
+        studentAttendances: [],
+        bapReports: [],
+        committeeDailyReports: [],
+        supervisorAttendances: [],
+        committeeAttendances: [],
+        dailyGeofenceAttendances: [],
+        supervisorSessionConfirmations: [],
+        students: [],
+        examRoomStudents: [],
+        canManageCommittees: false,
+        geofenceEnabled: true,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const supabase = createSupabaseAdminClient();
@@ -304,25 +314,28 @@ export async function GET() {
       : []
     : studentAttendances || [];
 
-  return NextResponse.json({
-    periods: periods || [],
-    rooms: rooms || [],
-    supervisors: scopedSupervisors,
-    committees: scopedCommittees,
-    studentAttendances: scopedStudentAttendances,
-    bapReports: scopedBapReports,
-    committeeDailyReports: scopedCommitteeDailyReports,
-    supervisorAttendances: scopedSupervisorAttendances,
-    committeeAttendances: scopedCommitteeAttendances,
-    dailyGeofenceAttendances: dailyGeofenceAttendances || [],
-    supervisorSessionConfirmations: scopedSupervisorConfirmations,
-    students: students || [],
-    classrooms: classrooms || [],
-    enrollments: enrollments || [],
-    examRoomStudents: examRoomStudents || [],
-    canManageCommittees,
-    geofenceEnabled: settingsRow?.geofence_enabled ?? true,
-  });
+  return NextResponse.json(
+    {
+      periods: periods || [],
+      rooms: rooms || [],
+      supervisors: scopedSupervisors,
+      committees: scopedCommittees,
+      studentAttendances: scopedStudentAttendances,
+      bapReports: scopedBapReports,
+      committeeDailyReports: scopedCommitteeDailyReports,
+      supervisorAttendances: scopedSupervisorAttendances,
+      committeeAttendances: scopedCommitteeAttendances,
+      dailyGeofenceAttendances: dailyGeofenceAttendances || [],
+      supervisorSessionConfirmations: scopedSupervisorConfirmations,
+      students: students || [],
+      classrooms: classrooms || [],
+      enrollments: enrollments || [],
+      examRoomStudents: examRoomStudents || [],
+      canManageCommittees,
+      geofenceEnabled: settingsRow?.geofence_enabled ?? true,
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(request: Request) {
@@ -357,6 +370,12 @@ export async function POST(request: Request) {
       const parsed = PeriodSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json({ error: 'Data periode ujian tidak valid.' }, { status: 400 });
+      }
+      if (parsed.data.end_date < parsed.data.start_date) {
+        return NextResponse.json(
+          { error: 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.' },
+          { status: 400 }
+        );
       }
       const academicYearId = await getActiveAcademicYearId(supabase);
       const payload = { ...parsed.data } as Record<string, unknown>;
@@ -451,11 +470,28 @@ export async function POST(request: Request) {
       if (!parsed.success) {
         return NextResponse.json({ error: 'Data pengawas ujian tidak valid.' }, { status: 400 });
       }
+      if (parsed.data.exam_room_id) {
+        const { data: roomRow } = await supabase
+          .from('exam_rooms')
+          .select('id, exam_period_id')
+          .eq('id', parsed.data.exam_room_id)
+          .maybeSingle();
+        if (!roomRow || roomRow.exam_period_id !== parsed.data.exam_period_id) {
+          return NextResponse.json(
+            { error: 'Ruang ujian tidak sesuai dengan periode ujian yang dipilih.' },
+            { status: 400 }
+          );
+        }
+      }
       const payload = { ...parsed.data } as Record<string, unknown>;
       delete payload.action;
       const { data, error } = await supabase
         .from('exam_supervisors')
-        .insert({ ...payload, exam_room_id: parsed.data.exam_room_id || null })
+        .insert({
+          ...payload,
+          exam_room_id: parsed.data.exam_room_id || null,
+          subject_name: parsed.data.subject_name?.trim() || null,
+        })
         .select('*')
         .single();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
@@ -502,7 +538,7 @@ export async function POST(request: Request) {
 
       const { data: comAtt } = await supabase
         .from('teacher_attendances')
-        .select('id, attendance_type, is_within_geofence, admin_confirmed')
+        .select('id, teacher_id, attendance_type, is_within_geofence, admin_confirmed')
         .eq('id', committee_attendance_id)
         .maybeSingle();
 
@@ -516,6 +552,18 @@ export async function POST(request: Request) {
           {
             error:
               'Hanya Panitia Ujian / Panitia Pengganti yang kehadirannya sudah dikonfirmasi Admin yang dapat melakukan absensi siswa ujian.',
+          },
+          { status: 403 }
+        );
+      }
+
+      const isAdmin = hasAnyRole(guard.session, PERMISSIONS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
+      if (!isAdmin && (!actorTeacherId || comAtt.teacher_id !== actorTeacherId)) {
+        return NextResponse.json(
+          {
+            error:
+              'Anda hanya dapat menggunakan presensi Panitia Ujian milik akun GTK Anda sendiri.',
           },
           { status: 403 }
         );
@@ -548,7 +596,8 @@ export async function POST(request: Request) {
               status: z.enum(['HADIR', 'SAKIT', 'IZIN', 'ALPA']),
             })
           )
-          .min(1),
+          .min(1)
+          .max(500),
       });
       const parsed = schema.safeParse(body);
       if (!parsed.success) {
@@ -768,6 +817,18 @@ export async function POST(request: Request) {
         );
       }
 
+      const isAdmin = hasAnyRole(guard.session, PERMISSIONS.ADMIN_CONFIRM);
+      const actorTeacherId = guard.session.teacherAssignments?.teacherId;
+      if (!isAdmin && (!actorTeacherId || committeeAtt.teacher_id !== actorTeacherId)) {
+        return NextResponse.json(
+          {
+            error:
+              'Anda hanya dapat menggunakan presensi Panitia Ujian milik akun GTK Anda sendiri.',
+          },
+          { status: 403 }
+        );
+      }
+
       const { data: supervisor, error: supErr } = await supabase
         .from('exam_supervisors')
         .select('id, teacher_id, original_teacher_id')
@@ -776,6 +837,19 @@ export async function POST(request: Request) {
 
       if (supErr || !supervisor) {
         return NextResponse.json({ error: 'Jadwal pengawas ujian tidak ditemukan.' }, { status: 404 });
+      }
+
+      const { data: existingBap } = await supabase
+        .from('exam_bap_reports')
+        .select('id')
+        .eq('exam_supervisor_id', supervisor.id)
+        .maybeSingle();
+
+      if (existingBap) {
+        return NextResponse.json(
+          { error: 'Jadwal pengawas ini sudah memiliki BAP dan tidak dapat diganti lagi.' },
+          { status: 400 }
+        );
       }
 
       if (supervisor.teacher_id === parsed.data.substitute_teacher_id) {
@@ -929,7 +1003,7 @@ export async function POST(request: Request) {
 
       if (repErr || !report) {
         return NextResponse.json(
-          { error: repErr?.message || 'Gagal menyimpan LPJ Harian Panitia Ujian.' },
+          { error: sanitizeApiError(repErr, 'Gagal menyimpan LPJ Harian Panitia Ujian.') },
           { status: 500 }
         );
       }
@@ -968,7 +1042,9 @@ export async function POST(request: Request) {
 
       const schema = z.object({
         exam_committee_id: z.string().uuid(),
-        attendance_date: z.string().min(8),
+        attendance_date: z
+          .string()
+          .regex(DATE_YYYYMMDD_REGEX, 'Format tanggal kehadiran tidak valid.'),
       });
       const parsed = schema.safeParse(body);
       if (!parsed.success) {

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   ClipboardCheck,
@@ -51,6 +52,63 @@ interface PicketItem {
   classroom?: Classroom | null;
 }
 
+async function requestPiketKelasData(
+  classroomId: string | undefined,
+  signal: AbortSignal
+): Promise<{
+  activeYearName: string | null;
+  canManage: boolean;
+  myStudentIds: string[];
+  classrooms: Classroom[];
+  classroomId: string | null;
+  students: Student[];
+  pickets: PicketItem[];
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const url = classroomId
+    ? `/api/akademik/piket-kelas?classroom_id=${encodeURIComponent(classroomId)}`
+    : '/api/akademik/piket-kelas';
+  const res = await fetch(url, { cache: 'no-store', signal });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    return {
+      activeYearName: null,
+      canManage: false,
+      myStudentIds: [],
+      classrooms: [],
+      classroomId: null,
+      students: [],
+      pickets: [],
+      unauthorized: true,
+      error: data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!res.ok) {
+    return {
+      activeYearName: null,
+      canManage: false,
+      myStudentIds: [],
+      classrooms: [],
+      classroomId: null,
+      students: [],
+      pickets: [],
+      unauthorized: false,
+      error: data?.error || 'Gagal memuat jadwal piket.',
+    };
+  }
+  return {
+    activeYearName: data?.activeYear?.name || null,
+    canManage: Boolean(data?.canManage),
+    myStudentIds: Array.isArray(data?.myStudentIds) ? data.myStudentIds : [],
+    classrooms: Array.isArray(data?.classrooms) ? data.classrooms : [],
+    classroomId: typeof data?.classroomId === 'string' ? data.classroomId : null,
+    students: Array.isArray(data?.students) ? data.students : [],
+    pickets: Array.isArray(data?.pickets) ? data.pickets : [],
+    unauthorized: false,
+  };
+}
+
 export function PiketKelasWorkspace() {
   const [classrooms, setClassrooms] = useState<Classroom[]>([]);
   const [selectedClassroomId, setSelectedClassroomId] = useState('');
@@ -63,11 +121,12 @@ export function PiketKelasWorkspace() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [picketSearch, setPicketSearch] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<PicketItem | null>(null);
   const { toast, showToast, dismissToast } = useAkademikToast();
-  const requestIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const [form, setForm] = useState({
     student_id: '',
@@ -76,30 +135,35 @@ export function PiketKelasWorkspace() {
   });
 
   const loadData = useCallback(async (classroomId?: string) => {
-    const reqId = ++requestIdRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const url = classroomId
-        ? `/api/akademik/piket-kelas?classroom_id=${encodeURIComponent(classroomId)}`
-        : '/api/akademik/piket-kelas';
-      const res = await fetch(url, { cache: 'no-store' });
-      const data = await res.json();
-      if (reqId !== requestIdRef.current) return;
-      if (!res.ok) throw new Error(data.error || 'Gagal memuat jadwal piket.');
-      setLoadError(null);
-      setActiveYearName(data.activeYear?.name || null);
-      setCanManage(Boolean(data.canManage));
-      setMyStudentIds(data.myStudentIds || []);
-      setClassrooms(data.classrooms || []);
-      if (data.classroomId && !classroomId) {
-        setSelectedClassroomId(data.classroomId);
+      const result = await requestPiketKelasData(classroomId, controller.signal);
+      if (controller.signal.aborted) return;
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLoadError(result.error);
+      } else {
+        setLoadError(null);
+        setActiveYearName(result.activeYearName);
+        setCanManage(result.canManage);
+        setMyStudentIds(result.myStudentIds);
+        setClassrooms(result.classrooms);
+        if (result.classroomId && (!classroomId || result.classroomId !== classroomId)) {
+          setSelectedClassroomId(result.classroomId);
+        }
+        setStudents(result.students);
+        setPickets(result.pickets);
       }
-      setStudents(data.students || []);
-      setPickets(data.pickets || []);
     } catch (err) {
-      if (reqId !== requestIdRef.current) return;
-      setLoadError(err instanceof Error ? err.message : 'Gagal memuat data.');
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (!controller.signal.aborted) {
+        setLoadError(err instanceof Error ? err.message : 'Gagal memuat data.');
+      }
     } finally {
-      if (reqId === requestIdRef.current) {
+      if (abortRef.current === controller) {
         setLoading(false);
         setRefreshing(false);
       }
@@ -115,15 +179,47 @@ export function PiketKelasWorkspace() {
   );
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadData();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadData]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    requestPiketKelasData(undefined, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLoadError(result.error);
+        } else {
+          setLoadError(null);
+          setActiveYearName(result.activeYearName);
+          setCanManage(result.canManage);
+          setMyStudentIds(result.myStudentIds);
+          setClassrooms(result.classrooms);
+          if (result.classroomId) {
+            setSelectedClassroomId(result.classroomId);
+          }
+          setStudents(result.students);
+          setPickets(result.pickets);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setLoadError(err instanceof Error ? err.message : 'Gagal memuat data.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, []);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    if (submitting) return;
+    if (!canManage || submitting) return;
     if (!selectedClassroomId || !form.student_id) {
       showToast('error', 'Pilih kelas dan siswa terlebih dahulu.');
       return;
@@ -141,8 +237,12 @@ export function PiketKelasWorkspace() {
           task_notes: form.task_notes.trim() || null,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Gagal menyimpan jadwal piket.');
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setIsUnauthorized(true);
+        setLoadError(json?.error || 'Sesi Anda telah berakhir. Silakan login kembali.');
+      }
+      if (!res.ok) throw new Error(json?.error || 'Gagal menyimpan jadwal piket.');
       showToast('success', 'Jadwal piket siswa berhasil ditambahkan.');
       setForm((prev) => ({ ...prev, student_id: '', task_notes: '' }));
       await loadData(selectedClassroomId);
@@ -154,7 +254,7 @@ export function PiketKelasWorkspace() {
   }
 
   async function confirmDelete() {
-    if (submitting || !deleteTarget) return;
+    if (!canManage || submitting || !deleteTarget) return;
     const name = deleteTarget.student?.full_name || 'siswa ini';
     setSubmitting(true);
     try {
@@ -163,9 +263,13 @@ export function PiketKelasWorkspace() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'DELETE', id: deleteTarget.id }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setIsUnauthorized(true);
+        setLoadError(json?.error || 'Sesi Anda telah berakhir. Silakan login kembali.');
+      }
       if (!res.ok) {
-        throw new Error(json.error || 'Gagal menghapus.');
+        throw new Error(json?.error || 'Gagal menghapus.');
       }
       showToast('success', `Jadwal piket ${name} dihapus.`);
       setDeleteTarget(null);
@@ -212,7 +316,7 @@ export function PiketKelasWorkspace() {
     '';
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6 min-w-0 overflow-x-clip">
       <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
@@ -227,7 +331,7 @@ export function PiketKelasWorkspace() {
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 shrink-0">
-          {canManage && (
+          {(canManage || classrooms.length > 0) && (
             <div className="w-full sm:w-auto sm:min-w-[220px]">
               <label
                 htmlFor="piket-classroom-select"
@@ -242,6 +346,8 @@ export function PiketKelasWorkspace() {
                   const nextId = e.target.value;
                   setSelectedClassroomId(nextId);
                   setForm((prev) => ({ ...prev, student_id: '' }));
+                  setPicketSearch('');
+                  setDeleteTarget(null);
                   setRefreshing(true);
                   void loadData(nextId);
                 }}
@@ -259,7 +365,7 @@ export function PiketKelasWorkspace() {
               </select>
             </div>
           )}
-          {!canManage && activeClassroomName && (
+          {!canManage && classrooms.length === 0 && activeClassroomName && (
             <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold self-start sm:self-end">
               Kelas: {activeClassroomName}
             </div>
@@ -268,7 +374,7 @@ export function PiketKelasWorkspace() {
             type="button"
             disabled={refreshing}
             onClick={() => handleRefresh()}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 transition"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             <span>Muat Ulang</span>
@@ -277,7 +383,22 @@ export function PiketKelasWorkspace() {
       </div>
 
       <AkademikToast toast={toast} onDismiss={dismissToast} />
-      <AkademikErrorBanner error={loadError} onRetry={() => handleRefresh()} />
+      {isUnauthorized ? (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-200 bg-rose-50/90 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900"
+        >
+          <span>{loadError || 'Sesi Anda telah berakhir. Silakan login kembali.'}</span>
+          <Link
+            href={`/login?redirect=${encodeURIComponent('/portal/akademik/kelas-jadwal/piket-kelas')}`}
+            className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition"
+          >
+            Masuk Kembali
+          </Link>
+        </div>
+      ) : (
+        <AkademikErrorBanner error={loadError} onRetry={() => handleRefresh()} />
+      )}
 
       {/* Ringkasan Statistik Piket */}
       {!loading && (
@@ -375,6 +496,7 @@ export function PiketKelasWorkspace() {
               <input
                 id="piket-notes"
                 type="text"
+                maxLength={200}
                 placeholder="Misal: Sapu lantai & papan tulis"
                 value={form.task_notes}
                 onChange={(e) => setForm({ ...form, task_notes: e.target.value })}
@@ -385,7 +507,8 @@ export function PiketKelasWorkspace() {
             <button
               type="submit"
               disabled={submitting || !selectedClassroomId || students.length === 0}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 px-4 text-xs transition"
+              aria-busy={submitting}
+              className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 px-4 text-xs transition"
             >
               {submitting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -414,7 +537,7 @@ export function PiketKelasWorkspace() {
               type="button"
               onClick={() => setPicketSearch('')}
               aria-label="Hapus pencarian piket"
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2"
+              className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 absolute right-1 top-1/2 -translate-y-1/2"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -427,17 +550,26 @@ export function PiketKelasWorkspace() {
           <Loader2 className="w-4 h-4 animate-spin text-emerald-600" /> Memuat jadwal piket kelas...
         </div>
       ) : pickets.length > 0 && filteredPickets.length === 0 ? (
-        <AkademikEmptyState
-          icon={<ClipboardCheck className="w-6 h-6" />}
-          message="Tidak ada jadwal piket siswa yang sesuai dengan pencarian."
-          compact
-        />
+        <div className="space-y-2 text-center">
+          <AkademikEmptyState
+            icon={<ClipboardCheck className="w-6 h-6" />}
+            message="Tidak ada jadwal piket siswa yang sesuai dengan pencarian."
+            compact
+          />
+          <button
+            type="button"
+            onClick={() => setPicketSearch('')}
+            className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+          >
+            Reset Pencarian
+          </button>
+        </div>
       ) : (
         <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
           {[1, 2, 3, 4, 5, 6].map((day) => {
             const list = filteredPickets.filter((p) => p.day_of_week === day);
             return (
-              <div key={day} className="glass-card rounded-3xl p-5 space-y-3">
+              <div key={day} className="min-w-0 glass-card rounded-3xl p-5 space-y-3">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                   <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                     <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -484,7 +616,7 @@ export function PiketKelasWorkspace() {
                               type="button"
                               onClick={() => setDeleteTarget(item)}
                               disabled={submitting}
-                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-100 disabled:opacity-40 transition shrink-0"
+                              className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100 disabled:opacity-40 transition shrink-0"
                               title="Hapus"
                               aria-label={`Hapus piket ${item.student?.full_name || 'siswa'}`}
                             >
@@ -548,20 +680,21 @@ export function PiketKelasWorkspace() {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold transition"
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold transition"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={submitting}
+                aria-busy={submitting}
                 onClick={confirmDelete}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold transition"
+                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold transition"
               >
                 {submitting ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

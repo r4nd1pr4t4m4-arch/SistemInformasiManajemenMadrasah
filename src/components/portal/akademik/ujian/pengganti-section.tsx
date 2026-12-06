@@ -87,7 +87,7 @@ export function PenggantiSection({
             type="button"
             disabled={refreshing}
             onClick={onRefresh}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -147,6 +147,7 @@ export function PenggantiSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (submitting || confirmedCommitteeAtts.length === 0) return;
               if (!subForm.committee_attendance_id) {
                 showToast(
                   'error',
@@ -286,6 +287,7 @@ export function PenggantiSection({
               </label>
               <input
                 id="ujian-sub-reason-input"
+                maxLength={300}
                 placeholder="Alasan penggantian (Sakit/Izin/Dinas)"
                 value={subForm.reason}
                 onChange={(e) => setSubForm({ ...subForm, reason: e.target.value })}
@@ -303,7 +305,8 @@ export function PenggantiSection({
                 !subForm.substitute_teacher_id ||
                 isSameSupTeacher
               }
-              className="w-full inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              aria-busy={submitting}
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Tunjuk Pengawas Pengganti
@@ -323,7 +326,7 @@ export function PenggantiSection({
                 Jika ada anggota Panitia Ujian berhalangan, Admin/Kurikulum dapat menunjuk
                 Panitia Pengganti.{' '}
                 {geofenceEnabled
-                  ? 'Panitia Pengganti wajib presensi GPS (`PANITIA_UJIAN`) dan dikonfirmasi Admin agar JTM-nya dihitung.'
+                  ? 'Panitia Pengganti wajib presensi GPS (PANITIA_UJIAN) dan dikonfirmasi Admin agar JTM-nya dihitung.'
                   : 'Panitia Pengganti wajib dikonfirmasi Admin agar JTM-nya dihitung (tanpa wajib presensi GPS geofencing).'}
               </p>
             </div>
@@ -331,6 +334,7 @@ export function PenggantiSection({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (!canManageCommittees || submitting) return;
                 if (
                   !subCommitteeForm.exam_committee_id ||
                   !subCommitteeForm.substitute_teacher_id
@@ -442,6 +446,7 @@ export function PenggantiSection({
                 </label>
                 <input
                   id="ujian-sub-com-reason"
+                  maxLength={300}
                   placeholder="Alasan penggantian (Sakit/Izin/Dinas)"
                   value={subCommitteeForm.reason}
                   onChange={(e) =>
@@ -459,7 +464,8 @@ export function PenggantiSection({
                   !subCommitteeForm.substitute_teacher_id ||
                   isSameComTeacher
                 }
-                className="w-full inline-flex items-center justify-center gap-2 bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+                aria-busy={submitting}
+                className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 bg-sky-700 hover:bg-sky-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Tunjuk Panitia Ujian Pengganti
@@ -485,21 +491,21 @@ export function PenggantiSection({
             {substitutedSupervisors.map((s) => (
               <div
                 key={`sub-sup-${s.id}`}
-                className="modular-card rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
+                className="modular-card rounded-xl p-3 min-w-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
               >
                 <div className="min-w-0 space-y-0.5">
-                  <p className="font-bold text-slate-900 truncate">
+                  <p className="font-bold text-slate-900 break-words">
                     {s.teacher?.full_name || 'Pengganti'}{' '}
                     <span className="font-normal text-slate-500">
                       (menggantikan {s.original_teacher?.full_name || 'Pengawas'})
                     </span>
                   </p>
-                  <p className="text-[11px] text-slate-500 truncate">
+                  <p className="text-[11px] text-slate-500 break-words">
                     {s.exam_date} • {s.session_name}
                     {s.room?.room_name ? ` • ${s.room.room_name}` : ''}
                   </p>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold shrink-0">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold shrink-0 self-start sm:self-center">
                   Pengawas ({s.jtm_allocated} JTM)
                 </span>
               </div>
@@ -507,21 +513,21 @@ export function PenggantiSection({
             {substitutedCommittees.map((c) => (
               <div
                 key={`sub-com-${c.id}`}
-                className="modular-card rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
+                className="modular-card rounded-xl p-3 min-w-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
               >
                 <div className="min-w-0 space-y-0.5">
-                  <p className="font-bold text-slate-900 truncate">
+                  <p className="font-bold text-slate-900 break-words">
                     {c.teacher?.full_name || 'Pengganti'}{' '}
                     <span className="font-normal text-slate-500">
                       (menggantikan {c.original_teacher?.full_name || 'Panitia'})
                     </span>
                   </p>
-                  <p className="text-[11px] text-slate-500 truncate">
+                  <p className="text-[11px] text-slate-500 break-words">
                     {c.committee_role}
                     {c.period?.name ? ` • ${c.period.name}` : ''}
                   </p>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-bold shrink-0">
+                <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-bold shrink-0 self-start sm:self-center">
                   Panitia ({c.jtm_allocated} JTM)
                 </span>
               </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import jsQR from 'jsqr';
 import {
   AlertCircle,
@@ -10,7 +11,14 @@ import {
   Loader2,
   QrCode,
   RefreshCw,
+  X,
 } from 'lucide-react';
+import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { PERMISSIONS } from '@/lib/auth/rbac';
+
+const QR_SCAN_ROLES = Array.from(
+  new Set([...PERMISSIONS.PRESENSI_SUBMIT, ...PERMISSIONS.ADMIN_CONFIRM])
+);
 
 interface GateLogRow {
   id: string;
@@ -31,12 +39,45 @@ function formatSafeTimeWib(dateStr: string): string {
   });
 }
 
+async function requestGateLogs(signal: AbortSignal): Promise<{
+  logs: GateLogRow[];
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const res = await fetch('/api/akademik/presensi/qr-gerbang', {
+    cache: 'no-store',
+    signal,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    return {
+      logs: [],
+      unauthorized: true,
+      error: data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!res.ok) {
+    return {
+      logs: [],
+      unauthorized: false,
+      error: data?.error || 'Gagal memuat log presensi gerbang.',
+    };
+  }
+  return {
+    logs: Array.isArray(data?.logs) ? data.logs : [],
+    unauthorized: false,
+  };
+}
+
 export default function QrGerbangPage() {
+  const { hasPermission } = usePortalSession();
+  const canScan = hasPermission(QR_SCAN_ROLES);
   const [scanType, setScanType] = useState<'MASUK' | 'PULANG'>('MASUK');
   const [manualCode, setManualCode] = useState('');
   const [logs, setLogs] = useState<GateLogRow[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(true);
   const [logsError, setLogsError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -44,7 +85,9 @@ export default function QrGerbangPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastScannedRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
+  const submittingRef = useRef(false);
   const logsAbortRef = useRef<AbortController | null>(null);
+  const submitScanRef = useRef<(rawCode: string) => Promise<void>>(async () => {});
 
   const loadLogs = useCallback(async () => {
     logsAbortRef.current?.abort();
@@ -54,16 +97,13 @@ export default function QrGerbangPage() {
     setLoadingLogs(true);
     setLogsError(null);
     try {
-      const res = await fetch('/api/akademik/presensi/qr-gerbang', {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => ({}));
+      const result = await requestGateLogs(controller.signal);
       if (controller.signal.aborted) return;
-      if (res.ok) {
-        setLogs(Array.isArray(data.logs) ? data.logs : []);
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLogsError(result.error);
       } else {
-        setLogsError(data.error || 'Gagal memuat log presensi gerbang.');
+        setLogs(result.logs);
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
@@ -71,22 +111,40 @@ export default function QrGerbangPage() {
         setLogsError('Tidak dapat terhubung ke server untuk memuat log gerbang.');
       }
     } finally {
-      if (!controller.signal.aborted) setLoadingLogs(false);
+      if (logsAbortRef.current === controller) setLoadingLogs(false);
     }
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadLogs();
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-      logsAbortRef.current?.abort();
-    };
-  }, [loadLogs]);
+    const controller = new AbortController();
+    logsAbortRef.current = controller;
+
+    requestGateLogs(controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLogsError(result.error);
+        } else {
+          setLogs(result.logs);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setLogsError('Tidak dapat terhubung ke server untuk memuat log gerbang.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingLogs(false);
+      });
+
+    return () => controller.abort();
+  }, []);
 
   const submitScan = useCallback(
     async (rawCode: string) => {
+      if (!canScan || submittingRef.current) return;
       const trimmed = rawCode.trim();
       if (!trimmed) return;
       const now = Date.now();
@@ -95,6 +153,7 @@ export default function QrGerbangPage() {
       }
       lastScannedRef.current = { code: trimmed, at: now };
 
+      submittingRef.current = true;
       setSubmitting(true);
       try {
         const res = await fetch('/api/akademik/presensi/qr-gerbang', {
@@ -103,8 +162,17 @@ export default function QrGerbangPage() {
           body: JSON.stringify({ rawCode: trimmed, scanType }),
         });
         const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          setIsUnauthorized(true);
+          setCameraOn(false);
+          setStatusMsg({
+            type: 'err',
+            text: data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+          });
+          return;
+        }
         if (!res.ok) {
-          setStatusMsg({ type: 'err', text: data.error || 'Scan QR gagal.' });
+          setStatusMsg({ type: 'err', text: data?.error || 'Scan QR gagal.' });
         } else {
           setStatusMsg({
             type: 'ok',
@@ -114,13 +182,19 @@ export default function QrGerbangPage() {
           await loadLogs();
         }
       } catch {
+        lastScannedRef.current = { code: '', at: 0 };
         setStatusMsg({ type: 'err', text: 'Gagal terhubung ke server saat mencatat presensi.' });
       } finally {
+        submittingRef.current = false;
         setSubmitting(false);
       }
     },
-    [scanType, loadLogs]
+    [canScan, scanType, loadLogs]
   );
+
+  useEffect(() => {
+    submitScanRef.current = submitScan;
+  }, [submitScan]);
 
   useEffect(() => {
     if (!cameraOn) return;
@@ -184,7 +258,7 @@ export default function QrGerbangPage() {
                   inversionAttempts: 'attemptBoth',
                 });
                 if (decoded?.data) {
-                  void submitScan(decoded.data);
+                  void submitScanRef.current(decoded.data);
                 }
               }
             }
@@ -204,16 +278,18 @@ export default function QrGerbangPage() {
     }
 
     void startCam();
+    const videoEl = videoRef.current;
     return () => {
       cancelled = true;
       document.removeEventListener('visibilitychange', handleVisibility);
       cancelAnimationFrame(rafId);
       stream?.getTracks().forEach((t) => t.stop());
+      if (videoEl) videoEl.srcObject = null;
     };
-  }, [cameraOn, submitScan]);
+  }, [cameraOn]);
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div className="max-w-5xl mx-auto space-y-6 min-w-0 overflow-x-clip">
       <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
@@ -225,24 +301,41 @@ export default function QrGerbangPage() {
               Pindai Kartu Pelajar Digital atau ID Card GTK untuk mencatat kehadiran &amp; mengirim notifikasi kedatangan ke Orang Tua secara real-time.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            {(['MASUK', 'PULANG'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={scanType === mode}
-                onClick={() => setScanType(mode)}
-                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold transition ${
-                  scanType === mode
-                    ? 'bg-emerald-700 text-white shadow-xs'
-                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                Mode {mode}
-              </button>
-            ))}
-          </div>
+          {canScan && (
+            <div className="flex items-center gap-2">
+              {(['MASUK', 'PULANG'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={scanType === mode}
+                  onClick={() => setScanType(mode)}
+                  className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold transition ${
+                    scanType === mode
+                      ? 'bg-emerald-700 text-white shadow-xs'
+                      : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  Mode {mode}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
+
+        {isUnauthorized && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-rose-200 bg-rose-50/90 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900"
+          >
+            <span>{logsError || 'Sesi Anda telah berakhir. Silakan login kembali.'}</span>
+            <Link
+              href={`/login?redirect=${encodeURIComponent('/portal/akademik/presensi/qr-gerbang')}`}
+              className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition"
+            >
+              Masuk Kembali
+            </Link>
+          </div>
+        )}
 
         {statusMsg && (
           <div
@@ -265,49 +358,72 @@ export default function QrGerbangPage() {
 
         <div className="grid md:grid-cols-2 gap-5 items-start">
           <div className="space-y-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setCameraOn((v) => !v)}
-              className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl text-xs font-bold transition ${
-                cameraOn
-                  ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                  : 'bg-slate-900 hover:bg-emerald-700 text-white'
-              }`}
-            >
-              {cameraOn ? <CameraOff className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-              <span>{cameraOn ? 'Matikan Kamera Scanner' : 'Aktifkan Kamera QR Scanner'}</span>
-            </button>
+            {canScan ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setCameraOn((v) => !v)}
+                  className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl text-xs font-bold transition ${
+                    cameraOn
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                      : 'bg-slate-900 hover:bg-emerald-700 text-white'
+                  }`}
+                >
+                  {cameraOn ? <CameraOff className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
+                  <span>{cameraOn ? 'Matikan Kamera Scanner' : 'Aktifkan Kamera QR Scanner'}</span>
+                </button>
 
-            {cameraOn && (
-              <div className="rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black aspect-video">
-                <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
-                <canvas ref={canvasRef} className="hidden" />
+                {cameraOn && (
+                  <div className="rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black aspect-video">
+                    <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
+                    <canvas ref={canvasRef} className="hidden" />
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    void submitScan(manualCode);
+                  }}
+                  className="flex flex-col sm:flex-row gap-2"
+                >
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      value={manualCode}
+                      onChange={(e) => setManualCode(e.target.value)}
+                      maxLength={512}
+                      aria-label="Kode QR atau NIS/NISN/NIP manual"
+                      placeholder="Scan USB barcode atau ketik NIS / NISN / NIP..."
+                      className="w-full min-w-0 min-h-[42px] rounded-xl border border-slate-300 bg-white pl-3 pr-9 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                    />
+                    {manualCode && (
+                      <button
+                        type="button"
+                        onClick={() => setManualCode('')}
+                        aria-label="Hapus kode input"
+                        className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 absolute right-1 top-1/2 -translate-y-1/2"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={submitting || !manualCode.trim()}
+                    aria-busy={submitting}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition shrink-0"
+                  >
+                    {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Catat</span>
+                  </button>
+                </form>
+              </>
+            ) : (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+                Mode Baca Saja (Read-Only): Peran akun Anda hanya dapat memantau log presensi QR
+                gerbang harian.
               </div>
             )}
-
-            <form
-              onSubmit={(e: FormEvent) => {
-                e.preventDefault();
-                void submitScan(manualCode);
-              }}
-              className="flex flex-col sm:flex-row gap-2"
-            >
-              <input
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-                aria-label="Kode QR atau NIS/NISN/NIP manual"
-                placeholder="Scan USB barcode atau ketik NIS / NISN / NIP..."
-                className="flex-1 min-w-0 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
-              />
-              <button
-                type="submit"
-                disabled={submitting || !manualCode.trim()}
-                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition shrink-0"
-              >
-                {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Catat</span>
-              </button>
-            </form>
           </div>
 
           <div className="space-y-3 min-w-0">
@@ -325,7 +441,7 @@ export default function QrGerbangPage() {
               </button>
             </div>
 
-            {logsError && (
+            {logsError && !isUnauthorized && (
               <div
                 role="alert"
                 className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2"
@@ -334,7 +450,7 @@ export default function QrGerbangPage() {
                 <button
                   type="button"
                   onClick={() => void loadLogs()}
-                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold shrink-0"
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold shrink-0"
                 >
                   Ulangi
                 </button>

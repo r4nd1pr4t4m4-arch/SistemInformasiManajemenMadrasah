@@ -36,34 +36,34 @@ async function getOrCreateActiveAcademicYear(
 
 const ClassroomSchema = z.object({
   action: z.literal('CREATE_CLASSROOM'),
-  name: z.string().min(1),
-  grade_level: z.string().min(1),
+  name: z.string().trim().min(1).max(80),
+  grade_level: z.string().trim().min(1).max(30),
   homeroom_teacher_id: z.string().uuid().optional().nullable(),
-  room_location: z.string().optional().nullable(),
+  room_location: z.string().trim().max(120).optional().nullable(),
 });
 
 const UpdateClassroomSchema = z.object({
   action: z.literal('UPDATE_CLASSROOM'),
   id: z.string().uuid(),
-  name: z.string().min(1),
-  grade_level: z.string().min(1),
+  name: z.string().trim().min(1).max(80),
+  grade_level: z.string().trim().min(1).max(30),
   homeroom_teacher_id: z.string().uuid().optional().nullable(),
-  room_location: z.string().optional().nullable(),
+  room_location: z.string().trim().max(120).optional().nullable(),
 });
 
 const SubjectSchema = z.object({
   action: z.literal('CREATE_SUBJECT'),
-  code: z.string().min(2),
-  name: z.string().min(2),
-  subject_group: z.string().optional().default('Umum'),
+  code: z.string().trim().min(2).max(30),
+  name: z.string().trim().min(2).max(120),
+  subject_group: z.string().trim().max(60).optional().default('Umum'),
 });
 
 const UpdateSubjectSchema = z.object({
   action: z.literal('UPDATE_SUBJECT'),
   id: z.string().uuid(),
-  code: z.string().min(2),
-  name: z.string().min(2),
-  subject_group: z.string().optional().default('Umum'),
+  code: z.string().trim().min(2).max(30),
+  name: z.string().trim().min(2).max(120),
+  subject_group: z.string().trim().max(60).optional().default('Umum'),
 });
 
 const DeleteSubjectSchema = z.object({
@@ -71,15 +71,17 @@ const DeleteSubjectSchema = z.object({
   id: z.string().uuid(),
 });
 
+const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+
 const ScheduleSchema = z.object({
   action: z.literal('CREATE_SCHEDULE'),
   classroom_id: z.string().uuid(),
   subject_id: z.string().uuid(),
   teacher_id: z.string().uuid(),
-  day_of_week: z.number().min(1).max(7),
-  start_time: z.string().min(4),
-  end_time: z.string().min(4),
-  jtm_count: z.number().min(1).max(12).default(2),
+  day_of_week: z.number().int().min(1).max(7),
+  start_time: z.string().trim().regex(TIME_HHMM_REGEX, 'Format jam mulai harus HH:MM.'),
+  end_time: z.string().trim().regex(TIME_HHMM_REGEX, 'Format jam selesai harus HH:MM.'),
+  jtm_count: z.number().int().min(1).max(12).default(2),
 });
 
 const UpdateScheduleSchema = z.object({
@@ -88,10 +90,10 @@ const UpdateScheduleSchema = z.object({
   classroom_id: z.string().uuid(),
   subject_id: z.string().uuid(),
   teacher_id: z.string().uuid(),
-  day_of_week: z.number().min(1).max(7),
-  start_time: z.string().min(4),
-  end_time: z.string().min(4),
-  jtm_count: z.number().min(1).max(12).default(2),
+  day_of_week: z.number().int().min(1).max(7),
+  start_time: z.string().trim().regex(TIME_HHMM_REGEX, 'Format jam mulai harus HH:MM.'),
+  end_time: z.string().trim().regex(TIME_HHMM_REGEX, 'Format jam selesai harus HH:MM.'),
+  jtm_count: z.number().int().min(1).max(12).default(2),
 });
 
 const DeleteScheduleSchema = z.object({
@@ -123,7 +125,7 @@ const EnrollSchema = z.object({
 const EnrollBatchSchema = z.object({
   action: z.literal('ENROLL_STUDENTS_BATCH'),
   classroom_id: z.string().uuid(),
-  student_ids: z.array(z.string().uuid()).min(1, 'Pilih minimal 1 siswa.'),
+  student_ids: z.array(z.string().uuid()).min(1, 'Pilih minimal 1 siswa.').max(200),
 });
 
 const UnenrollSchema = z.object({
@@ -137,14 +139,17 @@ export async function GET() {
   if (guard.errorResponse) return guard.errorResponse;
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({
-      classrooms: [],
-      subjects: [],
-      schedules: [],
-      pickets: [],
-      enrollments: [],
-      homeroomTeacherCandidates: [],
-    });
+    return NextResponse.json(
+      {
+        classrooms: [],
+        subjects: [],
+        schedules: [],
+        pickets: [],
+        enrollments: [],
+        homeroomTeacherCandidates: [],
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   }
 
   const supabase = createSupabaseAdminClient();
@@ -237,16 +242,19 @@ export async function GET() {
 
   if (!isGlobalViewer && !ta?.isPicketTeacher) {
     if (!ta) {
-      return NextResponse.json({
-        classrooms: [],
-        subjects: [],
-        schedules: [],
-        pickets: [],
-        enrollments: [],
-        homeroomTeacherCandidates,
-        canManageSchedule,
-        homeroomClassroomIds,
-      });
+      return NextResponse.json(
+        {
+          classrooms: [],
+          subjects: [],
+          schedules: [],
+          pickets: [],
+          enrollments: [],
+          homeroomTeacherCandidates,
+          canManageSchedule,
+          homeroomClassroomIds,
+        },
+        { headers: { 'Cache-Control': 'private, no-store' } }
+      );
     }
     const allowedClassIds = new Set([
       ...(ta.homeroomClassroomIds || []),
@@ -271,28 +279,34 @@ export async function GET() {
       allowedClassIds.has(e.classroom_id)
     );
 
-    return NextResponse.json({
-      classrooms: scopedClassrooms,
-      subjects: scopedSubjects,
-      schedules: scopedSchedules,
-      pickets: scopedPickets,
-      enrollments: scopedEnrollments,
+    return NextResponse.json(
+      {
+        classrooms: scopedClassrooms,
+        subjects: scopedSubjects,
+        schedules: scopedSchedules,
+        pickets: scopedPickets,
+        enrollments: scopedEnrollments,
+        homeroomTeacherCandidates,
+        canManageSchedule,
+        homeroomClassroomIds,
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
+  }
+
+  return NextResponse.json(
+    {
+      classrooms: classrooms || [],
+      subjects: subjects || [],
+      schedules: schedules || [],
+      pickets: pickets || [],
+      enrollments: enrollments || [],
       homeroomTeacherCandidates,
       canManageSchedule,
       homeroomClassroomIds,
-    });
-  }
-
-  return NextResponse.json({
-    classrooms: classrooms || [],
-    subjects: subjects || [],
-    schedules: schedules || [],
-    pickets: pickets || [],
-    enrollments: enrollments || [],
-    homeroomTeacherCandidates,
-    canManageSchedule,
-    homeroomClassroomIds,
-  });
+    },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
 }
 
 const DAY_NAMES_ID: Record<number, string> = {

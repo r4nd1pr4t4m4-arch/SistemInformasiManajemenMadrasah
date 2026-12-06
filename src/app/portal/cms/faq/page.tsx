@@ -8,6 +8,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+import Link from 'next/link';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
@@ -25,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 
 interface FaqRow {
@@ -141,13 +143,44 @@ function parseMarkdownFaqs(markdownText: string, startOrder = 0): ParsedImportFa
   return results;
 }
 
+const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+
+async function requestFaqs(signal: AbortSignal): Promise<{
+  faqs: FaqRow[];
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const res = await fetch('/api/cms/faqs', { cache: 'no-store', signal });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    return {
+      faqs: [],
+      unauthorized: true,
+      error: data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!res.ok) {
+    return {
+      faqs: [],
+      unauthorized: false,
+      error: data?.error || 'Gagal memuat daftar FAQ.',
+    };
+  }
+  return {
+    faqs: Array.isArray(data?.faqs) ? data.faqs : [],
+    unauthorized: false,
+  };
+}
+
 export default function CmsFaqPage() {
   const { hasPermission } = usePortalSession();
   const canManage = hasPermission(PERMISSIONS.CMS_MANAGE);
 
   const [faqs, setFaqs] = useState<FaqRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteFaq, setConfirmDeleteFaq] = useState<FaqRow | null>(null);
@@ -168,6 +201,11 @@ export default function CmsFaqPage() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const singleDeleteModalRef = useRef<HTMLDivElement | null>(null);
+  const batchDeleteModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(singleDeleteModalRef, Boolean(confirmDeleteFaq));
+  useFocusTrap(batchDeleteModalRef, confirmBatchDeleteOpen);
 
   const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -182,8 +220,13 @@ export default function CmsFaqPage() {
     };
   }, []);
 
+  const anyModalOpen = Boolean(confirmDeleteFaq || confirmBatchDeleteOpen);
+
   useEffect(() => {
-    if (!confirmDeleteFaq && !confirmBatchDeleteOpen) return;
+    if (!anyModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (!deletingId) setConfirmDeleteFaq(null);
@@ -191,30 +234,30 @@ export default function CmsFaqPage() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmDeleteFaq, confirmBatchDeleteOpen, deletingId, batchDeleting]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [anyModalOpen, deletingId, batchDeleting]);
 
-  const loadFaqs = useCallback(async () => {
+  const loadFaqs = useCallback(async (isSilent = false) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setLoading(true);
+    if (!isSilent) setLoading(true);
+    else setRefreshing(true);
     setLoadError(null);
     try {
-      const res = await fetch('/api/cms/faqs', {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => ({}));
+      const result = await requestFaqs(controller.signal);
       if (controller.signal.aborted) return;
-      if (res.ok) {
-        const nextFaqs: FaqRow[] = Array.isArray(data.faqs) ? data.faqs : [];
-        setFaqs(nextFaqs);
-        const validIds = new Set(nextFaqs.map((f) => f.id));
-        setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLoadError(result.error);
       } else {
-        setLoadError(data.error || 'Gagal memuat daftar FAQ.');
+        setFaqs(result.faqs);
+        const validIds = new Set(result.faqs.map((f) => f.id));
+        setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
@@ -222,36 +265,81 @@ export default function CmsFaqPage() {
         setLoadError('Tidak dapat terhubung ke server untuk memuat FAQ.');
       }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (abortRef.current === controller) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadFaqs();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [loadFaqs]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    requestFaqs(controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLoadError(result.error);
+        } else {
+          setFaqs(result.faqs);
+          const validIds = new Set(result.faqs.map((f) => f.id));
+          setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
+          setLoadError(null);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setLoadError('Tidak dapat terhubung ke server untuk memuat FAQ.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!canManage || saving) return;
+
+    const trimmedQuestion = form.question.trim();
+    const trimmedAnswer = form.answer.trim();
+    if (trimmedQuestion.length < 5) {
+      showToast('Pertanyaan minimal 5 karakter.', 'err');
+      return;
+    }
+    if (trimmedAnswer.length < 5) {
+      showToast('Jawaban minimal 5 karakter.', 'err');
+      return;
+    }
+
     setSaving(true);
     try {
+      const activeEditId = editingId;
+      const payload = {
+        question: trimmedQuestion,
+        answer: trimmedAnswer,
+        sort_order: Math.max(0, Math.floor(Number(form.sort_order) || 0)),
+        is_published: form.is_published,
+      };
       const res = await fetch('/api/cms/faqs', {
-        method: editingId ? 'PATCH' : 'POST',
+        method: activeEditId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editingId ? { id: editingId, ...form } : form),
+        body: JSON.stringify(activeEditId ? { id: activeEditId, ...payload } : payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         showToast(data.error || 'Gagal menyimpan FAQ.', 'err');
         return;
       }
-      showToast(editingId ? 'FAQ berhasil diperbarui.' : 'FAQ berhasil ditambahkan.');
+      showToast(activeEditId ? 'FAQ berhasil diperbarui.' : 'FAQ berhasil ditambahkan.');
       setEditingId(null);
       setForm(EMPTY_FORM);
-      await loadFaqs();
+      await loadFaqs(true);
     } catch {
       showToast('Terjadi kesalahan jaringan saat menyimpan FAQ.', 'err');
     } finally {
@@ -260,7 +348,7 @@ export default function CmsFaqPage() {
   }
 
   async function handleDelete(faq: FaqRow) {
-    if (!canManage || deletingId) return;
+    if (!canManage || deletingId || batchDeleting) return;
     setDeletingId(faq.id);
     try {
       const res = await fetch(`/api/cms/faqs?id=${encodeURIComponent(faq.id)}`, {
@@ -275,7 +363,7 @@ export default function CmsFaqPage() {
         }
         setSelectedIds((prev) => prev.filter((id) => id !== faq.id));
         showToast('FAQ berhasil dihapus.');
-        await loadFaqs();
+        await loadFaqs(true);
       } else {
         showToast(data.error || 'Gagal menghapus FAQ.', 'err');
       }
@@ -287,7 +375,7 @@ export default function CmsFaqPage() {
   }
 
   async function handleBatchDelete() {
-    if (!canManage || batchDeleting || selectedIds.length === 0) return;
+    if (!canManage || batchDeleting || deletingId || selectedIds.length === 0) return;
     setBatchDeleting(true);
     try {
       const res = await fetch('/api/cms/faqs', {
@@ -308,7 +396,7 @@ export default function CmsFaqPage() {
       setSelectedIds([]);
       setConfirmBatchDeleteOpen(false);
       showToast(`${deletedCount} FAQ terpilih berhasil dihapus.`);
-      await loadFaqs();
+      await loadFaqs(true);
     } catch {
       showToast('Terjadi kesalahan jaringan saat menghapus FAQ secara batch.', 'err');
     } finally {
@@ -317,6 +405,7 @@ export default function CmsFaqPage() {
   }
 
   function toggleSelectFaq(id: string) {
+    if (!canManage) return;
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
@@ -325,6 +414,7 @@ export default function CmsFaqPage() {
   const allSelected = faqs.length > 0 && faqs.every((f) => selectedIds.includes(f.id));
 
   function toggleSelectAll() {
+    if (!canManage) return;
     if (allSelected) {
       setSelectedIds([]);
     } else {
@@ -376,7 +466,12 @@ export default function CmsFaqPage() {
   async function handleImportFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!canManage || !file) return;
+
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      showToast('Ukuran berkas impor maksimal 5 MB.', 'err');
+      return;
+    }
 
     const lowerName = file.name.toLowerCase();
     const startOrder = faqs.length;
@@ -444,9 +539,15 @@ export default function CmsFaqPage() {
         return;
       }
 
-      setImportPreview(parsed.slice(0, 200));
+      const normalizedImport = parsed.slice(0, 200).map((item) => ({
+        ...item,
+        question: item.question.slice(0, 500),
+        answer: item.answer.slice(0, 5000),
+      }));
+
+      setImportPreview(normalizedImport);
       setImportFileName(file.name);
-      showToast(`Berhasil membaca ${Math.min(parsed.length, 200)} item FAQ dari ${file.name}.`);
+      showToast(`Berhasil membaca ${normalizedImport.length} item FAQ dari ${file.name}.`);
     } catch {
       showToast('Gagal membaca berkas impor FAQ. Pastikan format file valid.', 'err');
     }
@@ -474,7 +575,7 @@ export default function CmsFaqPage() {
       setImportPreview([]);
       setImportFileName(null);
       setShowImportPanel(false);
-      await loadFaqs();
+      await loadFaqs(true);
     } catch {
       showToast('Terjadi kesalahan jaringan saat mengimpor FAQ.', 'err');
     } finally {
@@ -483,7 +584,7 @@ export default function CmsFaqPage() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div className="max-w-5xl mx-auto space-y-6 min-w-0 overflow-x-clip">
       {toast && (
         <div
           role={toast.type === 'err' ? 'alert' : 'status'}
@@ -506,9 +607,9 @@ export default function CmsFaqPage() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -617,14 +718,14 @@ export default function CmsFaqPage() {
                     {importPreview.map((item, idx) => (
                       <div key={idx} className="p-3 text-xs space-y-0.5">
                         <div className="flex items-center justify-between gap-2">
-                          <p className="font-bold text-slate-900">
+                          <p className="font-bold text-slate-900 [overflow-wrap:anywhere]">
                             {idx + 1}. {item.question}
                           </p>
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 shrink-0">
                             #{item.sort_order} • {item.is_published ? 'Publik' : 'Draft'}
                           </span>
                         </div>
-                        <p className="text-slate-600 line-clamp-2 whitespace-pre-line">
+                        <p className="text-slate-600 line-clamp-2 whitespace-pre-line [overflow-wrap:anywhere]">
                           {item.answer}
                         </p>
                       </div>
@@ -645,6 +746,7 @@ export default function CmsFaqPage() {
                     <button
                       type="button"
                       disabled={importing}
+                      aria-busy={importing}
                       onClick={() => void handleConfirmImport()}
                       className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition"
                     >
@@ -670,6 +772,8 @@ export default function CmsFaqPage() {
               </label>
               <input
                 required
+                minLength={5}
+                maxLength={500}
                 value={form.question}
                 onChange={(e) => setForm((prev) => ({ ...prev, question: e.target.value }))}
                 placeholder="mis. Bagaimana cara mendaftar PPDB secara daring?"
@@ -680,6 +784,8 @@ export default function CmsFaqPage() {
               <label className="block text-xs font-semibold text-slate-700 mb-1">Jawaban *</label>
               <textarea
                 required
+                minLength={5}
+                maxLength={5000}
                 rows={3}
                 value={form.answer}
                 onChange={(e) => setForm((prev) => ({ ...prev, answer: e.target.value }))}
@@ -716,6 +822,7 @@ export default function CmsFaqPage() {
               <button
                 type="submit"
                 disabled={saving}
+                aria-busy={saving}
                 className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition"
               >
                 {saving ? (
@@ -760,11 +867,11 @@ export default function CmsFaqPage() {
             )}
             <button
               type="button"
-              disabled={loading}
-              onClick={() => void loadFaqs()}
+              disabled={loading || refreshing}
+              onClick={() => void loadFaqs(true)}
               className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50 transition"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Segarkan
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} /> Segarkan
             </button>
           </div>
         </div>
@@ -778,13 +885,22 @@ export default function CmsFaqPage() {
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
               <span>{loadError}</span>
             </span>
-            <button
-              type="button"
-              onClick={() => void loadFaqs()}
-              className="min-h-[34px] px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
-            >
-              Coba Lagi
-            </button>
+            {isUnauthorized ? (
+              <Link
+                href="/login?redirect=/portal/cms/faq"
+                className="min-h-[36px] inline-flex items-center px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 transition"
+              >
+                Masuk Kembali
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loadFaqs(false)}
+                className="min-h-[36px] px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+              >
+                Coba Lagi
+              </button>
+            )}
           </div>
         )}
 
@@ -805,9 +921,11 @@ export default function CmsFaqPage() {
                 <div
                   key={faq.id}
                   className={`modular-card rounded-2xl p-4 space-y-2 text-xs border min-w-0 transition ${
-                    isSelected
-                      ? 'border-emerald-400 bg-emerald-50/20 ring-1 ring-emerald-400/30'
-                      : 'border-slate-200/80'
+                    editingId === faq.id
+                      ? 'border-emerald-500 ring-2 ring-emerald-500/50'
+                      : isSelected
+                        ? 'border-emerald-400 bg-emerald-50/20 ring-1 ring-emerald-400/30'
+                        : 'border-slate-200/80'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -848,6 +966,7 @@ export default function CmsFaqPage() {
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
+                          disabled={saving || Boolean(deletingId) || batchDeleting}
                           onClick={() => {
                             setEditingId(faq.id);
                             setForm({
@@ -858,7 +977,7 @@ export default function CmsFaqPage() {
                             });
                             window.scrollTo({ top: 0, behavior: 'smooth' });
                           }}
-                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-emerald-300 text-slate-700 font-semibold transition"
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-emerald-300 text-slate-700 font-semibold disabled:opacity-50 transition"
                           title="Edit FAQ"
                           aria-label={`Edit FAQ ${faq.question}`}
                         >
@@ -867,9 +986,9 @@ export default function CmsFaqPage() {
                         </button>
                         <button
                           type="button"
-                          disabled={deletingId === faq.id}
+                          disabled={deletingId === faq.id || saving || batchDeleting}
                           onClick={() => setConfirmDeleteFaq(faq)}
-                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold disabled:opacity-50 transition"
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold disabled:opacity-50 transition"
                           title="Hapus FAQ"
                           aria-label={`Hapus FAQ ${faq.question}`}
                         >
@@ -902,6 +1021,7 @@ export default function CmsFaqPage() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
         >
           <div
+            ref={singleDeleteModalRef}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
           >
@@ -917,15 +1037,16 @@ export default function CmsFaqPage() {
                 type="button"
                 disabled={Boolean(deletingId)}
                 onClick={() => setConfirmDeleteFaq(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={Boolean(deletingId)}
+                aria-busy={Boolean(deletingId)}
                 onClick={() => void handleDelete(confirmDeleteFaq)}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
               >
                 {deletingId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>Ya, Hapus</span>
@@ -947,6 +1068,7 @@ export default function CmsFaqPage() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
         >
           <div
+            ref={batchDeleteModalRef}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
           >
@@ -962,15 +1084,16 @@ export default function CmsFaqPage() {
                 type="button"
                 disabled={batchDeleting}
                 onClick={() => setConfirmBatchDeleteOpen(false)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={batchDeleting}
+                aria-busy={batchDeleting}
                 onClick={() => void handleBatchDelete()}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
               >
                 {batchDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>Ya, Hapus Semua ({selectedIds.length})</span>

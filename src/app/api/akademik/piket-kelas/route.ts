@@ -4,12 +4,14 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' };
+
 const AddPicketSchema = z.object({
   action: z.literal('ADD'),
   classroom_id: z.string().uuid(),
   student_id: z.string().uuid(),
-  day_of_week: z.number().int().min(1).max(7),
-  task_notes: z.string().optional().nullable(),
+  day_of_week: z.number().int().min(1).max(6),
+  task_notes: z.string().trim().max(200).optional().nullable(),
 });
 
 const DeletePicketSchema = z.object({
@@ -24,12 +26,15 @@ export async function GET(request: NextRequest) {
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({
-      classrooms: [],
-      students: [],
-      pickets: [],
-      myStudentIds: [],
-    });
+    return NextResponse.json(
+      {
+        classrooms: [],
+        students: [],
+        pickets: [],
+        myStudentIds: [],
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const supabase = createSupabaseAdminClient();
@@ -69,7 +74,9 @@ export async function GET(request: NextRequest) {
       { status: 403 }
     );
   }
-  const requestedClassroomId = request.nextUrl.searchParams.get('classroom_id');
+  const rawClassroomId = request.nextUrl.searchParams.get('classroom_id');
+  const parsedClassroomId = rawClassroomId ? z.string().uuid().safeParse(rawClassroomId) : null;
+  const requestedClassroomId = parsedClassroomId?.success ? parsedClassroomId.data : null;
 
   // Resolve academic year
   const { data: activeYear } = await supabase
@@ -143,19 +150,20 @@ export async function GET(request: NextRequest) {
 
   let classrooms: Array<Record<string, unknown>> = [];
   let enrolledStudents: Array<Record<string, unknown>> = [];
+  let canManageCurrent = false;
 
-  if (canManage) {
+  if (canManage || isGlobalViewer) {
     let clsQuery = supabase
       .from('classrooms')
       .select('id, name, grade_level, homeroom_teacher_id')
       .order('name', { ascending: true });
-    if (!isGlobalManager) {
+    if (!isGlobalManager && !isGlobalViewer) {
       clsQuery = clsQuery.in('id', homeroomIds);
     }
     const { data: clsData } = await clsQuery;
     classrooms = clsData || [];
 
-    if (!isGlobalManager) {
+    if (!isGlobalManager && !isGlobalViewer) {
       const allowedSet = new Set(homeroomIds);
       if (!targetClassroomId || !allowedSet.has(targetClassroomId)) {
         targetClassroomId = (classrooms[0]?.id as string) || null;
@@ -165,7 +173,11 @@ export async function GET(request: NextRequest) {
       targetClassroomId = ((preferred?.id || classrooms[0].id) as string) || null;
     }
 
-    if (targetClassroomId) {
+    canManageCurrent =
+      isGlobalManager ||
+      (isWaliKelasManager && Boolean(targetClassroomId) && homeroomIds.includes(targetClassroomId!));
+
+    if (canManageCurrent && targetClassroomId) {
       let enrQuery = supabase
         .from('student_enrollments')
         .select('student_id, student:students(id, full_name, nis, gender)')
@@ -176,7 +188,10 @@ export async function GET(request: NextRequest) {
       const { data: enrData } = await enrQuery;
       enrolledStudents = (enrData || [])
         .map((e) => e.student as unknown as Record<string, unknown> | null)
-        .filter((s): s is Record<string, unknown> => Boolean(s));
+        .filter((s): s is Record<string, unknown> => Boolean(s))
+        .sort((a, b) =>
+          String(a.full_name || '').localeCompare(String(b.full_name || ''), 'id')
+        );
     }
   }
 
@@ -195,15 +210,18 @@ export async function GET(request: NextRequest) {
     pickets = picketData || [];
   }
 
-  return NextResponse.json({
-    activeYear: activeYear || null,
-    classroomId: targetClassroomId,
-    classrooms,
-    students: enrolledStudents,
-    pickets,
-    myStudentIds,
-    canManage,
-  });
+  return NextResponse.json(
+    {
+      activeYear: activeYear || null,
+      classroomId: targetClassroomId,
+      classrooms,
+      students: enrolledStudents,
+      pickets,
+      myStudentIds,
+      canManage: canManageCurrent,
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(request: NextRequest) {

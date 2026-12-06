@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Search,
   Upload,
   UserCheck,
@@ -72,7 +73,12 @@ export function GtkSection({
   async function handleTeacherExcelImport(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || importingExcel) return;
+    if (!canManage || !file || importingExcel || submitting) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('error', 'Ukuran file Excel impor maksimal 5 MB.');
+      return;
+    }
 
     setImportingExcel(true);
     try {
@@ -224,8 +230,9 @@ export function GtkSection({
                 <button
                   type="button"
                   disabled={importingExcel || submitting}
+                  aria-busy={importingExcel}
                   onClick={() => teacherFileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold transition"
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold transition"
                 >
                   {importingExcel ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -271,6 +278,7 @@ export function GtkSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!canManage || submitting) return;
               const trimmedName = teacherForm.full_name.trim();
               if (trimmedName.length < 2) {
                 showToast('error', 'Nama lengkap GTK minimal 2 karakter.');
@@ -319,6 +327,7 @@ export function GtkSection({
                 id="gtk-full-name"
                 required
                 minLength={2}
+                maxLength={150}
                 placeholder="Contoh: Drs. Budi Santoso, M.Pd."
                 value={teacherForm.full_name}
                 onChange={(e) => setTeacherForm({ ...teacherForm, full_name: e.target.value })}
@@ -403,6 +412,7 @@ export function GtkSection({
               </label>
               <input
                 id="gtk-nuptk"
+                maxLength={40}
                 placeholder="Nomor Unik Pendidik"
                 value={teacherForm.nuptk}
                 onChange={(e) => setTeacherForm({ ...teacherForm, nuptk: e.target.value })}
@@ -419,6 +429,7 @@ export function GtkSection({
               </label>
               <input
                 id="gtk-nip"
+                maxLength={40}
                 placeholder="Nomor Induk Pegawai"
                 value={teacherForm.nip}
                 onChange={(e) => setTeacherForm({ ...teacherForm, nip: e.target.value })}
@@ -435,6 +446,7 @@ export function GtkSection({
               </label>
               <input
                 id="gtk-initial-position"
+                maxLength={120}
                 placeholder="Contoh: Guru Mata Pelajaran"
                 value={teacherForm.initial_position}
                 onChange={(e) =>
@@ -454,6 +466,7 @@ export function GtkSection({
               <input
                 id="gtk-email"
                 type="email"
+                maxLength={150}
                 placeholder="nama@madrasah.sch.id"
                 value={teacherForm.email}
                 onChange={(e) => setTeacherForm({ ...teacherForm, email: e.target.value })}
@@ -465,7 +478,8 @@ export function GtkSection({
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition"
+                aria-busy={submitting}
+                className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Simpan GTK ke Buku Induk
@@ -496,7 +510,7 @@ export function GtkSection({
                   setTeacherPage(1);
                 }}
                 aria-label="Hapus pencarian"
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2"
+                className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 absolute right-1.5 top-1/2 -translate-y-1/2"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -540,14 +554,30 @@ export function GtkSection({
 
         {/* Daftar GTK */}
         {filteredTeachers.length === 0 ? (
-          <AkademikEmptyState
-            icon={<UserCheck className="w-6 h-6" />}
-            message={
-              hasActiveTeacherFilter
-                ? 'Tidak ada data GTK yang sesuai dengan filter atau pencarian.'
-                : 'Belum ada data GTK di Buku Induk.'
-            }
-          />
+          <div className="space-y-2.5 text-center">
+            <AkademikEmptyState
+              icon={<UserCheck className="w-6 h-6" />}
+              message={
+                hasActiveTeacherFilter
+                  ? 'Tidak ada data GTK yang sesuai dengan filter atau pencarian.'
+                  : 'Belum ada data GTK di Buku Induk.'
+              }
+            />
+            {hasActiveTeacherFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setStaffTypeFilter('ALL');
+                  setEmploymentFilter('ALL');
+                  setTeacherPage(1);
+                }}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
+              </button>
+            )}
+          </div>
         ) : (
           <div className="space-y-3">
             <div className="space-y-2">
@@ -589,7 +619,7 @@ export function GtkSection({
                       <button
                         type="button"
                         onClick={() => setDetailTeacher(t)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-semibold text-[11px] transition"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-semibold text-[11px] transition"
                       >
                         <Eye className="w-3.5 h-3.5" /> Detail
                       </button>
@@ -651,7 +681,14 @@ export function GtkSection({
               </p>
               <p className="text-slate-500">
                 Jenis:{' '}
-                <strong className="text-emerald-700">{detailTeacher.staff_type}</strong> • Status:{' '}
+                <strong className="text-emerald-700">
+                  {detailTeacher.staff_type === 'TATA_USAHA'
+                    ? 'Tata Usaha'
+                    : detailTeacher.staff_type === 'LAINNYA'
+                    ? 'Lainnya'
+                    : 'Guru'}
+                </strong>{' '}
+                • Status:{' '}
                 <strong className="text-sky-700">
                   {detailTeacher.employment_status || '-'}
                 </strong>
@@ -661,19 +698,19 @@ export function GtkSection({
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="p-2.5 rounded-xl border border-slate-100 bg-white">
                 <dt className="text-[11px] text-slate-400">NUPTK</dt>
-                <dd className="font-semibold text-slate-800 font-mono">
+                <dd className="font-semibold text-slate-800 font-mono break-all">
                   {detailTeacher.nuptk || '-'}
                 </dd>
               </div>
               <div className="p-2.5 rounded-xl border border-slate-100 bg-white">
                 <dt className="text-[11px] text-slate-400">NIP</dt>
-                <dd className="font-semibold text-slate-800 font-mono">
+                <dd className="font-semibold text-slate-800 font-mono break-all">
                   {detailTeacher.nip || '-'}
                 </dd>
               </div>
               <div className="p-2.5 rounded-xl border border-slate-100 bg-white">
                 <dt className="text-[11px] text-slate-400">NIK</dt>
-                <dd className="font-semibold text-slate-800 font-mono">
+                <dd className="font-semibold text-slate-800 font-mono break-all">
                   {detailTeacher.nik || '-'}
                 </dd>
               </div>
@@ -738,7 +775,7 @@ export function GtkSection({
               <button
                 type="button"
                 onClick={() => setDetailTeacher(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+                className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
               >
                 Tutup
               </button>

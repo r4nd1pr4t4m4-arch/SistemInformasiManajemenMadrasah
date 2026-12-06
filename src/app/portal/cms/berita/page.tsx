@@ -36,6 +36,7 @@ import {
   STUDENT_ALLOWED_POST_CATEGORIES,
 } from '@/lib/cms/journalism-shared';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { RichTextEditor } from '@/components/cms/rich-text-editor';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
@@ -255,11 +256,11 @@ export default function CmsBeritaPage() {
   const isJournalismCoach = Boolean(access?.isJournalismCoach);
   const isJournalismStudent = Boolean(access?.isJournalismStudent);
   const studentOnly = isJournalismStudent && !isJournalismCoach && !isHumasOrAdmin;
-  const canWrite = isHumasOrAdmin || isJournalismCoach || isJournalismStudent;
-  const canManage = canWrite;
+  const canManage = isHumasOrAdmin || isJournalismCoach || isJournalismStudent;
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
   const [saving, setSaving] = useState(false);
   const [coverUrlState, setCoverUrlState] = useState<DriveUrlValidationState>({
@@ -285,6 +286,15 @@ export default function CmsBeritaPage() {
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const previewModalRef = useRef<HTMLDivElement | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+  const scheduleModalRef = useRef<HTMLDivElement | null>(null);
+  const workflowModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(previewModalRef, Boolean(previewPost));
+  useFocusTrap(deleteModalRef, Boolean(confirmDeletePost));
+  useFocusTrap(scheduleModalRef, Boolean(scheduleModalPost));
+  useFocusTrap(workflowModalRef, Boolean(workflowModal));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -292,7 +302,15 @@ export default function CmsBeritaPage() {
     fetch('/api/cms/posts', { cache: 'no-store', signal: controller.signal })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data?.error || 'Gagal memuat daftar artikel.');
+        if (res.status === 401) {
+          setIsUnauthorized(true);
+          throw new Error(data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.');
+        }
+        if (!res.ok) {
+          setIsUnauthorized(false);
+          throw new Error(data?.error || 'Gagal memuat daftar artikel.');
+        }
+        setIsUnauthorized(false);
         return data;
       })
       .then((data) => {
@@ -314,10 +332,16 @@ export default function CmsBeritaPage() {
     return () => controller.abort();
   }, [retryTick]);
 
+  const hasPendingCoachReview = useMemo(
+    () => posts.some((p) => p.status === 'PENDING_COACH_REVIEW'),
+    [posts]
+  );
+
   useEffect(() => {
+    if (!hasPendingCoachReview) return;
     const timer = setInterval(() => setNowMs(Date.now()), 15000);
     return () => clearInterval(timer);
-  }, []);
+  }, [hasPendingCoachReview]);
 
   useEffect(() => {
     return () => {
@@ -325,17 +349,46 @@ export default function CmsBeritaPage() {
     };
   }, []);
 
+  const anyModalOpen = Boolean(
+    previewPost || confirmDeletePost || scheduleModalPost || workflowModal
+  );
+
   useEffect(() => {
-    if (!previewPost && !confirmDeletePost) return;
+    if (!anyModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deletingId) {
+      if (e.key !== 'Escape') return;
+      if (workflowModal) {
+        if (!workflowBusyId) {
+          setWorkflowModal(null);
+          setWorkflowNote('');
+        }
+        return;
+      }
+      if (scheduleModalPost) {
+        if (!workflowBusyId) {
+          setScheduleModalPost(null);
+          setScheduleDateTime('');
+        }
+        return;
+      }
+      if (confirmDeletePost) {
+        if (!deletingId) setConfirmDeletePost(null);
+        return;
+      }
+      if (previewPost) {
         setPreviewPost(null);
-        setConfirmDeletePost(null);
       }
     };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [previewPost, confirmDeletePost, deletingId]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [anyModalOpen, previewPost, confirmDeletePost, scheduleModalPost, workflowModal, deletingId, workflowBusyId]);
 
   function showToast(type: ToastState['type'], message: string) {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -382,8 +435,8 @@ export default function CmsBeritaPage() {
     action: string,
     extra: Record<string, unknown> = {},
     successMsg = 'Status artikel berhasil diperbarui.'
-  ) {
-    if (workflowBusyId) return;
+  ): Promise<boolean> {
+    if (workflowBusyId) return false;
     setWorkflowBusyId(postId);
     try {
       const res = await fetch('/api/cms/posts', {
@@ -397,11 +450,14 @@ export default function CmsBeritaPage() {
         setWorkflowModal(null);
         setWorkflowNote('');
         showToast('success', successMsg);
+        return true;
       } else {
         showToast('error', data?.error || 'Gagal memperbarui status artikel.');
+        return false;
       }
     } catch {
       showToast('error', 'Terjadi kesalahan koneksi.');
+      return false;
     } finally {
       setWorkflowBusyId(null);
     }
@@ -431,6 +487,18 @@ export default function CmsBeritaPage() {
         showToast('error', `Gambar Sampul: ${check.message}`);
         return;
       }
+    }
+
+    let scheduledPublishIso: string | null = null;
+    if (isHumasOrAdmin && newPost.status === 'SCHEDULED') {
+      const parsedSchedule = newPost.scheduled_publish_at
+        ? new Date(newPost.scheduled_publish_at)
+        : null;
+      if (!parsedSchedule || Number.isNaN(parsedSchedule.getTime())) {
+        showToast('error', 'Tanggal & jam jadwal terbit wajib diisi dengan format valid.');
+        return;
+      }
+      scheduledPublishIso = parsedSchedule.toISOString();
     }
 
     const activeEditId = editingPostId;
@@ -463,10 +531,7 @@ export default function CmsBeritaPage() {
           collaborator_student_ids:
             newPost.team_mode === 'TIM_KUSTOM' ? newPost.collaborator_student_ids : [],
           featured_alumni_id: newPost.featured_alumni_id || null,
-          scheduled_publish_at:
-            newPost.status === 'SCHEDULED' && newPost.scheduled_publish_at
-              ? new Date(newPost.scheduled_publish_at).toISOString()
-              : null,
+          scheduled_publish_at: scheduledPublishIso,
           is_featured: isHumasOrAdmin ? newPost.is_featured : false,
           tags: newPost.tags,
         }),
@@ -566,6 +631,8 @@ export default function CmsBeritaPage() {
     return found ? stripHtmlToPlainText(found.title) : '';
   }, [editingPostId, posts]);
 
+  const workflowMinNoteChars = workflowModal?.action === 'REQUEST_ARCHIVE' ? 5 : 3;
+
   if (loading) {
     return (
       <div className="max-w-6xl mx-auto space-y-5 animate-pulse" aria-busy="true">
@@ -587,26 +654,37 @@ export default function CmsBeritaPage() {
       <div className="max-w-6xl mx-auto glass-card rounded-3xl p-8 sm:p-10 text-center space-y-3 border border-rose-200">
         <AlertCircle className="w-9 h-9 text-rose-500 mx-auto" />
         <h1 className="text-base sm:text-lg font-bold text-slate-900">
-          Gagal Memuat Berita &amp; Artikel
+          {isUnauthorized ? 'Sesi Login Berakhir' : 'Gagal Memuat Berita & Artikel'}
         </h1>
         <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">{loadError}</p>
-        <button
-          type="button"
-          onClick={() => {
-            setLoading(true);
-            setLoadError(null);
-            setRetryTick((t) => t + 1);
-          }}
-          className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          {isUnauthorized ? (
+            <Link
+              href="/login?redirect=/portal/cms/berita"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              Masuk Kembali
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setLoadError(null);
+                setRetryTick((t) => t + 1);
+              }}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+            </button>
+          )}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0">
+    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0 overflow-x-clip">
       {/* Quick CMS Sub-navigation (khusus staf CMS) */}
       {(isHumasOrAdmin || access?.isCmsViewer) && (
         <nav
@@ -744,9 +822,9 @@ export default function CmsBeritaPage() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5 -mt-1"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -1141,7 +1219,7 @@ export default function CmsBeritaPage() {
                       setTagInput('');
                     }
                   }}
-                  className="px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  className="min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 shrink-0"
                 >
                   Tambah
                 </button>
@@ -1864,6 +1942,7 @@ export default function CmsBeritaPage() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5"
         >
           <div
+            ref={previewModalRef}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
           >
@@ -1958,13 +2037,18 @@ export default function CmsBeritaPage() {
                   <Link
                     href={`/berita/${encodeURIComponent(previewPost.slug.trim())}`}
                     target="_blank"
+                    rel="noopener noreferrer"
                     className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-800 text-slate-700 text-xs font-semibold transition"
                   >
                     <span>Buka Publik</span>
                     <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   </Link>
                 )}
-                {canManage && (
+                {(isHumasOrAdmin ||
+                  isJournalismCoach ||
+                  (studentOnly &&
+                    (previewPost.status === 'DRAFT' ||
+                      previewPost.status === 'REVISION_REQUESTED'))) && (
                   <button
                     type="button"
                     disabled={saving || Boolean(deletingId)}
@@ -2000,6 +2084,7 @@ export default function CmsBeritaPage() {
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
         >
           <div
+            ref={deleteModalRef}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
           >
@@ -2040,48 +2125,74 @@ export default function CmsBeritaPage() {
         <div
           role="dialog"
           aria-modal="true"
-          onClick={() => !workflowBusyId && setScheduleModalPost(null)}
+          aria-labelledby="cms-schedule-title"
+          onClick={() => {
+            if (!workflowBusyId) {
+              setScheduleModalPost(null);
+              setScheduleDateTime('');
+            }
+          }}
           className="fixed inset-0 z-[75] bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6 flex items-center justify-center"
         >
           <div
+            ref={scheduleModalRef}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
           >
-            <h2 className="text-base font-bold text-slate-900">Jadwalkan Terbit Otomatis</h2>
-            <p className="text-xs text-slate-600">
+            <h2 id="cms-schedule-title" className="text-base font-bold text-slate-900">
+              Jadwalkan Terbit Otomatis
+            </h2>
+            <p className="text-xs text-slate-600 [overflow-wrap:anywhere]">
               Artikel:{' '}
               <strong>&ldquo;{stripHtmlToPlainText(scheduleModalPost.title)}&rdquo;</strong>
             </p>
             <input
               type="datetime-local"
+              aria-label="Tanggal dan jam terbit otomatis"
               value={scheduleDateTime}
+              disabled={Boolean(workflowBusyId)}
               onChange={(e) => setScheduleDateTime(e.target.value)}
               className={INPUT_CLASS}
             />
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2">
               <button
                 type="button"
                 disabled={Boolean(workflowBusyId)}
-                onClick={() => setScheduleModalPost(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                onClick={() => {
+                  setScheduleModalPost(null);
+                  setScheduleDateTime('');
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={Boolean(workflowBusyId) || !scheduleDateTime}
+                aria-busy={Boolean(workflowBusyId)}
                 onClick={async () => {
-                  await runWorkflowAction(
+                  const parsed = new Date(scheduleDateTime);
+                  if (Number.isNaN(parsed.getTime())) {
+                    showToast('error', 'Format tanggal dan jam penjadwalan tidak valid.');
+                    return;
+                  }
+                  const ok = await runWorkflowAction(
                     scheduleModalPost.id,
                     'HUMAS_SCHEDULE',
-                    { scheduled_publish_at: new Date(scheduleDateTime).toISOString() },
+                    { scheduled_publish_at: parsed.toISOString() },
                     'Artikel berhasil dijadwalkan untuk terbit otomatis.'
                   );
-                  setScheduleModalPost(null);
+                  if (ok) {
+                    setScheduleModalPost(null);
+                    setScheduleDateTime('');
+                  }
                 }}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-semibold"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-semibold"
               >
-                Simpan Jadwal
+                {workflowBusyId === scheduleModalPost.id && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                <span>Simpan Jadwal</span>
               </button>
             </div>
           </div>
@@ -2092,37 +2203,58 @@ export default function CmsBeritaPage() {
         <div
           role="dialog"
           aria-modal="true"
-          onClick={() => !workflowBusyId && setWorkflowModal(null)}
+          aria-labelledby="cms-workflow-title"
+          onClick={() => {
+            if (!workflowBusyId) {
+              setWorkflowModal(null);
+              setWorkflowNote('');
+            }
+          }}
           className="fixed inset-0 z-[75] bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6 flex items-center justify-center"
         >
           <div
+            ref={workflowModalRef}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
           >
-            <h2 className="text-base font-bold text-slate-900">{workflowModal.title}</h2>
-            <p className="text-xs text-slate-600">
+            <h2 id="cms-workflow-title" className="text-base font-bold text-slate-900">
+              {workflowModal.title}
+            </h2>
+            <p className="text-xs text-slate-600 [overflow-wrap:anywhere]">
               Artikel:{' '}
               <strong>&ldquo;{stripHtmlToPlainText(workflowModal.post.title)}&rdquo;</strong>
             </p>
-            <textarea
-              rows={3}
-              value={workflowNote}
-              onChange={(e) => setWorkflowNote(e.target.value)}
-              placeholder={workflowModal.placeholder}
-              className={INPUT_CLASS}
-            />
-            <div className="flex justify-end gap-2">
+            <div className="space-y-1">
+              <textarea
+                rows={3}
+                maxLength={2000}
+                value={workflowNote}
+                disabled={Boolean(workflowBusyId)}
+                onChange={(e) => setWorkflowNote(e.target.value)}
+                placeholder={workflowModal.placeholder}
+                className={INPUT_CLASS}
+              />
+              <p className="text-[11px] text-slate-400">
+                Minimal {workflowMinNoteChars} karakter ({workflowNote.trim().length}/
+                {workflowMinNoteChars})
+              </p>
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2">
               <button
                 type="button"
                 disabled={Boolean(workflowBusyId)}
-                onClick={() => setWorkflowModal(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                onClick={() => {
+                  setWorkflowModal(null);
+                  setWorkflowNote('');
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Batal
               </button>
               <button
                 type="button"
-                disabled={Boolean(workflowBusyId) || workflowNote.trim().length < 3}
+                disabled={Boolean(workflowBusyId) || workflowNote.trim().length < workflowMinNoteChars}
+                aria-busy={Boolean(workflowBusyId)}
                 onClick={() => {
                   const payload =
                     workflowModal.action === 'REQUEST_ARCHIVE'
@@ -2135,9 +2267,12 @@ export default function CmsBeritaPage() {
                     'Status artikel berhasil diperbarui.'
                   );
                 }}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold"
               >
-                Kirim
+                {workflowBusyId === workflowModal.post.id && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                <span>Kirim</span>
               </button>
             </div>
           </div>

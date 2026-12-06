@@ -7,6 +7,7 @@ import { PERMISSIONS } from '@/lib/auth/rbac';
 import { canUserAccessSavingsAccount } from '@/lib/auth/finance-ownership';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { recordAuditLog } from '@/lib/security/audit-log';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
 import { notifyStudentFamilyEvent, notifyUserDirect } from '@/lib/notifications/event-hooks';
 import {
   calculateWithdrawalFee,
@@ -54,6 +55,9 @@ export async function GET(request: Request) {
 
   // Jika dipanggil dari Portal Personal untuk 1 rekening spesifik (verifikasi kepemilikan anti-IDOR)
   if (accountIdParam) {
+    if (!UUID_REGEX.test(accountIdParam)) {
+      return NextResponse.json({ error: 'ID rekening tidak valid.' }, { status: 400 });
+    }
     const allowed = await canUserAccessSavingsAccount(
       supabase,
       session,
@@ -82,11 +86,14 @@ export async function GET(request: Request) {
         .maybeSingle(),
     ]);
 
-    return NextResponse.json({
-      goals: goalsRes.error ? [] : goalsRes.data || [],
-      withdrawalRequests: wReqRes.error ? [] : wReqRes.data || [],
-      accountMeta: accRes.error ? null : accRes.data,
-    });
+    return NextResponse.json(
+      {
+        goals: goalsRes.error ? [] : goalsRes.data || [],
+        withdrawalRequests: wReqRes.error ? [] : wReqRes.data || [],
+        accountMeta: accRes.error ? null : accRes.data,
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   }
 
   if (!canViewSavings && !isWaliKelas && !canManageHonor) {
@@ -214,9 +221,16 @@ export async function POST(request: Request) {
       const p = z
         .object({
           account_id: z.string().uuid(),
-          title: z.string().trim().min(2, 'Judul target tabungan minimal 2 karakter.'),
-          target_amount: z.number().min(1000, 'Target nominal minimal Rp 1.000.'),
-          target_date: z.string().optional().nullable(),
+          title: z
+            .string()
+            .trim()
+            .min(2, 'Judul target tabungan minimal 2 karakter.')
+            .max(120, 'Judul target tabungan maksimal 120 karakter.'),
+          target_amount: z
+            .number()
+            .min(1000, 'Target nominal minimal Rp 1.000.')
+            .max(10_000_000_000, 'Target nominal terlalu besar.'),
+          target_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
         })
         .safeParse(body);
       if (!p.success) {
@@ -252,8 +266,10 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'DELETE_GOAL') {
-      const id = String(body.id || '');
-      if (!id) return NextResponse.json({ error: 'ID target wajib diisi.' }, { status: 400 });
+      const id = String(body.id || '').trim();
+      if (!id || !UUID_REGEX.test(id)) {
+        return NextResponse.json({ error: 'ID target tabungan tidak valid.' }, { status: 400 });
+      }
       const { data: goalRow } = await supabase
         .from('savings_goals')
         .select('id, account_id')
@@ -475,8 +491,11 @@ export async function POST(request: Request) {
           requested_amount: z.number().int().min(1000).refine((v) => v % 1000 === 0, {
             message: 'Nominal penarikan harus kelipatan Rp 1.000.',
           }),
-          planned_date: z.string().default(todayIso),
-          notes: z.string().trim().optional().nullable(),
+          planned_date: z
+            .string()
+            .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal rencana tidak valid.')
+            .default(todayIso),
+          notes: z.string().trim().max(300, 'Catatan maksimal 300 karakter.').optional().nullable(),
         })
         .safeParse(body);
       if (!p.success) {

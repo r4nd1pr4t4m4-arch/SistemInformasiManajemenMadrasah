@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { MapPin } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
@@ -51,6 +51,135 @@ import { UjianModals } from './ujian/ujian-modals';
 
 export type { UjianSection };
 
+async function requestUjianData(signal: AbortSignal): Promise<{
+  teachers: TeacherOpt[];
+  periods: ExamPeriodRow[];
+  rooms: ExamRoomRow[];
+  supervisors: SupervisorRow[];
+  committees: CommitteeRow[];
+  bapReports: BapRow[];
+  committeeDailyReports: CommitteeDailyReportRow[];
+  supervisorAttendances: SupervisorAttRow[];
+  committeeAttendances: CommitteeAttRow[];
+  dailyGeofenceAttendances: DailyGeofenceAttRow[];
+  supervisorSessionConfirmations: SupervisorSessionConfirmationRow[];
+  students: StudentOpt[];
+  classrooms: ClassroomOpt[];
+  enrollments: EnrollmentRow[];
+  examRoomStudents: ExamRoomStudentRow[];
+  studentAttendances: ExamStudentAttendanceRow[];
+  canManageCommittees: boolean;
+  geofenceEnabled: boolean;
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const [biRes, ujRes] = await Promise.all([
+    fetch('/api/akademik/buku-induk', { cache: 'no-store', signal }),
+    fetch('/api/akademik/ujian', { cache: 'no-store', signal }),
+  ]);
+  const [bi, uj] = await Promise.all([
+    biRes.json().catch(() => ({})),
+    ujRes.json().catch(() => ({})),
+  ]);
+  if (biRes.status === 401 || ujRes.status === 401) {
+    return {
+      teachers: [],
+      periods: [],
+      rooms: [],
+      supervisors: [],
+      committees: [],
+      bapReports: [],
+      committeeDailyReports: [],
+      supervisorAttendances: [],
+      committeeAttendances: [],
+      dailyGeofenceAttendances: [],
+      supervisorSessionConfirmations: [],
+      students: [],
+      classrooms: [],
+      enrollments: [],
+      examRoomStudents: [],
+      studentAttendances: [],
+      canManageCommittees: false,
+      geofenceEnabled: true,
+      unauthorized: true,
+      error: bi?.error || uj?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!biRes.ok) {
+    return {
+      teachers: [],
+      periods: [],
+      rooms: [],
+      supervisors: [],
+      committees: [],
+      bapReports: [],
+      committeeDailyReports: [],
+      supervisorAttendances: [],
+      committeeAttendances: [],
+      dailyGeofenceAttendances: [],
+      supervisorSessionConfirmations: [],
+      students: [],
+      classrooms: [],
+      enrollments: [],
+      examRoomStudents: [],
+      studentAttendances: [],
+      canManageCommittees: false,
+      geofenceEnabled: true,
+      unauthorized: false,
+      error: bi?.error || 'Gagal memuat data GTK.',
+    };
+  }
+  if (!ujRes.ok) {
+    return {
+      teachers: [],
+      periods: [],
+      rooms: [],
+      supervisors: [],
+      committees: [],
+      bapReports: [],
+      committeeDailyReports: [],
+      supervisorAttendances: [],
+      committeeAttendances: [],
+      dailyGeofenceAttendances: [],
+      supervisorSessionConfirmations: [],
+      students: [],
+      classrooms: [],
+      enrollments: [],
+      examRoomStudents: [],
+      studentAttendances: [],
+      canManageCommittees: false,
+      geofenceEnabled: true,
+      unauthorized: false,
+      error: uj?.error || 'Gagal memuat data ujian.',
+    };
+  }
+  return {
+    teachers: Array.isArray(bi?.teachers) ? bi.teachers : [],
+    periods: Array.isArray(uj?.periods) ? uj.periods : [],
+    rooms: Array.isArray(uj?.rooms) ? uj.rooms : [],
+    supervisors: Array.isArray(uj?.supervisors) ? uj.supervisors : [],
+    committees: Array.isArray(uj?.committees) ? uj.committees : [],
+    bapReports: Array.isArray(uj?.bapReports) ? uj.bapReports : [],
+    committeeDailyReports: Array.isArray(uj?.committeeDailyReports) ? uj.committeeDailyReports : [],
+    supervisorAttendances: Array.isArray(uj?.supervisorAttendances) ? uj.supervisorAttendances : [],
+    committeeAttendances: Array.isArray(uj?.committeeAttendances) ? uj.committeeAttendances : [],
+    dailyGeofenceAttendances: Array.isArray(uj?.dailyGeofenceAttendances)
+      ? uj.dailyGeofenceAttendances
+      : [],
+    supervisorSessionConfirmations: Array.isArray(uj?.supervisorSessionConfirmations)
+      ? uj.supervisorSessionConfirmations
+      : [],
+    students: Array.isArray(uj?.students) ? uj.students : [],
+    classrooms: Array.isArray(uj?.classrooms) ? uj.classrooms : [],
+    enrollments: Array.isArray(uj?.enrollments) ? uj.enrollments : [],
+    examRoomStudents: Array.isArray(uj?.examRoomStudents) ? uj.examRoomStudents : [],
+    studentAttendances: Array.isArray(uj?.studentAttendances) ? uj.studentAttendances : [],
+    canManageCommittees: Boolean(uj?.canManageCommittees),
+    geofenceEnabled: uj?.geofenceEnabled ?? true,
+    unauthorized: false,
+  };
+}
+
 export function UjianWorkspace({ section }: { section: UjianSection }) {
   const { hasPermission } = usePortalSession();
   const canManageUjian = hasPermission(PERMISSIONS.UJIAN_MANAGE);
@@ -58,10 +187,12 @@ export function UjianWorkspace({ section }: { section: UjianSection }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [removeRoomMemberModal, setRemoveRoomMemberModal] =
     useState<RemoveRoomMemberModalState | null>(null);
   const { toast, showToast, dismissToast } = useAkademikToast();
+  const abortRef = useRef<AbortController | null>(null);
 
   const [teachers, setTeachers] = useState<TeacherOpt[]>([]);
   const [examPeriods, setExamPeriods] = useState<ExamPeriodRow[]>([]);
@@ -101,78 +232,138 @@ export function UjianWorkspace({ section }: { section: UjianSection }) {
   >([]);
 
   const loadData = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const [biRes, ujRes] = await Promise.all([
-        fetch('/api/akademik/buku-induk', { cache: 'no-store' }),
-        fetch('/api/akademik/ujian', { cache: 'no-store' }),
-      ]);
-      const bi = await biRes.json();
-      const uj = await ujRes.json();
-      if (!biRes.ok) throw new Error(bi.error || 'Gagal memuat data GTK.');
-      if (!ujRes.ok) throw new Error(uj.error || 'Gagal memuat data ujian.');
+      const result = await requestUjianData(controller.signal);
+      if (controller.signal.aborted) return;
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLoadError(result.error);
+      } else {
+        setLoadError(null);
+        setTeachers(result.teachers);
+        setExamPeriods(result.periods);
+        setSupervisors(result.supervisors);
+        setCommittees(result.committees);
+        setBapReports(result.bapReports);
+        setCommitteeDailyReports(result.committeeDailyReports);
+        setSupervisorAttendances(result.supervisorAttendances);
+        setCommitteeAttendances(result.committeeAttendances);
+        setDailyGeofenceAttendances(result.dailyGeofenceAttendances);
+        setSupervisorSessionConfirmations(result.supervisorSessionConfirmations);
+        setStudents(result.students);
+        setClassrooms(result.classrooms);
+        setEnrollments(result.enrollments);
+        setRooms(result.rooms);
+        setExamRoomStudents(result.examRoomStudents);
 
-      setLoadError(null);
+        const fallbackPeriodId = result.periods[0]?.id || '';
+        setSelectedExamPeriodId((prevPeriodId) =>
+          prevPeriodId && result.periods.some((p) => p.id === prevPeriodId)
+            ? prevPeriodId
+            : fallbackPeriodId
+        );
+        setRoomForm((prev) =>
+          prev.exam_period_id ? prev : { ...prev, exam_period_id: fallbackPeriodId }
+        );
+        setSelectedExamRoomId((prevRoomId) => {
+          if (prevRoomId && result.rooms.some((r) => r.id === prevRoomId)) {
+            return prevRoomId;
+          }
+          const periodRooms = result.rooms.filter((r) => r.exam_period_id === fallbackPeriodId);
+          return periodRooms[0]?.id || result.rooms[0]?.id || '';
+        });
 
-      setTeachers(bi.teachers || []);
-      setExamPeriods(uj.periods || []);
-      setSupervisors(uj.supervisors || []);
-      setCommittees(uj.committees || []);
-      setBapReports(uj.bapReports || []);
-      setCommitteeDailyReports(uj.committeeDailyReports || []);
-      setSupervisorAttendances(uj.supervisorAttendances || []);
-      setCommitteeAttendances(uj.committeeAttendances || []);
-      setDailyGeofenceAttendances(uj.dailyGeofenceAttendances || []);
-      setSupervisorSessionConfirmations(uj.supervisorSessionConfirmations || []);
-      setStudents(uj.students || []);
-      setClassrooms(uj.classrooms || []);
-      setEnrollments(uj.enrollments || []);
-      const loadedPeriods: ExamPeriodRow[] = uj.periods || [];
-      const loadedRooms: ExamRoomRow[] = uj.rooms || [];
-      setRooms(loadedRooms);
-      setExamRoomStudents(uj.examRoomStudents || []);
-
-      const fallbackPeriodId = loadedPeriods[0]?.id || '';
-      setSelectedExamPeriodId((prevPeriodId) =>
-        prevPeriodId && loadedPeriods.some((p) => p.id === prevPeriodId)
-          ? prevPeriodId
-          : fallbackPeriodId
-      );
-      setRoomForm((prev) =>
-        prev.exam_period_id ? prev : { ...prev, exam_period_id: fallbackPeriodId }
-      );
-      setSelectedExamRoomId((prevRoomId) => {
-        if (prevRoomId && loadedRooms.some((r) => r.id === prevRoomId)) {
-          return prevRoomId;
-        }
-        const periodRooms = loadedRooms.filter((r) => r.exam_period_id === fallbackPeriodId);
-        return periodRooms[0]?.id || loadedRooms[0]?.id || '';
-      });
-
-      setExamStudentAttendances(uj.studentAttendances || []);
-      setCanManageCommittees(Boolean(uj.canManageCommittees));
-      setGeofenceEnabled(uj.geofenceEnabled ?? true);
+        setExamStudentAttendances(result.studentAttendances);
+        setCanManageCommittees(result.canManageCommittees);
+        setGeofenceEnabled(result.geofenceEnabled);
+      }
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Gagal terhubung ke server.');
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (!controller.signal.aborted) {
+        setLoadError(err instanceof Error ? err.message : 'Gagal terhubung ke server.');
+      }
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadData();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadData]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    requestUjianData(controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLoadError(result.error);
+        } else {
+          setLoadError(null);
+          setTeachers(result.teachers);
+          setExamPeriods(result.periods);
+          setSupervisors(result.supervisors);
+          setCommittees(result.committees);
+          setBapReports(result.bapReports);
+          setCommitteeDailyReports(result.committeeDailyReports);
+          setSupervisorAttendances(result.supervisorAttendances);
+          setCommitteeAttendances(result.committeeAttendances);
+          setDailyGeofenceAttendances(result.dailyGeofenceAttendances);
+          setSupervisorSessionConfirmations(result.supervisorSessionConfirmations);
+          setStudents(result.students);
+          setClassrooms(result.classrooms);
+          setEnrollments(result.enrollments);
+          setRooms(result.rooms);
+          setExamRoomStudents(result.examRoomStudents);
+
+          const fallbackPeriodId = result.periods[0]?.id || '';
+          setSelectedExamPeriodId((prevPeriodId) =>
+            prevPeriodId && result.periods.some((p) => p.id === prevPeriodId)
+              ? prevPeriodId
+              : fallbackPeriodId
+          );
+          setRoomForm((prev) =>
+            prev.exam_period_id ? prev : { ...prev, exam_period_id: fallbackPeriodId }
+          );
+          setSelectedExamRoomId((prevRoomId) => {
+            if (prevRoomId && result.rooms.some((r) => r.id === prevRoomId)) {
+              return prevRoomId;
+            }
+            const periodRooms = result.rooms.filter((r) => r.exam_period_id === fallbackPeriodId);
+            return periodRooms[0]?.id || result.rooms[0]?.id || '';
+          });
+
+          setExamStudentAttendances(result.studentAttendances);
+          setCanManageCommittees(result.canManageCommittees);
+          setGeofenceEnabled(result.geofenceEnabled);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setLoadError(err instanceof Error ? err.message : 'Gagal terhubung ke server.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, []);
 
   const handleRefresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
-    try {
-      await loadData();
-    } finally {
-      setRefreshing(false);
-    }
+    await loadData();
   }, [refreshing, loadData]);
 
   const postUjian = useCallback(
@@ -185,9 +376,15 @@ export function UjianWorkspace({ section }: { section: UjianSection }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          setIsUnauthorized(true);
+          setLoadError(data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.');
+          showToast('error', data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.');
+          return false;
+        }
         if (!res.ok) {
-          showToast('error', data.error || 'Terjadi kesalahan.');
+          showToast('error', data?.error || 'Terjadi kesalahan.');
           return false;
         }
         showToast('success', msg);
@@ -283,9 +480,24 @@ export function UjianWorkspace({ section }: { section: UjianSection }) {
   }
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6 min-w-0 overflow-x-clip">
       <AkademikToast toast={toast} onDismiss={dismissToast} />
-      <AkademikErrorBanner error={loadError} onRetry={loadData} />
+      {isUnauthorized ? (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-200 bg-rose-50/90 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900"
+        >
+          <span>{loadError || 'Sesi Anda telah berakhir. Silakan login kembali.'}</span>
+          <Link
+            href={`/login?redirect=${encodeURIComponent(`/portal/akademik/ujian/${section}`)}`}
+            className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition"
+          >
+            Masuk Kembali
+          </Link>
+        </div>
+      ) : (
+        <AkademikErrorBanner error={loadError} onRetry={loadData} />
+      )}
 
       {/* Banner Alur Presensi, BAP & Konfirmasi Panitia */}
       <div className="glass-card rounded-3xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -474,6 +686,10 @@ export function UjianWorkspace({ section }: { section: UjianSection }) {
         loadData={loadData}
         postUjian={postUjian}
         showToast={showToast}
+        onUnauthorized={(msg) => {
+          setIsUnauthorized(true);
+          setLoadError(msg);
+        }}
         teachers={teachers}
         confirmCommitteeId={confirmCommitteeId}
         supAdjustModal={supAdjustModal}

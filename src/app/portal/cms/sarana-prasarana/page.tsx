@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { validateMediaUrlLive } from '@/lib/cbt/media-url';
@@ -79,6 +80,33 @@ const EMPTY_FORM = {
   image_url: '',
 };
 
+async function requestFacilities(signal: AbortSignal): Promise<{
+  facilities: FacilityItem[];
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const res = await fetch('/api/cms/facilities', { cache: 'no-store', signal });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    return {
+      facilities: [],
+      unauthorized: true,
+      error: data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!res.ok) {
+    return {
+      facilities: [],
+      unauthorized: false,
+      error: data?.error || 'Gagal memuat data sarana & prasarana.',
+    };
+  }
+  return {
+    facilities: Array.isArray(data?.facilities) ? data.facilities : [],
+    unauthorized: false,
+  };
+}
+
 export default function ManajemenSaranaPrasaranaPage() {
   const { hasPermission } = usePortalSession();
   const canManage = hasPermission(PERMISSIONS.CMS_SARPRAS_MANAGE);
@@ -86,6 +114,7 @@ export default function ManajemenSaranaPrasaranaPage() {
   const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [saving, setSaving] = useState(false);
   const [imageUrlState, setImageUrlState] = useState<DriveUrlValidationState>({
     active: false,
@@ -107,6 +136,9 @@ export default function ManajemenSaranaPrasaranaPage() {
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(deleteModalRef, Boolean(confirmDeleteItem));
 
   function notify(type: 'ok' | 'err', msg: string) {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -121,16 +153,14 @@ export default function ManajemenSaranaPrasaranaPage() {
 
     if (!isSilent) setLoading(true);
     try {
-      const res = await fetch('/api/cms/facilities', {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data?.error || 'Gagal memuat data sarana & prasarana.');
+      const result = await requestFacilities(controller.signal);
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLoadError(result.error);
+      } else {
+        setFacilities(result.facilities);
+        setLoadError(null);
       }
-      setFacilities(Array.isArray(data?.facilities) ? data.facilities : []);
-      setLoadError(null);
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setLoadError((err as Error)?.message || 'Tidak dapat terhubung ke server.');
@@ -145,15 +175,15 @@ export default function ManajemenSaranaPrasaranaPage() {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    fetch('/api/cms/facilities', { cache: 'no-store', signal: controller.signal })
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data?.error || 'Gagal memuat data sarana & prasarana.');
-        return data;
-      })
-      .then((data) => {
-        setFacilities(Array.isArray(data?.facilities) ? data.facilities : []);
-        setLoadError(null);
+    requestFacilities(controller.signal)
+      .then((result) => {
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLoadError(result.error);
+        } else {
+          setFacilities(result.facilities);
+          setLoadError(null);
+        }
       })
       .catch((err) => {
         if ((err as { name?: string })?.name === 'AbortError') return;
@@ -174,16 +204,22 @@ export default function ManajemenSaranaPrasaranaPage() {
 
   useEffect(() => {
     if (!confirmDeleteItem) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !deletingId) setConfirmDeleteItem(null);
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [confirmDeleteItem, deletingId]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!canManage) return;
+    if (!canManage || saving) return;
 
     const trimmedName = form.name.trim();
     if (trimmedName.length < 2) {
@@ -198,17 +234,18 @@ export default function ManajemenSaranaPrasaranaPage() {
     }
 
     const trimmedImage = form.image_url.trim();
-    if (trimmedImage) {
-      const check = await validateMediaUrlLive(trimmedImage, 'CMS_IMAGE');
-      if (!check.valid) {
-        notify('err', `URL Foto Fasilitas: ${check.message}`);
-        return;
-      }
-    }
-
     setSaving(true);
     try {
-      const method = editingId ? 'PATCH' : 'POST';
+      if (trimmedImage) {
+        const check = await validateMediaUrlLive(trimmedImage, 'CMS_IMAGE');
+        if (!check.valid) {
+          notify('err', `URL Foto Fasilitas: ${check.message}`);
+          return;
+        }
+      }
+
+      const activeEditId = editingId;
+      const method = activeEditId ? 'PATCH' : 'POST';
       const basePayload = {
         name: trimmedName,
         category: form.category.trim() || 'Umum',
@@ -217,7 +254,7 @@ export default function ManajemenSaranaPrasaranaPage() {
         description: form.description.trim(),
         image_url: trimmedImage || null,
       };
-      const payload = editingId ? { ...basePayload, id: editingId } : basePayload;
+      const payload = activeEditId ? { ...basePayload, id: activeEditId } : basePayload;
 
       const res = await fetch('/api/cms/facilities', {
         method,
@@ -230,9 +267,17 @@ export default function ManajemenSaranaPrasaranaPage() {
         return;
       }
 
+      if (activeEditId) {
+        setBrokenImages((prev) => {
+          const next = { ...prev };
+          delete next[activeEditId];
+          return next;
+        });
+      }
+
       notify(
         'ok',
-        editingId
+        activeEditId
           ? 'Data sarana & prasarana berhasil diperbarui.'
           : 'Sarana & prasarana baru berhasil ditambahkan.'
       );
@@ -247,6 +292,7 @@ export default function ManajemenSaranaPrasaranaPage() {
   }
 
   function startEdit(item: FacilityItem) {
+    if (!canManage || saving || deletingId) return;
     setEditingId(item.id);
     setForm({
       name: item.name,
@@ -265,6 +311,7 @@ export default function ManajemenSaranaPrasaranaPage() {
   }
 
   async function handleDelete(item: FacilityItem) {
+    if (!canManage || deletingId) return;
     setDeletingId(item.id);
     try {
       const res = await fetch(`/api/cms/facilities?id=${encodeURIComponent(item.id)}`, {
@@ -310,7 +357,7 @@ export default function ManajemenSaranaPrasaranaPage() {
   const hasActiveFilter = search.trim().length > 0 || filterCondition !== 'ALL';
 
   return (
-    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6">
+    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0 overflow-x-clip">
       {/* Quick CMS Sub-navigation */}
       <nav
         aria-label="Navigasi Modul CMS"
@@ -355,9 +402,9 @@ export default function ManajemenSaranaPrasaranaPage() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5 -mt-1"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -431,6 +478,7 @@ export default function ManajemenSaranaPrasaranaPage() {
               <input
                 required
                 minLength={2}
+                maxLength={150}
                 type="text"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -443,6 +491,7 @@ export default function ManajemenSaranaPrasaranaPage() {
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">Kategori</label>
               <input
                 type="text"
+                maxLength={100}
                 list="facility-categories"
                 value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
@@ -498,6 +547,7 @@ export default function ManajemenSaranaPrasaranaPage() {
               </label>
               <textarea
                 rows={2}
+                maxLength={2000}
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
                 placeholder="Contoh: Dilengkapi proyektor LCD, AC, dan kapasitas 32 siswa per ruang."
@@ -510,10 +560,12 @@ export default function ManajemenSaranaPrasaranaPage() {
                 URL Foto Fasilitas (Opsional)
               </label>
               <input
-                type="url"
+                type="text"
+                inputMode="url"
+                maxLength={2048}
                 value={form.image_url}
                 onChange={(e) => setForm({ ...form, image_url: e.target.value })}
-                placeholder="https://drive.google.com/file/d/..."
+                placeholder="https://drive.google.com/file/d/... atau /api/public/media?..."
                 className={INPUT_CLASS}
               />
               <DriveUrlStatusBadge
@@ -527,6 +579,7 @@ export default function ManajemenSaranaPrasaranaPage() {
           <button
             type="submit"
             disabled={saving || isImageBlocked}
+            aria-busy={saving}
             className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-6 py-2.5 rounded-2xl text-sm transition disabled:opacity-60 disabled:cursor-not-allowed shadow-xs"
           >
             {saving ? (
@@ -569,7 +622,7 @@ export default function ManajemenSaranaPrasaranaPage() {
                   type="button"
                   onClick={() => setSearch('')}
                   aria-label="Hapus pencarian"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -599,13 +652,22 @@ export default function ManajemenSaranaPrasaranaPage() {
           <div className="py-10 text-center space-y-3 border border-rose-200 bg-rose-50/40 rounded-2xl px-4">
             <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
             <p className="text-sm font-semibold text-slate-800">{loadError}</p>
-            <button
-              type="button"
-              onClick={() => void loadFacilities(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-            </button>
+            {isUnauthorized ? (
+              <Link
+                href="/login?redirect=/portal/cms/sarana-prasarana"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+              >
+                Masuk Kembali
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loadFacilities(false)}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+              </button>
+            )}
           </div>
         ) : filteredFacilities.length === 0 ? (
           <div className="py-10 text-center text-sm text-slate-500 border border-dashed border-slate-200 rounded-2xl px-4 space-y-2.5">
@@ -634,7 +696,9 @@ export default function ManajemenSaranaPrasaranaPage() {
               return (
                 <div
                   key={item.id}
-                  className="modular-card rounded-2xl overflow-hidden flex flex-col justify-between min-w-0"
+                  className={`modular-card rounded-2xl overflow-hidden flex flex-col justify-between min-w-0 ${
+                    editingId === item.id ? 'ring-2 ring-emerald-500/60 border-emerald-400' : ''
+                  }`}
                 >
                   <div>
                     {showImage && safeImageUrl && (
@@ -719,10 +783,13 @@ export default function ManajemenSaranaPrasaranaPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-facility-title"
-          onClick={() => setConfirmDeleteItem(null)}
+          onClick={() => {
+            if (!deletingId) setConfirmDeleteItem(null);
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
         >
           <div
+            ref={deleteModalRef}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
           >
@@ -738,7 +805,7 @@ export default function ManajemenSaranaPrasaranaPage() {
                 type="button"
                 onClick={() => setConfirmDeleteItem(null)}
                 disabled={deletingId === confirmDeleteItem.id}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
               >
                 Batal
               </button>
@@ -746,7 +813,8 @@ export default function ManajemenSaranaPrasaranaPage() {
                 type="button"
                 onClick={() => handleDelete(confirmDeleteItem)}
                 disabled={deletingId === confirmDeleteItem.id}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+                aria-busy={deletingId === confirmDeleteItem.id}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
               >
                 {deletingId === confirmDeleteItem.id && (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

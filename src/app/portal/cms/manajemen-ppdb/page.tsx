@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   CalendarRange,
@@ -29,6 +30,7 @@ import {
   type PpdbPathwayCode,
 } from '@/lib/ppdb/pathways';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 
 interface PpdbPeriodRow {
@@ -52,12 +54,47 @@ interface ToastState {
 const INPUT_CLASS =
   'w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 transition focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600';
 
+async function requestPpdbPeriods(signal: AbortSignal): Promise<{
+  periods: PpdbPeriodRow[];
+  pathwayDocuments?: PathwayDocumentsConfig;
+  todayWib?: string;
+  unauthorized: boolean;
+  error?: string;
+}> {
+  const res = await fetch('/api/cms/ppdb-periods', { cache: 'no-store', signal });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    return {
+      periods: [],
+      unauthorized: true,
+      error: data?.error || 'Sesi Anda telah berakhir. Silakan login kembali.',
+    };
+  }
+  if (!res.ok) {
+    return {
+      periods: [],
+      unauthorized: false,
+      error: data?.error || 'Gagal memuat daftar periode PPDB.',
+    };
+  }
+  return {
+    periods: Array.isArray(data?.periods) ? data.periods : [],
+    pathwayDocuments: data?.pathwayDocuments
+      ? normalizePathwayDocumentsConfig(data.pathwayDocuments)
+      : undefined,
+    todayWib: typeof data?.todayWib === 'string' ? data.todayWib : undefined,
+    unauthorized: false,
+  };
+}
+
 export default function ManajemenPpdbPage() {
   const { hasPermission } = usePortalSession();
   const canManage = hasPermission(PERMISSIONS.CMS_PPDB_MANAGE);
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savingDocs, setSavingDocs] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -81,6 +118,9 @@ export default function ManajemenPpdbPage() {
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(deleteModalRef, Boolean(confirmDeletePeriod));
 
   function showToast(text: string, type: 'ok' | 'err' = 'ok') {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -94,29 +134,26 @@ export default function ManajemenPpdbPage() {
     abortRef.current = controller;
 
     if (!isSilent) setLoading(true);
+    else setRefreshing(true);
+
     try {
-      const res = await fetch('/api/cms/ppdb-periods', {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data?.error || 'Gagal memuat daftar periode PPDB.');
+      const result = await requestPpdbPeriods(controller.signal);
+      setIsUnauthorized(result.unauthorized);
+      if (result.error) {
+        setLoadError(result.error);
+      } else {
+        setPeriods(result.periods);
+        if (result.pathwayDocuments) setPathwayDocs(result.pathwayDocuments);
+        if (result.todayWib !== undefined) setTodayWib(result.todayWib);
+        setLoadError(null);
       }
-      setPeriods(Array.isArray(data?.periods) ? data.periods : []);
-      if (data?.pathwayDocuments) {
-        setPathwayDocs(normalizePathwayDocumentsConfig(data.pathwayDocuments));
-      }
-      if (typeof data?.todayWib === 'string') {
-        setTodayWib(data.todayWib);
-      }
-      setLoadError(null);
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setLoadError((err as Error)?.message || 'Tidak dapat terhubung ke server.');
     } finally {
       if (abortRef.current === controller) {
         setLoading(false);
+        setRefreshing(false);
       }
     }
   }, []);
@@ -125,21 +162,17 @@ export default function ManajemenPpdbPage() {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    fetch('/api/cms/ppdb-periods', { cache: 'no-store', signal: controller.signal })
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data?.error || 'Gagal memuat daftar periode PPDB.');
-        return data;
-      })
-      .then((data) => {
-        setPeriods(Array.isArray(data?.periods) ? data.periods : []);
-        if (data?.pathwayDocuments) {
-          setPathwayDocs(normalizePathwayDocumentsConfig(data.pathwayDocuments));
+    requestPpdbPeriods(controller.signal)
+      .then((result) => {
+        setIsUnauthorized(result.unauthorized);
+        if (result.error) {
+          setLoadError(result.error);
+        } else {
+          setPeriods(result.periods);
+          if (result.pathwayDocuments) setPathwayDocs(result.pathwayDocuments);
+          if (result.todayWib !== undefined) setTodayWib(result.todayWib);
+          setLoadError(null);
         }
-        if (typeof data?.todayWib === 'string') {
-          setTodayWib(data.todayWib);
-        }
-        setLoadError(null);
       })
       .catch((err) => {
         if ((err as { name?: string })?.name === 'AbortError') return;
@@ -160,11 +193,17 @@ export default function ManajemenPpdbPage() {
 
   useEffect(() => {
     if (!confirmDeletePeriod) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !deletingId) setConfirmDeletePeriod(null);
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [confirmDeletePeriod, deletingId]);
 
   const totalQuota =
@@ -174,7 +213,7 @@ export default function ManajemenPpdbPage() {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    if (!canManage) return;
+    if (!canManage || saving) return;
 
     const trimmedName = form.name.trim();
     if (trimmedName.length < 3) {
@@ -229,6 +268,7 @@ export default function ManajemenPpdbPage() {
   }
 
   async function handleDelete(id: string) {
+    if (!canManage || deletingId) return;
     setDeletingId(id);
     try {
       const res = await fetch(`/api/cms/ppdb-periods?id=${encodeURIComponent(id)}`, {
@@ -250,10 +290,11 @@ export default function ManajemenPpdbPage() {
   }
 
   function addDocItem(pathway: PpdbPathwayCode, group: 'generalDocs' | 'specialDocs') {
+    if (!canManage) return;
     setPathwayDocs((prev) => {
       const list = prev[pathway][group];
       const nextItem: PathwayDocRequirement = {
-        key: `DOC_${Date.now()}`,
+        key: `DOC_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         label: '',
         documentType: 'LAINNYA',
         required: true,
@@ -274,6 +315,7 @@ export default function ManajemenPpdbPage() {
     index: number,
     patch: Partial<PathwayDocRequirement>
   ) {
+    if (!canManage) return;
     setPathwayDocs((prev) => {
       const nextList = prev[pathway][group].map((item, idx) =>
         idx === index ? { ...item, ...patch } : item
@@ -293,6 +335,7 @@ export default function ManajemenPpdbPage() {
     group: 'generalDocs' | 'specialDocs',
     index: number
   ) {
+    if (!canManage) return;
     setPathwayDocs((prev) => ({
       ...prev,
       [pathway]: {
@@ -304,6 +347,14 @@ export default function ManajemenPpdbPage() {
 
   async function handleSavePathwayDocs() {
     if (!canManage || savingDocs) return;
+    const hasEmptyLabel = PPDB_PATHWAYS.some((pw) => {
+      const cfg = pathwayDocs[pw.code];
+      return [...cfg.generalDocs, ...cfg.specialDocs].some((doc) => !doc.label.trim());
+    });
+    if (hasEmptyLabel) {
+      showToast('Pastikan seluruh nama berkas persyaratan sudah diisi sebelum menyimpan.', 'err');
+      return;
+    }
     setSavingDocs(true);
     try {
       const res = await fetch('/api/cms/ppdb-periods', {
@@ -346,16 +397,27 @@ export default function ManajemenPpdbPage() {
       <div className="max-w-7xl mx-auto glass-card rounded-3xl p-8 sm:p-10 text-center space-y-3 border border-rose-200">
         <AlertCircle className="w-9 h-9 text-rose-500 mx-auto" />
         <h1 className="text-base sm:text-lg font-bold text-slate-900">
-          Gagal Memuat Periode PPDB
+          {isUnauthorized ? 'Sesi Login Berakhir' : 'Gagal Memuat Periode PPDB'}
         </h1>
         <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">{loadError}</p>
-        <button
-          type="button"
-          onClick={() => void loadPeriods(false)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          {isUnauthorized ? (
+            <Link
+              href="/login?redirect=/portal/cms/manajemen-ppdb"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              Masuk Kembali
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void loadPeriods(false)}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -364,7 +426,7 @@ export default function ManajemenPpdbPage() {
   const activePathwayMeta = PPDB_PATHWAYS.find((p) => p.code === activeDocPathway)!;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6">
+    <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6 min-w-0 overflow-x-clip">
       {toast && (
         <div
           role={toast.type === 'err' ? 'alert' : 'status'}
@@ -387,9 +449,9 @@ export default function ManajemenPpdbPage() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5 -mt-1"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -412,6 +474,7 @@ export default function ManajemenPpdbPage() {
               <input
                 required
                 minLength={3}
+                maxLength={150}
                 type="text"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -511,6 +574,7 @@ export default function ManajemenPpdbPage() {
             <button
               type="submit"
               disabled={saving}
+              aria-busy={saving}
               className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-4 rounded-2xl text-xs sm:text-sm transition shadow-xs"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -534,10 +598,12 @@ export default function ManajemenPpdbPage() {
                 )}
                 <button
                   type="button"
-                  onClick={() => void loadPeriods(false)}
-                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+                  disabled={refreshing}
+                  onClick={() => void loadPeriods(true)}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 transition"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" /> Sinkronkan
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                  <span>Sinkronkan</span>
                 </button>
               </div>
             </div>
@@ -644,6 +710,7 @@ export default function ManajemenPpdbPage() {
               <button
                 type="button"
                 disabled={savingDocs}
+                aria-busy={savingDocs}
                 onClick={() => void handleSavePathwayDocs()}
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition shadow-xs"
               >
@@ -731,12 +798,13 @@ export default function ManajemenPpdbPage() {
                   <div className="space-y-2.5">
                     {docs.map((doc, idx) => (
                       <div
-                        key={`${group}-${idx}`}
+                        key={doc.key || `${group}-${idx}`}
                         className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-2"
                       >
                         <div className="flex items-center gap-2">
                           <input
                             type="text"
+                            maxLength={120}
                             disabled={!canManage}
                             value={doc.label}
                             onChange={(e) =>
@@ -745,14 +813,14 @@ export default function ManajemenPpdbPage() {
                               })
                             }
                             placeholder="Nama berkas (mis. Kartu Keluarga / Sertifikat)"
-                            className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:bg-slate-100"
+                            className="flex-1 min-w-0 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:bg-slate-100"
                           />
                           {canManage && (
                             <button
                               type="button"
                               onClick={() => removeDocItem(activeDocPathway, group, idx)}
                               aria-label="Hapus berkas persyaratan"
-                              className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 transition shrink-0"
+                              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 transition shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -768,7 +836,7 @@ export default function ManajemenPpdbPage() {
                               })
                             }
                             aria-label="Kategori tipe berkas"
-                            className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 disabled:bg-slate-100"
+                            className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-700 disabled:bg-slate-100"
                           >
                             {PPDB_DOCUMENT_TYPE_OPTIONS.map((opt) => (
                               <option key={opt.value} value={opt.value}>
@@ -807,10 +875,13 @@ export default function ManajemenPpdbPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-period-title"
-          onClick={() => setConfirmDeletePeriod(null)}
+          onClick={() => {
+            if (!deletingId) setConfirmDeletePeriod(null);
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
         >
           <div
+            ref={deleteModalRef}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
           >
@@ -826,7 +897,7 @@ export default function ManajemenPpdbPage() {
                 type="button"
                 onClick={() => setConfirmDeletePeriod(null)}
                 disabled={deletingId === confirmDeletePeriod.id}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
               >
                 Batal
               </button>
@@ -834,7 +905,8 @@ export default function ManajemenPpdbPage() {
                 type="button"
                 onClick={() => handleDelete(confirmDeletePeriod.id)}
                 disabled={deletingId === confirmDeletePeriod.id}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+                aria-busy={deletingId === confirmDeletePeriod.id}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
               >
                 {deletingId === confirmDeletePeriod.id && (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

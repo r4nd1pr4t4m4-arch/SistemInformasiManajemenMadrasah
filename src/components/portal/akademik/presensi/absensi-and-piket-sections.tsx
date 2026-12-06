@@ -27,6 +27,8 @@ import type {
   TeacherAttendanceRow,
 } from './types';
 
+const STUDENT_ATT_PAGE_SIZE = 10;
+
 interface AbsensiSiswaSectionProps {
   studentAttendances: StudentAttendanceRow[];
   confirmedPicketAttendances: TeacherAttendanceRow[];
@@ -60,8 +62,6 @@ export function AbsensiSiswaSection({
   const [studentAttForm, setStudentAttForm] = useState({
     picket_attendance_id: '',
     classroom_id: '',
-    student_id: '',
-    status: 'HADIR' as 'HADIR' | 'SAKIT' | 'IZIN' | 'ALPA',
     notes: '',
   });
   const [studentAttSearch, setStudentAttSearch] = useState('');
@@ -70,7 +70,6 @@ export function AbsensiSiswaSection({
   >('ALL');
   const [studentAttPage, setStudentAttPage] = useState(1);
 
-  const STUDENT_ATT_PAGE_SIZE = 10;
   const totalHadir = studentAttendances.filter((sa) => sa.status === 'HADIR').length;
   const totalSakitIzin = studentAttendances.filter(
     (sa) => sa.status === 'SAKIT' || sa.status === 'IZIN'
@@ -108,11 +107,27 @@ export function AbsensiSiswaSection({
     safeStudentAttPage * STUDENT_ATT_PAGE_SIZE
   );
 
-  const selectedClassStudents = studentAttForm.classroom_id
-    ? enrollments
-        .filter((en) => en.classroom_id === studentAttForm.classroom_id && en.student)
-        .map((en) => en.student!)
-    : [];
+  const selectedClassStudents = (() => {
+    if (!studentAttForm.classroom_id) return [];
+    const seen = new Set<string>();
+    const list: NonNullable<EnrollmentRow['student']>[] = [];
+    for (const en of enrollments) {
+      if (en.classroom_id === studentAttForm.classroom_id && en.student && !seen.has(en.student.id)) {
+        seen.add(en.student.id);
+        list.push(en.student);
+      }
+    }
+    return list.sort((a, b) => a.full_name.localeCompare(b.full_name, 'id'));
+  })();
+
+  const batchSummary = selectedClassStudents.reduce(
+    (acc, st) => {
+      const status = picketBatchStatuses[st.id] || 'HADIR';
+      acc[status] += 1;
+      return acc;
+    },
+    { HADIR: 0, SAKIT: 0, IZIN: 0, ALPA: 0 }
+  );
 
   const canShowForm = canAdminConfirm || confirmedPicketAttendances.length > 0;
 
@@ -143,7 +158,7 @@ export function AbsensiSiswaSection({
           type="button"
           onClick={handleRefresh}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -190,7 +205,7 @@ export function AbsensiSiswaSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (submitting) return;
+              if (!canShowForm || submitting || confirmedPicketAttendances.length === 0) return;
               if (!studentAttForm.picket_attendance_id) {
                 showToast(
                   'error',
@@ -305,6 +320,7 @@ export function AbsensiSiswaSection({
                 </label>
                 <input
                   id="absensi-notes-input"
+                  maxLength={300}
                   placeholder="Contoh: Upacara bendera / jam ke-1"
                   value={studentAttForm.notes}
                   onChange={(e) =>
@@ -315,79 +331,58 @@ export function AbsensiSiswaSection({
               </div>
             </div>
 
-            {(() => {
-              if (!studentAttForm.classroom_id) {
-                return (
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
-                    Pilih kelas di atas untuk memuat daftar seluruh siswa secara batch.
+            {!studentAttForm.classroom_id ? (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                Pilih kelas di atas untuk memuat daftar seluruh siswa secara batch.
+              </div>
+            ) : selectedClassStudents.length === 0 ? (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                Belum ada siswa terdaftar di kelas ini pada tahun ajaran aktif.
+              </div>
+            ) : (
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                      H: {batchSummary.HADIR}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                      S: {batchSummary.SAKIT}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+                      I: {batchSummary.IZIN}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                      A: {batchSummary.ALPA}
+                    </span>
                   </div>
-                );
-              }
-              if (selectedClassStudents.length === 0) {
-                return (
-                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
-                    Belum ada siswa terdaftar di kelas ini pada tahun ajaran aktif.
-                  </div>
-                );
-              }
-              const hadirCount = selectedClassStudents.filter(
-                (st) => (picketBatchStatuses[st.id] || 'HADIR') === 'HADIR'
-              ).length;
-              const sakitCount = selectedClassStudents.filter(
-                (st) => picketBatchStatuses[st.id] === 'SAKIT'
-              ).length;
-              const izinCount = selectedClassStudents.filter(
-                (st) => picketBatchStatuses[st.id] === 'IZIN'
-              ).length;
-              const alpaCount = selectedClassStudents.filter(
-                (st) => picketBatchStatuses[st.id] === 'ALPA'
-              ).length;
-
-              return (
-                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                        H: {hadirCount}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                        S: {sakitCount}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
-                        I: {izinCount}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
-                        A: {alpaCount}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const allPresent: Record<
-                          string,
-                          'HADIR' | 'SAKIT' | 'IZIN' | 'ALPA'
-                        > = {};
-                        for (const st of selectedClassStudents) allPresent[st.id] = 'HADIR';
-                        setPicketBatchStatuses(allPresent);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold hover:bg-emerald-200 transition-colors cursor-pointer"
-                    >
-                      Tandai Semua Hadir ({selectedClassStudents.length})
-                    </button>
-                  </div>
-                  <BatchStudentAttendanceList
-                    students={selectedClassStudents}
-                    statuses={picketBatchStatuses}
-                    onChangeStatus={(studentId, statusOpt) =>
-                      setPicketBatchStatuses((prev) => ({
-                        ...prev,
-                        [studentId]: statusOpt,
-                      }))
-                    }
-                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allPresent: Record<
+                        string,
+                        'HADIR' | 'SAKIT' | 'IZIN' | 'ALPA'
+                      > = {};
+                      for (const st of selectedClassStudents) allPresent[st.id] = 'HADIR';
+                      setPicketBatchStatuses(allPresent);
+                    }}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold hover:bg-emerald-200 transition-colors cursor-pointer"
+                  >
+                    Tandai Semua Hadir ({selectedClassStudents.length})
+                  </button>
                 </div>
-              );
-            })()}
+                <BatchStudentAttendanceList
+                  students={selectedClassStudents}
+                  statuses={picketBatchStatuses}
+                  onChangeStatus={(studentId, statusOpt) =>
+                    setPicketBatchStatuses((prev) => ({
+                      ...prev,
+                      [studentId]: statusOpt,
+                    }))
+                  }
+                />
+              </div>
+            )}
 
             <button
               type="submit"
@@ -397,7 +392,8 @@ export function AbsensiSiswaSection({
                 !studentAttForm.classroom_id ||
                 selectedClassStudents.length === 0
               }
-              className="w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              aria-busy={submitting}
+              className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Simpan Absensi Kelas (Batch)
@@ -422,11 +418,12 @@ export function AbsensiSiswaSection({
                 <button
                   key={tab.id}
                   type="button"
+                  aria-pressed={studentAttStatusFilter === tab.id}
                   onClick={() => {
                     setStudentAttStatusFilter(tab.id);
                     setStudentAttPage(1);
                   }}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
                     studentAttStatusFilter === tab.id
                       ? 'bg-emerald-700 text-white shadow-xs'
                       : 'bg-white/80 text-slate-600 border border-slate-200 hover:bg-slate-50'
@@ -457,7 +454,7 @@ export function AbsensiSiswaSection({
                     setStudentAttPage(1);
                   }}
                   aria-label="Hapus pencarian absensi siswa"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -466,21 +463,36 @@ export function AbsensiSiswaSection({
           </div>
 
           {filteredAttendances.length === 0 ? (
-            <AkademikEmptyState
-              icon={<UserCheck className="w-6 h-6 text-slate-400" />}
-              message={
-                studentAttendances.length === 0
-                  ? 'Belum ada catatan absensi siswa.'
-                  : 'Tidak ada catatan absensi siswa yang cocok dengan filter atau pencarian Anda.'
-              }
-            />
+            <div className="space-y-2 text-center">
+              <AkademikEmptyState
+                icon={<UserCheck className="w-6 h-6 text-slate-400" />}
+                message={
+                  studentAttendances.length === 0
+                    ? 'Belum ada catatan absensi siswa.'
+                    : 'Tidak ada catatan absensi siswa yang cocok dengan filter atau pencarian Anda.'
+                }
+              />
+              {(studentAttSearch || studentAttStatusFilter !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStudentAttSearch('');
+                    setStudentAttStatusFilter('ALL');
+                    setStudentAttPage(1);
+                  }}
+                  className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+                >
+                  Reset Filter
+                </button>
+              )}
+            </div>
           ) : (
             <>
               <div className="space-y-2">
                 {paginatedAttendances.map((sa) => (
                   <div
                     key={sa.id}
-                    className="modular-card rounded-xl p-3 flex items-center justify-between gap-3 text-xs"
+                    className="min-w-0 modular-card rounded-xl p-3 flex items-center justify-between gap-3 text-xs"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-slate-900 truncate">
@@ -513,7 +525,7 @@ export function AbsensiSiswaSection({
                       type="button"
                       disabled={safeStudentAttPage <= 1}
                       onClick={() => setStudentAttPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Sebelumnya
@@ -524,7 +536,7 @@ export function AbsensiSiswaSection({
                       onClick={() =>
                         setStudentAttPage((p) => Math.min(totalStudentAttPages, p + 1))
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       Berikutnya
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -539,6 +551,16 @@ export function AbsensiSiswaSection({
     </div>
   );
 }
+
+const PICKET_REPORT_PAGE_SIZE = 6;
+
+const DEFAULT_PICKET_REPORT_FORM = {
+  attendance_id: '',
+  summary: '',
+  late_students_notes: '',
+  teacher_substitution_notes: '',
+  incidents: '',
+};
 
 interface LaporanPiketSectionProps {
   picketReports: PicketReportRow[];
@@ -567,18 +589,11 @@ export function LaporanPiketSection({
   postPresensi,
   showToast,
 }: LaporanPiketSectionProps) {
-  const [picketReportForm, setPicketReportForm] = useState({
-    attendance_id: '',
-    summary: '',
-    late_students_notes: '',
-    teacher_substitution_notes: '',
-    incidents: '',
-  });
+  const [picketReportForm, setPicketReportForm] = useState(DEFAULT_PICKET_REPORT_FORM);
   const [picketReportSearch, setPicketReportSearch] = useState('');
   const [picketReportPage, setPicketReportPage] = useState(1);
   const [detailPicketReport, setDetailPicketReport] = useState<PicketReportRow | null>(null);
 
-  const PICKET_REPORT_PAGE_SIZE = 6;
   const totalJtmPiket = picketReports.reduce(
     (sum, pr) => sum + (Number(pr.jtm_credited) || 0),
     0
@@ -632,7 +647,7 @@ export function LaporanPiketSection({
           type="button"
           onClick={handleRefresh}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -679,7 +694,14 @@ export function LaporanPiketSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (submitting) return;
+              if (
+                !canShowForm ||
+                submitting ||
+                confirmedPicketAttendances.length === 0 ||
+                pendingPicketReports.length === 0
+              ) {
+                return;
+              }
               if (!picketReportForm.attendance_id) {
                 showToast(
                   'error',
@@ -709,13 +731,7 @@ export function LaporanPiketSection({
                     'success',
                     `Laporan Harian Piket disimpan. +${res.jtmCredited} JTM telah dihitung.`
                   );
-                  setPicketReportForm({
-                    attendance_id: '',
-                    summary: '',
-                    late_students_notes: '',
-                    teacher_substitution_notes: '',
-                    incidents: '',
-                  });
+                  setPicketReportForm(DEFAULT_PICKET_REPORT_FORM);
                   setPicketReportPage(1);
                 }
               } finally {
@@ -770,6 +786,7 @@ export function LaporanPiketSection({
                 id="picket-report-summary"
                 required
                 minLength={5}
+                maxLength={2000}
                 rows={3}
                 placeholder="Ringkasan pelaksanaan tugas piket hari ini (minimal 5 karakter)..."
                 value={picketReportForm.summary}
@@ -789,6 +806,7 @@ export function LaporanPiketSection({
               </label>
               <input
                 id="picket-report-late-students"
+                maxLength={1000}
                 placeholder="Contoh: 2 siswa kelas VIII-A terlambat pukul 07.15"
                 value={picketReportForm.late_students_notes}
                 onChange={(e) =>
@@ -810,6 +828,7 @@ export function LaporanPiketSection({
               </label>
               <input
                 id="picket-report-substitution"
+                maxLength={1000}
                 placeholder="Contoh: Jam ke-3 kelas VII-B diisi tugas terstruktur"
                 value={picketReportForm.teacher_substitution_notes}
                 onChange={(e) =>
@@ -831,6 +850,7 @@ export function LaporanPiketSection({
               </label>
               <input
                 id="picket-report-incidents"
+                maxLength={1000}
                 placeholder="Contoh: Lingkungan kondusif, tidak ada kejadian menonjol"
                 value={picketReportForm.incidents}
                 onChange={(e) =>
@@ -847,7 +867,8 @@ export function LaporanPiketSection({
                 pendingPicketReports.length === 0 ||
                 !picketReportForm.attendance_id
               }
-              className="w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              aria-busy={submitting}
+              className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Simpan Laporan Harian Piket &amp; Hitung JTM
@@ -876,7 +897,7 @@ export function LaporanPiketSection({
                   setPicketReportPage(1);
                 }}
                 aria-label="Hapus pencarian laporan piket"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -884,27 +905,41 @@ export function LaporanPiketSection({
           </div>
 
           {filteredReports.length === 0 ? (
-            <AkademikEmptyState
-              icon={<BookOpen className="w-6 h-6 text-slate-400" />}
-              message={
-                picketReports.length === 0
-                  ? 'Belum ada Laporan Harian Piket yang dikirimkan.'
-                  : 'Tidak ada laporan piket yang cocok dengan kata kunci pencarian Anda.'
-              }
-            />
+            <div className="space-y-2 text-center">
+              <AkademikEmptyState
+                icon={<BookOpen className="w-6 h-6 text-slate-400" />}
+                message={
+                  picketReports.length === 0
+                    ? 'Belum ada Laporan Harian Piket yang dikirimkan.'
+                    : 'Tidak ada laporan piket yang cocok dengan kata kunci pencarian Anda.'
+                }
+              />
+              {picketReportSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPicketReportSearch('');
+                    setPicketReportPage(1);
+                  }}
+                  className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+                >
+                  Reset Pencarian
+                </button>
+              )}
+            </div>
           ) : (
             <>
               <div className="space-y-2">
                 {paginatedReports.map((pr) => (
                   <div
                     key={pr.id}
-                    className="modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                    className="min-w-0 modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="font-bold text-slate-900 truncate">
                         {pr.report_date} • {pr.teacher?.full_name || 'Guru Piket'}
                       </p>
-                      <p className="text-slate-600 line-clamp-2">{pr.summary}</p>
+                      <p className="text-slate-600 line-clamp-2 break-words">{pr.summary}</p>
                     </div>
                     <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                       <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[11px]">
@@ -913,7 +948,7 @@ export function LaporanPiketSection({
                       <button
                         type="button"
                         onClick={() => setDetailPicketReport(pr)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors cursor-pointer"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 transition-colors cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5 text-slate-500" />
                         Detail
@@ -934,7 +969,7 @@ export function LaporanPiketSection({
                       type="button"
                       disabled={safeReportPage <= 1}
                       onClick={() => setPicketReportPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Sebelumnya
@@ -945,7 +980,7 @@ export function LaporanPiketSection({
                       onClick={() =>
                         setPicketReportPage((p) => Math.min(totalReportPages, p + 1))
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       Berikutnya
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -966,16 +1001,16 @@ export function LaporanPiketSection({
         {detailPicketReport && (
           <div className="space-y-4 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 border border-slate-200">
-              <div>
+              <div className="min-w-0">
                 <p className="text-[11px] font-medium text-slate-500">
                   Tanggal &amp; Guru Piket
                 </p>
-                <p className="text-xs font-bold text-slate-900 mt-0.5">
+                <p className="text-xs font-bold text-slate-900 mt-0.5 break-words">
                   {detailPicketReport.report_date} •{' '}
                   {detailPicketReport.teacher?.full_name || 'Guru Piket'}
                 </p>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">
+              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold shrink-0">
                 +{detailPicketReport.jtm_credited} JTM
               </span>
             </div>
@@ -984,7 +1019,7 @@ export function LaporanPiketSection({
               <p className="text-xs font-semibold text-slate-600">
                 Ringkasan Pelaksanaan Tugas Piket
               </p>
-              <p className="text-xs text-slate-800 whitespace-pre-line leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <p className="text-xs text-slate-800 whitespace-pre-line break-words leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3">
                 {detailPicketReport.summary}
               </p>
             </div>
@@ -994,7 +1029,7 @@ export function LaporanPiketSection({
                 <p className="text-xs font-semibold text-slate-600">
                   Catatan Siswa Terlambat / Izin
                 </p>
-                <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <p className="text-xs text-slate-700 break-words bg-slate-50 border border-slate-200 rounded-xl p-3">
                   {detailPicketReport.late_students_notes}
                 </p>
               </div>
@@ -1005,7 +1040,7 @@ export function LaporanPiketSection({
                 <p className="text-xs font-semibold text-slate-600">
                   Catatan Penggantian Guru / Kelas Kosong
                 </p>
-                <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <p className="text-xs text-slate-700 break-words bg-slate-50 border border-slate-200 rounded-xl p-3">
                   {detailPicketReport.teacher_substitution_notes}
                 </p>
               </div>
@@ -1016,11 +1051,21 @@ export function LaporanPiketSection({
                 <p className="text-xs font-semibold text-slate-600">
                   Kejadian Khusus / Ketertiban
                 </p>
-                <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <p className="text-xs text-slate-700 break-words bg-slate-50 border border-slate-200 rounded-xl p-3">
                   {detailPicketReport.incidents}
                 </p>
               </div>
             )}
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setDetailPicketReport(null)}
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         )}
       </AkademikModal>

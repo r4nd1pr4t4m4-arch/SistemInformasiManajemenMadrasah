@@ -33,24 +33,31 @@ function isValidCoverUrl(val: string | null | undefined): boolean {
 const CreatePostSchema = z.object({
   title: z
     .string()
+    .max(1000, 'Judul artikel terlalu panjang.')
     .refine((val) => stripHtmlToPlainText(val).length >= 4, {
       message: 'Judul artikel minimal 4 karakter teks.',
     }),
   category: z.enum(['BERITA', 'ARTIKEL', 'PENGUMUMAN', 'KARYA_GURU', 'KARYA_SISWA']),
-  excerpt: z.string().optional().default(''),
+  excerpt: z.string().max(5000, 'Ringkasan terlalu panjang.').optional().default(''),
   content: z
     .string()
+    .max(200000, 'Isi konten artikel terlalu panjang.')
     .refine((val) => stripHtmlToPlainText(val).length >= 10, {
       message: 'Isi konten artikel minimal 10 karakter teks.',
     }),
   cover_image_url: z
     .string()
+    .max(2048, 'URL gambar sampul terlalu panjang.')
     .optional()
     .nullable()
     .refine((val) => isValidCoverUrl(val), {
       message: 'URL gambar sampul harus diawali http://, https://, atau /.',
     }),
-  author_display_name: z.string().optional().default('Tim Redaksi'),
+  author_display_name: z
+    .string()
+    .max(150, 'Nama penulis terlalu panjang.')
+    .optional()
+    .default('Tim Redaksi'),
   status: z
     .enum([
       'DRAFT',
@@ -61,12 +68,12 @@ const CreatePostSchema = z.object({
       'ARCHIVED',
     ])
     .default('DRAFT'),
-  scheduled_publish_at: z.string().optional().nullable(),
+  scheduled_publish_at: z.string().max(64).optional().nullable(),
   is_featured: z.boolean().optional().default(false),
-  tags: z.array(z.string()).optional().default([]),
+  tags: z.array(z.string().max(40)).max(10).optional().default([]),
   extracurricular_id: z.string().uuid().optional().nullable(),
   team_id: z.string().uuid().optional().nullable(),
-  collaborator_student_ids: z.array(z.string().uuid()).optional().default([]),
+  collaborator_student_ids: z.array(z.string().uuid()).max(30).optional().default([]),
   featured_alumni_id: z.string().uuid().optional().nullable(),
 });
 
@@ -92,6 +99,7 @@ const UpdatePostSchema = z.object({
   action: PatchActionEnum.optional().default('SAVE_DRAFT'),
   title: z
     .string()
+    .max(1000, 'Judul artikel terlalu panjang.')
     .refine((val) => stripHtmlToPlainText(val).length >= 4, {
       message: 'Judul artikel minimal 4 karakter teks.',
     })
@@ -99,21 +107,23 @@ const UpdatePostSchema = z.object({
   category: z
     .enum(['BERITA', 'ARTIKEL', 'PENGUMUMAN', 'KARYA_GURU', 'KARYA_SISWA'])
     .optional(),
-  excerpt: z.string().optional(),
+  excerpt: z.string().max(5000, 'Ringkasan terlalu panjang.').optional(),
   content: z
     .string()
+    .max(200000, 'Isi konten artikel terlalu panjang.')
     .refine((val) => stripHtmlToPlainText(val).length >= 10, {
       message: 'Isi konten artikel minimal 10 karakter teks.',
     })
     .optional(),
   cover_image_url: z
     .string()
+    .max(2048, 'URL gambar sampul terlalu panjang.')
     .optional()
     .nullable()
     .refine((val) => isValidCoverUrl(val), {
       message: 'URL gambar sampul harus diawali http://, https://, atau /.',
     }),
-  author_display_name: z.string().optional(),
+  author_display_name: z.string().max(150, 'Nama penulis terlalu panjang.').optional(),
   status: z
     .enum([
       'DRAFT',
@@ -128,13 +138,13 @@ const UpdatePostSchema = z.object({
     ])
     .optional(),
   team_id: z.string().uuid().optional().nullable(),
-  collaborator_student_ids: z.array(z.string().uuid()).optional(),
+  collaborator_student_ids: z.array(z.string().uuid()).max(30).optional(),
   featured_alumni_id: z.string().uuid().optional().nullable(),
-  scheduled_publish_at: z.string().optional().nullable(),
+  scheduled_publish_at: z.string().max(64).optional().nullable(),
   is_featured: z.boolean().optional(),
-  tags: z.array(z.string()).optional(),
-  review_notes: z.string().optional().nullable(),
-  archive_reason: z.string().optional().nullable(),
+  tags: z.array(z.string().max(40)).max(10).optional(),
+  review_notes: z.string().max(2000, 'Catatan revisi terlalu panjang.').optional().nullable(),
+  archive_reason: z.string().max(2000, 'Alasan pengarsipan terlalu panjang.').optional().nullable(),
 });
 
 function toSlug(title: string): string {
@@ -467,13 +477,20 @@ export async function GET() {
     .order('graduation_year', { ascending: false })
     .limit(100);
 
-  return NextResponse.json({
-    posts,
-    access,
-    journalismMembers,
-    journalismTeams,
-    approvedAlumni: approvedAlumni || [],
-  });
+  return NextResponse.json(
+    {
+      posts,
+      access,
+      journalismMembers,
+      journalismTeams,
+      approvedAlumni: approvedAlumni || [],
+    },
+    {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {
@@ -987,6 +1004,12 @@ export async function PATCH(request: Request) {
             { status: 403 }
           );
         }
+        if (!['PENDING_HUMAS_REVIEW', 'PENDING_COACH_REVIEW', 'SCHEDULED'].includes(currentStatus)) {
+          return NextResponse.json(
+            { error: 'Artikel tidak sedang dalam tahap kurasi atau penjadwalan terbit.' },
+            { status: 400 }
+          );
+        }
         const notes = (input.review_notes || '').trim();
         if (notes.length < 3) {
           return NextResponse.json(
@@ -1078,6 +1101,12 @@ export async function PATCH(request: Request) {
             { status: 403 }
           );
         }
+        if (!['PENDING_HUMAS_ARCHIVE', 'PENDING_COACH_ARCHIVE'].includes(currentStatus)) {
+          return NextResponse.json(
+            { error: 'Artikel tidak sedang menunggu persetujuan pengarsipan.' },
+            { status: 400 }
+          );
+        }
         nextStatus = 'ARCHIVED';
         updates.status = nextStatus;
         logNote = 'Pengajuan arsip disetujui Admin/Humas, status menjadi Arsip';
@@ -1089,6 +1118,12 @@ export async function PATCH(request: Request) {
           return NextResponse.json(
             { error: 'Hanya Waka Humas / Admin CMS yang dapat menolak pengarsipan final.' },
             { status: 403 }
+          );
+        }
+        if (!['PENDING_HUMAS_ARCHIVE', 'PENDING_COACH_ARCHIVE'].includes(currentStatus)) {
+          return NextResponse.json(
+            { error: 'Artikel tidak sedang menunggu persetujuan pengarsipan.' },
+            { status: 400 }
           );
         }
         nextStatus = 'PUBLISHED';
@@ -1113,11 +1148,17 @@ export async function PATCH(request: Request) {
             updates.scheduled_publish_at = null;
             updates.humas_reviewed_by = existing.humas_reviewed_by || session.userId;
             updates.humas_reviewed_at = existing.humas_reviewed_at || nowIso;
-          } else if (nextStatus === 'SCHEDULED' && input.scheduled_publish_at) {
-            const parsedSchedule = new Date(input.scheduled_publish_at);
-            if (!Number.isNaN(parsedSchedule.getTime())) {
-              updates.scheduled_publish_at = parsedSchedule.toISOString();
+          } else if (nextStatus === 'SCHEDULED') {
+            const parsedSchedule = input.scheduled_publish_at
+              ? new Date(input.scheduled_publish_at)
+              : null;
+            if (!parsedSchedule || Number.isNaN(parsedSchedule.getTime())) {
+              return NextResponse.json(
+                { error: 'Tanggal & waktu penjadwalan terbit wajib diisi dengan format valid.' },
+                { status: 400 }
+              );
             }
+            updates.scheduled_publish_at = parsedSchedule.toISOString();
           }
         }
         if (input.is_featured !== undefined) {

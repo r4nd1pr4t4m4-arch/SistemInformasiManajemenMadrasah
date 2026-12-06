@@ -16,32 +16,47 @@ import {
 } from '@/lib/ppdb/period-sync';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
 const PathwayQuotasSchema = z.object({
-  DOMISILI: z.number().min(0),
-  AFIRMASI: z.number().min(0),
-  PRESTASI: z.number().min(0),
+  DOMISILI: z.number().int().min(0).max(100000),
+  AFIRMASI: z.number().int().min(0).max(100000),
+  PRESTASI: z.number().int().min(0).max(100000),
 });
 
-const CreatePeriodSchema = z.object({
-  name: z.string().min(3),
-  open_date: z.string().min(8),
-  close_date: z.string().min(8),
-  announcement_date: z.string().optional().nullable(),
-  quota: z.number().min(1).optional().nullable(),
-  pathway_quotas: PathwayQuotasSchema.optional(),
-  is_active: z.boolean().default(true),
-});
+const CreatePeriodSchema = z
+  .object({
+    name: z.string().trim().min(3).max(150),
+    open_date: z.string().regex(ISO_DATE_REGEX, 'Format tanggal buka harus YYYY-MM-DD.'),
+    close_date: z.string().regex(ISO_DATE_REGEX, 'Format tanggal tutup harus YYYY-MM-DD.'),
+    announcement_date: z
+      .string()
+      .regex(ISO_DATE_REGEX, 'Format tanggal pengumuman harus YYYY-MM-DD.')
+      .optional()
+      .nullable(),
+    quota: z.number().int().min(1).max(300000).optional().nullable(),
+    pathway_quotas: PathwayQuotasSchema.optional(),
+    is_active: z.boolean().default(true),
+  })
+  .refine((val) => val.close_date >= val.open_date, {
+    message: 'Tanggal tutup tidak boleh lebih awal dari tanggal buka.',
+  });
 
-const UpdatePeriodSchema = z.object({
-  id: z.string().uuid(),
-  name: z.string().min(3).optional(),
-  open_date: z.string().optional(),
-  close_date: z.string().optional(),
-  announcement_date: z.string().optional().nullable(),
-  quota: z.number().min(1).optional().nullable(),
-  pathway_quotas: PathwayQuotasSchema.optional(),
-  is_active: z.boolean().optional(),
-});
+const UpdatePeriodSchema = z
+  .object({
+    id: z.string().uuid(),
+    name: z.string().trim().min(3).max(150).optional(),
+    open_date: z.string().regex(ISO_DATE_REGEX).optional(),
+    close_date: z.string().regex(ISO_DATE_REGEX).optional(),
+    announcement_date: z.string().regex(ISO_DATE_REGEX).optional().nullable(),
+    quota: z.number().int().min(1).max(300000).optional().nullable(),
+    pathway_quotas: PathwayQuotasSchema.optional(),
+    is_active: z.boolean().optional(),
+  })
+  .refine(
+    (val) => !val.open_date || !val.close_date || val.close_date >= val.open_date,
+    { message: 'Tanggal tutup tidak boleh lebih awal dari tanggal buka.' }
+  );
 
 export async function GET() {
   const guard = await requireApiRoles(PERMISSIONS.CMS_PPDB_VIEW);
@@ -61,7 +76,14 @@ export async function GET() {
     loadPpdbPathwayDocuments(supabase),
   ]);
 
-  return NextResponse.json({ periods, pathwayDocuments, todayWib });
+  return NextResponse.json(
+    { periods, pathwayDocuments, todayWib },
+    {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {
@@ -156,7 +178,7 @@ export async function PATCH(request: Request) {
       const saved = await savePpdbPathwayDocuments(supabase, normalized);
       if (!saved.ok) {
         return NextResponse.json(
-          { error: saved.error || 'Gagal menyimpan standar dokumen persyaratan.' },
+          { error: sanitizeApiError(saved.error, 'Gagal menyimpan standar dokumen persyaratan.') },
           { status: 500 }
         );
       }

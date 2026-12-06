@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import {
   AlertCircle,
   Calendar,
@@ -154,6 +156,8 @@ export default function KomunikasiPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const replyDialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(replyDialogRef, Boolean(replyModal));
 
   const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ type, text });
@@ -234,14 +238,20 @@ export default function KomunikasiPage() {
 
   useEffect(() => {
     if (!replyModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) setReplyModal(null);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [replyModal, busy]);
 
   async function postComm(payload: Record<string, unknown>, msg: string) {
+    if (busy) return false;
     setBusy(true);
     try {
       const res = await fetch('/api/komunikasi', {
@@ -419,7 +429,7 @@ export default function KomunikasiPage() {
   }
 
   return (
-    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0">
+    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0 overflow-x-clip">
       {/* Floating Toast Notification */}
       {toast && (
         <div
@@ -443,7 +453,7 @@ export default function KomunikasiPage() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -457,15 +467,29 @@ export default function KomunikasiPage() {
         >
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span className="[overflow-wrap:anywhere]">{loadError}</span>
+            <span className="[overflow-wrap:anywhere]">
+              {loadError.toLowerCase().includes('unauthorized')
+                ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+                : loadError}
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0 transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {loadError.toLowerCase().includes('unauthorized') && (
+              <Link
+                href="/login?next=/portal/komunikasi"
+                className="min-h-[38px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-semibold shrink-0 transition"
+              >
+                Masuk Kembali
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+            </button>
+          </div>
         </div>
       )}
 
@@ -618,7 +642,7 @@ export default function KomunikasiPage() {
                     : 'Cari nama siswa, alasan, atau tanggal izin...'
                 }
                 aria-label="Cari data komunikasi"
-                className="w-full min-h-[40px] rounded-xl border border-slate-300/90 bg-white pl-9 pr-9 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                className="w-full min-h-[40px] rounded-xl border border-slate-300/90 bg-white pl-9 pr-11 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
               />
               {searchQuery && (
                 <button
@@ -628,7 +652,7 @@ export default function KomunikasiPage() {
                     setCurrentPage(1);
                   }}
                   aria-label="Hapus pencarian"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[30px] min-h-[30px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -694,7 +718,7 @@ export default function KomunikasiPage() {
                       type="button"
                       onClick={() => setShowComposeForm(false)}
                       aria-label="Tutup form konsultasi"
-                      className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -736,6 +760,7 @@ export default function KomunikasiPage() {
                   <input
                     required
                     minLength={3}
+                    maxLength={200}
                     disabled={busy}
                     value={msgForm.subject}
                     onChange={(e) => setMsgForm({ ...msgForm, subject: e.target.value })}
@@ -745,6 +770,7 @@ export default function KomunikasiPage() {
                   <textarea
                     required
                     minLength={5}
+                    maxLength={3000}
                     rows={3}
                     disabled={busy}
                     value={msgForm.message}
@@ -848,7 +874,7 @@ export default function KomunikasiPage() {
                                     replyText: m.reply_text || '',
                                   })
                                 }
-                                className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 hover:underline"
+                                className="min-h-[32px] inline-flex items-center px-1.5 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 hover:underline"
                               >
                                 Ubah Balasan
                               </button>
@@ -903,7 +929,7 @@ export default function KomunikasiPage() {
                       type="button"
                       onClick={() => setShowComposeForm(false)}
                       aria-label="Tutup form izin cepat"
-                      className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -953,6 +979,7 @@ export default function KomunikasiPage() {
                   <input
                     required
                     minLength={3}
+                    maxLength={500}
                     disabled={busy}
                     value={leaveForm.reason}
                     onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
@@ -962,6 +989,7 @@ export default function KomunikasiPage() {
                   <input
                     type="text"
                     inputMode="url"
+                    maxLength={1000}
                     disabled={busy}
                     value={leaveForm.attachment_url}
                     onChange={(e) => setLeaveForm({ ...leaveForm, attachment_url: e.target.value })}
@@ -1136,6 +1164,7 @@ export default function KomunikasiPage() {
                   id="wa-endpoint"
                   type="text"
                   inputMode="url"
+                  maxLength={500}
                   disabled={busy}
                   value={waForm.api_url}
                   onChange={(e) => setWaForm({ ...waForm, api_url: e.target.value })}
@@ -1222,7 +1251,10 @@ export default function KomunikasiPage() {
           }}
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+          <div
+            ref={replyDialogRef}
+            className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
+          >
             <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-100 shrink-0">
               <div className="min-w-0">
                 <h2
@@ -1238,7 +1270,7 @@ export default function KomunikasiPage() {
                 disabled={busy}
                 onClick={() => setReplyModal(null)}
                 aria-label="Tutup modal"
-                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 disabled:opacity-40 shrink-0"
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 disabled:opacity-40 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1265,6 +1297,7 @@ export default function KomunikasiPage() {
                   id="comm-reply-input"
                   required
                   minLength={3}
+                  maxLength={3000}
                   rows={4}
                   disabled={busy}
                   value={replyModal.replyText}

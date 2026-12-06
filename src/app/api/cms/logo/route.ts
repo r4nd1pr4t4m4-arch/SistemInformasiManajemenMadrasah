@@ -186,6 +186,36 @@ export async function POST(request: Request) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
+    // Validasi magic bytes dasar untuk mencegah upload file non-gambar yang disamarkan
+    const isPng =
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47;
+    const isJpeg =
+      buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isWebp =
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+    const isIco =
+      buffer.length >= 4 &&
+      buffer[0] === 0x00 &&
+      buffer[1] === 0x00 &&
+      buffer[2] === 0x01 &&
+      buffer[3] === 0x00;
+    const isSvg =
+      mime === 'image/svg+xml' &&
+      /<svg[\s>]/i.test(buffer.subarray(0, 512).toString('utf8'));
+
+    if (!isPng && !isJpeg && !isWebp && !isIco && !isSvg) {
+      return NextResponse.json(
+        { error: 'Isi file tidak sesuai format gambar yang valid (PNG, JPG, WEBP, SVG, atau ICO).' },
+        { status: 400 }
+      );
+    }
+
     let logoUrl = '';
 
     if (isR2Configured()) {

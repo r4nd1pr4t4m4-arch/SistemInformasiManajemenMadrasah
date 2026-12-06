@@ -32,6 +32,9 @@ import type {
   SupervisorRow,
 } from './types';
 
+const KONF_SUP_PAGE_SIZE = 8;
+const BAP_PAGE_SIZE = 6;
+
 export interface KonfirmasiPengawasSectionProps {
   canManageCommittees: boolean;
   geofenceEnabled: boolean;
@@ -74,7 +77,6 @@ export function KonfirmasiPengawasSection({
     attendance_date: getWibTodayDateString(),
   });
 
-  const KONF_SUP_PAGE_SIZE = 8;
   const canConfirmSup = canManageCommittees || Boolean(confirmCommitteeId);
   const query = konfirmasiSupSearch.trim().toLowerCase();
   const filteredPendingSup = query
@@ -121,7 +123,7 @@ export function KonfirmasiPengawasSection({
             type="button"
             disabled={refreshing}
             onClick={onRefresh}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -224,7 +226,7 @@ export function KonfirmasiPengawasSection({
                   setKonfirmasiSupPage(1);
                 }}
                 aria-label="Hapus pencarian konfirmasi pengawas"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -233,16 +235,32 @@ export function KonfirmasiPengawasSection({
         </div>
 
         {filteredPendingSup.length === 0 ? (
-          <AkademikEmptyState
-            icon={<UserCheck className="w-6 h-6 text-slate-400" />}
-            message={
-              pendingSupervisorSessions.length === 0
-                ? geofenceEnabled
-                  ? 'Tidak ada jadwal pengawas yang menunggu konfirmasi (pastikan pengawas sudah presensi geofencing 1x pada tanggal ujian).'
-                  : 'Semua jadwal pengawas sudah dikonfirmasi atau belum ada jadwal pengawas yang dibuat.'
-                : 'Tidak ada jadwal pengawas yang cocok dengan kata kunci pencarian Anda.'
-            }
-          />
+          <div className="space-y-2">
+            <AkademikEmptyState
+              icon={<UserCheck className="w-6 h-6 text-slate-400" />}
+              message={
+                pendingSupervisorSessions.length === 0
+                  ? geofenceEnabled
+                    ? 'Tidak ada jadwal pengawas yang menunggu konfirmasi (pastikan pengawas sudah presensi geofencing 1x pada tanggal ujian).'
+                    : 'Semua jadwal pengawas sudah dikonfirmasi atau belum ada jadwal pengawas yang dibuat.'
+                  : 'Tidak ada jadwal pengawas yang cocok dengan kata kunci pencarian Anda.'
+              }
+            />
+            {konfirmasiSupSearch.trim() && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKonfirmasiSupSearch('');
+                    setKonfirmasiSupPage(1);
+                  }}
+                  className="min-h-[36px] px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                >
+                  Reset Pencarian
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <>
             <div className="space-y-2">
@@ -253,7 +271,7 @@ export function KonfirmasiPengawasSection({
                 return (
                   <div
                     key={sup.id}
-                    className="modular-card rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    className="modular-card rounded-xl p-3.5 min-w-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="font-bold text-slate-900 truncate">
@@ -270,8 +288,9 @@ export function KonfirmasiPengawasSection({
                     </div>
                     <button
                       type="button"
-                      disabled={!canConfirmSup}
+                      disabled={!canConfirmSup || submitting}
                       onClick={() => {
+                        if (!canConfirmSup || submitting) return;
                         const expectedJtm = sup.jtm_allocated ?? 2;
                         setSupAdjustModal({
                           sup,
@@ -279,7 +298,7 @@ export function KonfirmasiPengawasSection({
                           approvedJtm: expectedJtm,
                         });
                       }}
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-semibold shrink-0 transition cursor-pointer"
+                      className="min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white font-semibold shrink-0 transition cursor-pointer"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
                       Konfirmasi Jadwal
@@ -301,7 +320,7 @@ export function KonfirmasiPengawasSection({
                     type="button"
                     disabled={safeKonfSupPage <= 1}
                     onClick={() => setKonfirmasiSupPage((p) => Math.max(1, p - 1))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                     Sebelumnya
@@ -312,7 +331,7 @@ export function KonfirmasiPengawasSection({
                     onClick={() =>
                       setKonfirmasiSupPage((p) => Math.min(totalKonfSupPages, p + 1))
                     }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                   >
                     Berikutnya
                     <ChevronRight className="w-3.5 h-3.5" />
@@ -341,6 +360,7 @@ export function KonfirmasiPengawasSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!canManageCommittees || geofenceEnabled || submitting) return;
               if (!committeeConfirmForm.exam_committee_id) {
                 showToast('error', 'Pilih Panitia Ujian terlebih dahulu.');
                 return;
@@ -417,7 +437,8 @@ export function KonfirmasiPengawasSection({
             <button
               type="submit"
               disabled={submitting || !committeeConfirmForm.exam_committee_id}
-              className="sm:col-span-3 inline-flex items-center justify-center gap-2 bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              aria-busy={submitting}
+              className="sm:col-span-3 min-h-[40px] inline-flex items-center justify-center gap-2 bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Konfirmasi Hadir Panitia Ujian
@@ -472,7 +493,6 @@ export function BapSection({
   const [bapPage, setBapPage] = useState(1);
   const [detailBap, setDetailBap] = useState<BapRow | null>(null);
 
-  const BAP_PAGE_SIZE = 6;
   const pendingBapSupervisors = supervisors.filter(
     (s) => confirmedSupervisorIds.has(s.id) && !bapSupervisorIds.has(s.id)
   );
@@ -480,6 +500,9 @@ export function BapSection({
   const selectedBapSup = pendingBapSupervisors.find(
     (s) => s.id === bapForm.exam_supervisor_id
   );
+  const selectedBapPreview = selectedBapSup
+    ? calculateLateJtm(selectedBapSup.jtm_allocated, selectedBapSup.exam_date)
+    : null;
   const bapClassStudents = bapClassroomId
     ? enrollments
         .filter((en) => en.classroom_id === bapClassroomId && en.student)
@@ -540,7 +563,7 @@ export function BapSection({
             type="button"
             disabled={refreshing}
             onClick={onRefresh}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -585,11 +608,18 @@ export function BapSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (submitting) return;
+              if (submitting || isSundayToday) return;
               if (!bapForm.exam_supervisor_id) {
                 showToast(
                   'error',
                   'Pilih jadwal pengawas ujian terkonfirmasi terlebih dahulu.'
+                );
+                return;
+              }
+              if (selectedBapPreview && !selectedBapPreview.allowed) {
+                showToast(
+                  'error',
+                  selectedBapPreview.reason || 'Batas waktu pengisian BAP untuk jadwal ini telah berakhir.'
                 );
                 return;
               }
@@ -610,17 +640,23 @@ export function BapSection({
                 );
                 if (!attOk) return;
               }
-              const safePresent = Math.max(
-                0,
-                Number.isFinite(bapForm.present_students_count)
-                  ? bapForm.present_students_count
-                  : 0
+              const safePresent = Math.min(
+                5000,
+                Math.max(
+                  0,
+                  Number.isFinite(bapForm.present_students_count)
+                    ? Math.trunc(bapForm.present_students_count)
+                    : 0
+                )
               );
-              const safeAbsent = Math.max(
-                0,
-                Number.isFinite(bapForm.absent_students_count)
-                  ? bapForm.absent_students_count
-                  : 0
+              const safeAbsent = Math.min(
+                5000,
+                Math.max(
+                  0,
+                  Number.isFinite(bapForm.absent_students_count)
+                    ? Math.trunc(bapForm.absent_students_count)
+                    : 0
+                )
               );
               const bapOk = await postUjian(
                 {
@@ -683,30 +719,22 @@ export function BapSection({
               </select>
             </div>
 
-            {selectedBapSup &&
-              (() => {
-                const preview = calculateLateJtm(
-                  selectedBapSup.jtm_allocated,
-                  selectedBapSup.exam_date
-                );
-                if (!preview.allowed) {
-                  return (
-                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
-                      {preview.reason}
-                    </div>
-                  );
-                }
-                return (
-                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
-                    Estimasi JTM: <strong>{preview.creditedJtm}</strong> dari{' '}
-                    {selectedBapSup.jtm_allocated} JTM (
-                    {preview.delayDays === 0
-                      ? 'Tepat waktu 100%'
-                      : `Terlambat H+${preview.delayDays} → ${preview.percentage}%`}
-                    )
-                  </div>
-                );
-              })()}
+            {selectedBapSup && selectedBapPreview && (
+              !selectedBapPreview.allowed ? (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                  {selectedBapPreview.reason}
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
+                  Estimasi JTM: <strong>{selectedBapPreview.creditedJtm}</strong> dari{' '}
+                  {selectedBapSup.jtm_allocated} JTM (
+                  {selectedBapPreview.delayDays === 0
+                    ? 'Tepat waktu 100%'
+                    : `Terlambat H+${selectedBapPreview.delayDays} → ${selectedBapPreview.percentage}%`}
+                  )
+                </div>
+              )
+            )}
 
             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -732,7 +760,7 @@ export function BapSection({
                         absent_students_count: 0,
                       }));
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold hover:bg-emerald-200 transition-colors cursor-pointer"
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-bold hover:bg-emerald-200 transition-colors cursor-pointer"
                   >
                     Tandai Semua Hadir ({bapClassStudents.length})
                   </button>
@@ -825,12 +853,15 @@ export function BapSection({
                   id="bap-present-count"
                   type="number"
                   min={0}
+                  max={5000}
                   value={bapForm.present_students_count}
                   onChange={(e) => {
                     const val = Number.parseInt(e.target.value, 10);
                     setBapForm({
                       ...bapForm,
-                      present_students_count: Number.isFinite(val) ? Math.max(0, val) : 0,
+                      present_students_count: Number.isFinite(val)
+                        ? Math.min(5000, Math.max(0, val))
+                        : 0,
                     });
                   }}
                   placeholder="Jumlah Siswa Hadir"
@@ -848,12 +879,15 @@ export function BapSection({
                   id="bap-absent-count"
                   type="number"
                   min={0}
+                  max={5000}
                   value={bapForm.absent_students_count}
                   onChange={(e) => {
                     const val = Number.parseInt(e.target.value, 10);
                     setBapForm({
                       ...bapForm,
-                      absent_students_count: Number.isFinite(val) ? Math.max(0, val) : 0,
+                      absent_students_count: Number.isFinite(val)
+                        ? Math.min(5000, Math.max(0, val))
+                        : 0,
                     });
                   }}
                   placeholder="Jumlah Siswa Tidak Hadir"
@@ -872,6 +906,7 @@ export function BapSection({
               <textarea
                 id="bap-incidents"
                 rows={2}
+                maxLength={2000}
                 placeholder="Catatan / kejadian selama pengawasan ujian (opsional)"
                 value={bapForm.incidents}
                 onChange={(e) => setBapForm({ ...bapForm, incidents: e.target.value })}
@@ -881,8 +916,14 @@ export function BapSection({
 
             <button
               type="submit"
-              disabled={submitting || !bapForm.exam_supervisor_id || isSundayToday}
-              className="w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+              disabled={
+                submitting ||
+                !bapForm.exam_supervisor_id ||
+                isSundayToday ||
+                Boolean(selectedBapPreview && !selectedBapPreview.allowed)
+              }
+              aria-busy={submitting}
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Simpan BAP &amp; Hitung JTM Pengawas
@@ -915,7 +956,7 @@ export function BapSection({
                       setBapPage(1);
                     }}
                     aria-label="Hapus pencarian BAP"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -924,14 +965,30 @@ export function BapSection({
             </div>
 
             {filteredBaps.length === 0 ? (
-              <AkademikEmptyState
-                icon={<ClipboardCheck className="w-6 h-6 text-slate-400" />}
-                message={
-                  bapReports.length === 0
-                    ? 'Belum ada Berita Acara Pengawasan (BAP) yang tersimpan.'
-                    : 'Tidak ada riwayat BAP yang cocok dengan kata kunci pencarian Anda.'
-                }
-              />
+              <div className="space-y-2">
+                <AkademikEmptyState
+                  icon={<ClipboardCheck className="w-6 h-6 text-slate-400" />}
+                  message={
+                    bapReports.length === 0
+                      ? 'Belum ada Berita Acara Pengawasan (BAP) yang tersimpan.'
+                      : 'Tidak ada riwayat BAP yang cocok dengan kata kunci pencarian Anda.'
+                  }
+                />
+                {bapSearch.trim() && (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBapSearch('');
+                        setBapPage(1);
+                      }}
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                    >
+                      Reset Pencarian
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <>
                 <div className="space-y-2">
@@ -940,7 +997,7 @@ export function BapSection({
                     return (
                       <div
                         key={b.id}
-                        className="modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                        className="modular-card rounded-xl p-3 min-w-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <p className="font-bold text-slate-900 truncate">
@@ -956,7 +1013,7 @@ export function BapSection({
                         <button
                           type="button"
                           onClick={() => setDetailBap(b)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 shrink-0 self-start sm:self-center cursor-pointer"
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 shrink-0 self-start sm:self-center cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5 text-slate-500" />
                           Detail
@@ -977,7 +1034,7 @@ export function BapSection({
                         type="button"
                         disabled={safeBapPage <= 1}
                         onClick={() => setBapPage((p) => Math.max(1, p - 1))}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                         Sebelumnya
@@ -986,7 +1043,7 @@ export function BapSection({
                         type="button"
                         disabled={safeBapPage >= totalBapPages}
                         onClick={() => setBapPage((p) => Math.min(totalBapPages, p + 1))}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                       >
                         Berikutnya
                         <ChevronRight className="w-3.5 h-3.5" />
@@ -1007,24 +1064,24 @@ export function BapSection({
       >
         {detailBap && (
           <div className="space-y-4 text-sm">
-            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 min-w-0">
               <p className="text-[11px] font-medium text-slate-500">
                 Tanggal &amp; Pengawas
               </p>
-              <p className="text-xs font-bold text-slate-900 mt-0.5">
+              <p className="text-xs font-bold text-slate-900 mt-0.5 break-words">
                 {detailBap.report_date} • {detailBap.teacher?.full_name || 'Pengawas'}
               </p>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
                 <p className="text-[11px] font-medium text-emerald-700">Siswa Hadir</p>
-                <p className="text-lg font-bold text-emerald-900 mt-0.5">
+                <p className="text-lg font-bold text-emerald-900 mt-0.5 tabular-nums">
                   {detailBap.present_students_count}
                 </p>
               </div>
               <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200">
                 <p className="text-[11px] font-medium text-amber-700">Tidak Hadir</p>
-                <p className="text-lg font-bold text-amber-900 mt-0.5">
+                <p className="text-lg font-bold text-amber-900 mt-0.5 tabular-nums">
                   {detailBap.absent_students_count}
                 </p>
               </div>
@@ -1033,9 +1090,18 @@ export function BapSection({
               <p className="text-xs font-semibold text-slate-600">
                 Catatan / Kejadian Pengawasan
               </p>
-              <p className="text-xs text-slate-700 whitespace-pre-line leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <p className="text-xs text-slate-700 whitespace-pre-line break-words leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-3">
                 {detailBap.incidents || 'Tidak ada kejadian khusus.'}
               </p>
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setDetailBap(null)}
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer"
+              >
+                Tutup
+              </button>
             </div>
           </div>
         )}

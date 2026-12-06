@@ -14,13 +14,13 @@ const UpdateStatusSchema = z.object({
     'CADANGAN',
     'TIDAK_LULUS',
   ]),
-  admin_notes: z.string().optional().nullable(),
+  admin_notes: z.string().max(2000, 'Catatan admin maksimal 2000 karakter.').optional().nullable(),
 });
 
 const SyncSchema = z.object({
   action: z.literal('SYNC_TO_STUDENT'),
   id: z.string().uuid().optional(),
-  ids: z.array(z.string().uuid()).optional(),
+  ids: z.array(z.string().uuid()).max(200, 'Maksimal 200 pendaftar per sinkronisasi.').optional(),
 });
 
 const ToggleDocVerifySchema = z.object({
@@ -231,7 +231,14 @@ export async function GET() {
     .limit(200);
 
   if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-  return NextResponse.json({ registrations: data || [] });
+  return NextResponse.json(
+    { registrations: data || [] },
+    {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
 }
 
 export async function PATCH(request: Request) {
@@ -357,7 +364,7 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     return NextResponse.json(
-      { error: (err as Error).message || 'Gagal menyinkronkan data PPDB ke Buku Induk Siswa.' },
+      { error: sanitizeApiError(err, 'Gagal menyinkronkan data PPDB ke Buku Induk Siswa.') },
       { status: 500 }
     );
   }

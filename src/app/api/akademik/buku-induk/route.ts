@@ -4,45 +4,46 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { getWibTodayDateString } from '@/lib/domain/jtm-late-penalty';
 import { hasAnyRole } from '@/lib/auth/session';
+import { sanitizeApiError } from '@/lib/security/api-error';
 
 const CreateStudentSchema = z.object({
   type: z.literal('STUDENT'),
   profile_id: z.string().uuid().optional().nullable(),
-  full_name: z.string().min(2),
-  nis: z.string().optional().nullable(),
-  nisn: z.string().optional().nullable(),
-  nik: z.string().optional().nullable(),
+  full_name: z.string().trim().min(2).max(150),
+  nis: z.string().trim().max(40).optional().nullable(),
+  nisn: z.string().trim().max(40).optional().nullable(),
+  nik: z.string().trim().max(40).optional().nullable(),
   gender: z.enum(['L', 'P']),
-  birth_place: z.string().optional().nullable(),
-  birth_date: z.string().optional().nullable(),
-  father_name: z.string().optional().nullable(),
-  mother_name: z.string().optional().nullable(),
-  phone: z.string().optional().nullable(),
-  address: z.string().optional().nullable(),
+  birth_place: z.string().trim().max(100).optional().nullable(),
+  birth_date: z.string().trim().max(30).optional().nullable(),
+  father_name: z.string().trim().max(150).optional().nullable(),
+  mother_name: z.string().trim().max(150).optional().nullable(),
+  phone: z.string().trim().max(30).optional().nullable(),
+  address: z.string().trim().max(500).optional().nullable(),
 });
 
 const CreateTeacherSchema = z.object({
   type: z.literal('TEACHER'),
   profile_id: z.string().uuid().optional().nullable(),
   staff_type: z.enum(['GURU', 'TATA_USAHA', 'LAINNYA']).default('GURU'),
-  full_name: z.string().min(2),
-  nip: z.string().optional().nullable(),
-  nuptk: z.string().optional().nullable(),
-  nik: z.string().optional().nullable(),
+  full_name: z.string().trim().min(2).max(150),
+  nip: z.string().trim().max(40).optional().nullable(),
+  nuptk: z.string().trim().max(40).optional().nullable(),
+  nik: z.string().trim().max(40).optional().nullable(),
   gender: z.enum(['L', 'P']),
-  employment_status: z.string().optional().default('GTY'),
-  education_level: z.string().optional().nullable(),
-  major: z.string().optional().nullable(),
-  phone: z.string().optional().nullable(),
-  email: z.string().optional().nullable(),
-  initial_position: z.string().optional().nullable(),
+  employment_status: z.string().trim().max(50).optional().default('GTY'),
+  education_level: z.string().trim().max(50).optional().nullable(),
+  major: z.string().trim().max(100).optional().nullable(),
+  phone: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().max(150).optional().nullable(),
+  initial_position: z.string().trim().max(120).optional().nullable(),
 });
 
 const AssignLibraryOnlySchema = z.object({
   type: z.literal('LIBRARY_ONLY'),
   profile_id: z.string().uuid(),
-  phone: z.string().optional().nullable(),
-  address: z.string().optional().nullable(),
+  phone: z.string().trim().max(30).optional().nullable(),
+  address: z.string().trim().max(500).optional().nullable(),
 });
 
 const BatchPlaceAccountsSchema = z.object({
@@ -58,17 +59,17 @@ const BulkImportStudentsSchema = z.object({
   records: z
     .array(
       z.object({
-        full_name: z.string().min(2),
-        nis: z.string().optional().nullable(),
-        nisn: z.string().optional().nullable(),
-        nik: z.string().optional().nullable(),
+        full_name: z.string().trim().min(2).max(150),
+        nis: z.string().trim().max(40).optional().nullable(),
+        nisn: z.string().trim().max(40).optional().nullable(),
+        nik: z.string().trim().max(40).optional().nullable(),
         gender: z.enum(['L', 'P']).default('L'),
-        birth_place: z.string().optional().nullable(),
-        birth_date: z.string().optional().nullable(),
-        father_name: z.string().optional().nullable(),
-        mother_name: z.string().optional().nullable(),
-        phone: z.string().optional().nullable(),
-        address: z.string().optional().nullable(),
+        birth_place: z.string().trim().max(100).optional().nullable(),
+        birth_date: z.string().trim().max(30).optional().nullable(),
+        father_name: z.string().trim().max(150).optional().nullable(),
+        mother_name: z.string().trim().max(150).optional().nullable(),
+        phone: z.string().trim().max(30).optional().nullable(),
+        address: z.string().trim().max(500).optional().nullable(),
       })
     )
     .min(1)
@@ -80,18 +81,18 @@ const BulkImportTeachersSchema = z.object({
   records: z
     .array(
       z.object({
-        full_name: z.string().min(2),
+        full_name: z.string().trim().min(2).max(150),
         staff_type: z.enum(['GURU', 'TATA_USAHA', 'LAINNYA']).default('GURU'),
-        nip: z.string().optional().nullable(),
-        nuptk: z.string().optional().nullable(),
-        nik: z.string().optional().nullable(),
+        nip: z.string().trim().max(40).optional().nullable(),
+        nuptk: z.string().trim().max(40).optional().nullable(),
+        nik: z.string().trim().max(40).optional().nullable(),
         gender: z.enum(['L', 'P']).default('L'),
-        employment_status: z.string().optional().default('GTY'),
-        education_level: z.string().optional().nullable(),
-        major: z.string().optional().nullable(),
-        phone: z.string().optional().nullable(),
-        email: z.string().optional().nullable(),
-        initial_position: z.string().optional().nullable(),
+        employment_status: z.string().trim().max(50).optional().default('GTY'),
+        education_level: z.string().trim().max(50).optional().nullable(),
+        major: z.string().trim().max(100).optional().nullable(),
+        phone: z.string().trim().max(30).optional().nullable(),
+        email: z.string().trim().max(150).optional().nullable(),
+        initial_position: z.string().trim().max(120).optional().nullable(),
       })
     )
     .min(1)
@@ -182,11 +183,14 @@ export async function GET() {
 
   if (!isGlobalReader) {
     if (!ta) {
-      return NextResponse.json({
-        students: [],
-        teachers: [],
-        activeAccounts: [],
-      });
+      return NextResponse.json(
+        {
+          students: [],
+          teachers: [],
+          activeAccounts: [],
+        },
+        { headers: { 'Cache-Control': 'private, no-store' } }
+      );
     }
     const canSeeAllTeachers = ta.isPicketTeacher || ta.isExamCommittee;
     const scopedTeachers = canSeeAllTeachers
@@ -214,20 +218,26 @@ export async function GET() {
         ? students || []
         : (students || []).filter((s) => allowedStudentIds.has(s.id));
 
-    return NextResponse.json({
-      students: scopedStudents,
-      teachers: scopedTeachers,
-      activeAccounts: [],
-    });
+    return NextResponse.json(
+      {
+        students: scopedStudents,
+        teachers: scopedTeachers,
+        activeAccounts: [],
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   }
 
-  return NextResponse.json({
-    students: students || [],
-    teachers: teachers || [],
-    activeAccounts: hasAnyRole(guard.session, PERMISSIONS.BUKU_INDUK_PAGE_VIEW)
-      ? activeAccounts
-      : [],
-  });
+  return NextResponse.json(
+    {
+      students: students || [],
+      teachers: teachers || [],
+      activeAccounts: hasAnyRole(guard.session, PERMISSIONS.BUKU_INDUK_PAGE_VIEW)
+        ? activeAccounts
+        : [],
+    },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
 }
 
 async function verifyActiveProfile(
@@ -276,6 +286,17 @@ export async function POST(request: Request) {
         if (check.error) {
           return NextResponse.json({ error: check.error }, { status: 400 });
         }
+        const { data: existingStudent } = await supabase
+          .from('students')
+          .select('id')
+          .eq('profile_id', parsed.data.profile_id)
+          .maybeSingle();
+        if (existingStudent) {
+          return NextResponse.json(
+            { error: 'Akun pengguna ini sudah terdaftar di Buku Induk Siswa.' },
+            { status: 400 }
+          );
+        }
         linkedProfile = check.profile;
       }
 
@@ -295,7 +316,10 @@ export async function POST(request: Request) {
         .single();
 
       if (error || !student) {
-        return NextResponse.json({ error: error?.message || 'Gagal menyimpan siswa.' }, { status: 500 });
+        return NextResponse.json(
+          { error: sanitizeApiError(error, 'Gagal menyimpan siswa.') },
+          { status: 500 }
+        );
       }
 
       if (linkedProfile && linkedProfile.primary_role === 'UMUM') {
@@ -336,6 +360,17 @@ export async function POST(request: Request) {
         if (check.error) {
           return NextResponse.json({ error: check.error }, { status: 400 });
         }
+        const { data: existingTeacher } = await supabase
+          .from('teachers_staff')
+          .select('id')
+          .eq('profile_id', parsed.data.profile_id)
+          .maybeSingle();
+        if (existingTeacher) {
+          return NextResponse.json(
+            { error: 'Akun pengguna ini sudah terdaftar di Buku Induk GTK.' },
+            { status: 400 }
+          );
+        }
         linkedProfile = check.profile;
       }
 
@@ -354,7 +389,10 @@ export async function POST(request: Request) {
         .single();
 
       if (error || !teacher) {
-        return NextResponse.json({ error: error?.message || 'Gagal menyimpan GTK.' }, { status: 500 });
+        return NextResponse.json(
+          { error: sanitizeApiError(error, 'Gagal menyimpan GTK.') },
+          { status: 500 }
+        );
       }
 
       if (linkedProfile && linkedProfile.primary_role === 'UMUM') {
@@ -434,7 +472,7 @@ export async function POST(request: Request) {
 
       if (error || !member) {
         return NextResponse.json(
-          { error: error?.message || 'Gagal mendaftarkan anggota perpustakaan.' },
+          { error: sanitizeApiError(error, 'Gagal mendaftarkan anggota perpustakaan.') },
           { status: 500 }
         );
       }
@@ -458,7 +496,10 @@ export async function POST(request: Request) {
         .in('id', uniqueIds);
 
       if (profErr) {
-        return NextResponse.json({ error: profErr.message }, { status: 500 });
+        return NextResponse.json(
+          { error: sanitizeApiError(profErr, 'Gagal memuat profil pengguna.') },
+          { status: 500 }
+        );
       }
 
       const activeList = (profiles || []).filter(
@@ -676,7 +717,7 @@ export async function POST(request: Request) {
 
       if (bulkStudentErr || !insertedStudents) {
         return NextResponse.json(
-          { error: bulkStudentErr?.message || 'Gagal mengimpor data siswa secara massal.' },
+          { error: sanitizeApiError(bulkStudentErr, 'Gagal mengimpor data siswa secara massal.') },
           { status: 500 }
         );
       }
@@ -730,7 +771,7 @@ export async function POST(request: Request) {
 
       if (bulkTeacherErr || !insertedTeachers) {
         return NextResponse.json(
-          { error: bulkTeacherErr?.message || 'Gagal mengimpor data GTK secara massal.' },
+          { error: sanitizeApiError(bulkTeacherErr, 'Gagal mengimpor data GTK secara massal.') },
           { status: 500 }
         );
       }

@@ -21,6 +21,8 @@ import type {
   TeacherOpt,
 } from './types';
 
+const PENGAWAS_PAGE_SIZE = 8;
+
 export interface PengawasSectionProps {
   canManageUjian: boolean;
   submitting: boolean;
@@ -69,7 +71,6 @@ export function PengawasSection({
   );
   const [pengawasPage, setPengawasPage] = useState(1);
 
-  const PENGAWAS_PAGE_SIZE = 8;
   const supervisorRooms = supervisorForm.exam_period_id
     ? rooms.filter((r) => r.exam_period_id === supervisorForm.exam_period_id)
     : [];
@@ -146,7 +147,7 @@ export function PengawasSection({
             type="button"
             disabled={refreshing}
             onClick={onRefresh}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -190,6 +191,7 @@ export function PengawasSection({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (!canManageUjian || submitting) return;
                 if (!supervisorForm.exam_period_id) {
                   showToast('error', 'Pilih periode ujian terlebih dahulu.');
                   return;
@@ -303,6 +305,7 @@ export function PengawasSection({
                   </label>
                   <input
                     id="pengawas-subject-input"
+                    maxLength={120}
                     placeholder="Contoh: Matematika"
                     value={supervisorForm.subject_name}
                     onChange={(e) =>
@@ -367,6 +370,7 @@ export function PengawasSection({
                   <input
                     id="pengawas-session-input"
                     required
+                    maxLength={80}
                     placeholder="Sesi 1"
                     value={supervisorForm.session_name}
                     onChange={(e) =>
@@ -405,7 +409,8 @@ export function PengawasSection({
               <button
                 type="submit"
                 disabled={submitting || examPeriods.length === 0}
-                className="w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+                aria-busy={submitting}
+                className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Simpan Pengawas Ujian
@@ -435,11 +440,12 @@ export function PengawasSection({
                   <button
                     key={tab.id}
                     type="button"
+                    aria-pressed={pengawasFilter === tab.id}
                     onClick={() => {
                       setPengawasFilter(tab.id);
                       setPengawasPage(1);
                     }}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
                       pengawasFilter === tab.id
                         ? 'bg-emerald-700 text-white shadow-xs'
                         : 'bg-white/80 text-slate-600 border border-slate-200 hover:bg-slate-50'
@@ -470,7 +476,7 @@ export function PengawasSection({
                       setPengawasPage(1);
                     }}
                     aria-label="Hapus pencarian pengawas"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -480,21 +486,36 @@ export function PengawasSection({
           </div>
 
           {filteredSupervisors.length === 0 ? (
-            <AkademikEmptyState
-              icon={<UserCheck className="w-6 h-6 text-slate-400" />}
-              message={
-                supervisors.length === 0
-                  ? 'Belum ada pengawas ruang ujian yang ditugaskan.'
-                  : 'Tidak ada data pengawas yang cocok dengan filter atau pencarian Anda.'
-              }
-            />
+            <div className="space-y-2 text-center">
+              <AkademikEmptyState
+                icon={<UserCheck className="w-6 h-6 text-slate-400" />}
+                message={
+                  supervisors.length === 0
+                    ? 'Belum ada pengawas ruang ujian yang ditugaskan.'
+                    : 'Tidak ada data pengawas yang cocok dengan filter atau pencarian Anda.'
+                }
+              />
+              {(pengawasSearch || pengawasFilter !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPengawasSearch('');
+                    setPengawasFilter('ALL');
+                    setPengawasPage(1);
+                  }}
+                  className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+                >
+                  Reset Filter
+                </button>
+              )}
+            </div>
           ) : (
             <>
               <div className="space-y-2">
                 {paginatedSupervisors.map(({ sup, hasAtt, isConfirmed, hasBap }) => (
                   <div
                     key={sup.id}
-                    className="modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    className="min-w-0 modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="font-bold text-slate-900 break-words">
@@ -546,7 +567,7 @@ export function PengawasSection({
                       type="button"
                       disabled={safePengawasPage <= 1}
                       onClick={() => setPengawasPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Sebelumnya
@@ -557,7 +578,7 @@ export function PengawasSection({
                       onClick={() =>
                         setPengawasPage((p) => Math.min(totalPengawasPages, p + 1))
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       Berikutnya
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -572,6 +593,8 @@ export function PengawasSection({
     </div>
   );
 }
+
+const PANITIA_PAGE_SIZE = 8;
 
 export interface PanitiaSectionProps {
   canManageUjian: boolean;
@@ -612,7 +635,6 @@ export function PanitiaSection({
   );
   const [panitiaPage, setPanitiaPage] = useState(1);
 
-  const PANITIA_PAGE_SIZE = 8;
   const enrichedCommittees = committees.map((com) => {
     const isConfirmed = confirmedCommitteeIds.has(com.id);
     const hasLpj = reportedCommitteeIds.has(com.id);
@@ -681,7 +703,7 @@ export function PanitiaSection({
             type="button"
             disabled={refreshing}
             onClick={onRefresh}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white/80 hover:bg-white text-xs font-semibold text-slate-700 transition-colors disabled:opacity-60 shrink-0 self-start cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             {refreshing ? 'Memuat...' : 'Muat Ulang'}
@@ -725,6 +747,7 @@ export function PanitiaSection({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (!canManageUjian || submitting) return;
                 if (!committeeForm.exam_period_id) {
                   showToast('error', 'Pilih periode ujian terlebih dahulu.');
                   return;
@@ -829,6 +852,7 @@ export function PanitiaSection({
                     id="panitia-role-input"
                     required
                     minLength={2}
+                    maxLength={80}
                     placeholder="Contoh: Ketua Panitia"
                     value={committeeForm.committee_role}
                     onChange={(e) =>
@@ -868,7 +892,8 @@ export function PanitiaSection({
               <button
                 type="submit"
                 disabled={submitting || examPeriods.length === 0}
-                className="w-full inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
+                aria-busy={submitting}
+                className="min-h-[40px] w-full inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl text-xs transition cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Simpan Panitia Ujian
@@ -898,11 +923,12 @@ export function PanitiaSection({
                   <button
                     key={tab.id}
                     type="button"
+                    aria-pressed={panitiaFilter === tab.id}
                     onClick={() => {
                       setPanitiaFilter(tab.id);
                       setPanitiaPage(1);
                     }}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
                       panitiaFilter === tab.id
                         ? 'bg-emerald-700 text-white shadow-xs'
                         : 'bg-white/80 text-slate-600 border border-slate-200 hover:bg-slate-50'
@@ -933,7 +959,7 @@ export function PanitiaSection({
                       setPanitiaPage(1);
                     }}
                     aria-label="Hapus pencarian panitia"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -943,21 +969,36 @@ export function PanitiaSection({
           </div>
 
           {filteredCommittees.length === 0 ? (
-            <AkademikEmptyState
-              icon={<Users className="w-6 h-6 text-slate-400" />}
-              message={
-                committees.length === 0
-                  ? 'Belum ada panitia ujian yang ditugaskan.'
-                  : 'Tidak ada data panitia yang cocok dengan filter atau pencarian Anda.'
-              }
-            />
+            <div className="space-y-2 text-center">
+              <AkademikEmptyState
+                icon={<Users className="w-6 h-6 text-slate-400" />}
+                message={
+                  committees.length === 0
+                    ? 'Belum ada panitia ujian yang ditugaskan.'
+                    : 'Tidak ada data panitia yang cocok dengan filter atau pencarian Anda.'
+                }
+              />
+              {(panitiaSearch || panitiaFilter !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanitiaSearch('');
+                    setPanitiaFilter('ALL');
+                    setPanitiaPage(1);
+                  }}
+                  className="min-h-[36px] inline-flex items-center px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+                >
+                  Reset Filter
+                </button>
+              )}
+            </div>
           ) : (
             <>
               <div className="space-y-2">
                 {paginatedCommittees.map(({ com, isConfirmed, hasLpj }) => (
                   <div
                     key={com.id}
-                    className="modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    className="min-w-0 modular-card rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="font-bold text-slate-900 break-words">
@@ -1004,7 +1045,7 @@ export function PanitiaSection({
                       type="button"
                       disabled={safePanitiaPage <= 1}
                       onClick={() => setPanitiaPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       Sebelumnya
@@ -1015,7 +1056,7 @@ export function PanitiaSection({
                       onClick={() =>
                         setPanitiaPage((p) => Math.min(totalPanitiaPages, p + 1))
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
                     >
                       Berikutnya
                       <ChevronRight className="w-3.5 h-3.5" />

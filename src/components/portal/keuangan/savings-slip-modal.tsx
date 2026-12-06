@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownRight,
@@ -13,6 +13,7 @@ import {
 import { formatRupiah } from '@/lib/domain/honorarium';
 import { downloadSavingsSlipPng, type SavingsSlipData } from '@/lib/cards/savings-slip-png';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 function formatSlipDate(dateStr: string | null | undefined): string {
   const d = dateStr ? new Date(dateStr) : new Date();
@@ -33,14 +34,21 @@ export function SavingsSlipModal({
   const school = useInstitutionSettings();
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, true);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !downloading) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [onClose, downloading]);
 
   const isTarik = slip.transactionType === 'TARIK';
   const feeAmt = Number(slip.feeAmount) || 0;
@@ -48,6 +56,7 @@ export function SavingsSlipModal({
   const netAmt = Number(slip.netAmount ?? slip.amount - feeAmt);
 
   async function handleDownload() {
+    if (downloading) return;
     setDownloading(true);
     setDownloadError(null);
     try {
@@ -64,10 +73,13 @@ export function SavingsSlipModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="savings-slip-modal-title"
-      onClick={onClose}
+      onClick={() => {
+        if (!downloading) onClose();
+      }}
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
     >
       <div
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
         className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 my-auto"
       >
@@ -81,9 +93,10 @@ export function SavingsSlipModal({
         >
           <button
             type="button"
+            disabled={downloading}
             onClick={onClose}
             aria-label="Tutup modal slip"
-            className="absolute top-4 right-4 p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white transition"
+            className="absolute top-3.5 right-3.5 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white transition"
             title="Tutup"
           >
             <X className="w-4 h-4" />

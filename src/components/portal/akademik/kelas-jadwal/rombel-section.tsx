@@ -8,6 +8,7 @@ import {
   MapPin,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   UserPlus,
@@ -236,6 +237,7 @@ export function RombelSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!canManage || submitting) return;
               const trimmedName = classForm.name.trim();
               const trimmedGrade = classForm.grade_level.trim();
               if (!trimmedName || !trimmedGrade) {
@@ -296,6 +298,7 @@ export function RombelSection({
               <input
                 id="rombel-name"
                 required
+                maxLength={80}
                 placeholder="Contoh: X-A"
                 value={classForm.name}
                 onChange={(e) => setClassForm({ ...classForm, name: e.target.value })}
@@ -312,6 +315,7 @@ export function RombelSection({
               <input
                 id="rombel-grade"
                 required
+                maxLength={30}
                 placeholder="Contoh: X / XI / XII"
                 value={classForm.grade_level}
                 onChange={(e) => setClassForm({ ...classForm, grade_level: e.target.value })}
@@ -363,6 +367,7 @@ export function RombelSection({
               </label>
               <input
                 id="rombel-location"
+                maxLength={120}
                 placeholder="Contoh: Gedung A Lt. 2"
                 value={classForm.room_location}
                 onChange={(e) => setClassForm({ ...classForm, room_location: e.target.value })}
@@ -373,7 +378,8 @@ export function RombelSection({
               <button
                 type="submit"
                 disabled={submitting}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2 px-4 rounded-xl text-xs transition"
+                aria-busy={submitting}
+                className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2 px-4 rounded-xl text-xs transition"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {editingClassroomId ? 'Simpan Perubahan' : 'Tambah Rombel'}
@@ -415,7 +421,7 @@ export function RombelSection({
                 type="button"
                 onClick={() => setRombelSearch('')}
                 aria-label="Hapus pencarian rombel"
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2"
+                className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 absolute right-1.5 top-1/2 -translate-y-1/2"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -429,11 +435,20 @@ export function RombelSection({
             message="Belum ada rombongan belajar. Tambahkan rombel terlebih dahulu."
           />
         ) : filteredClassrooms.length === 0 ? (
-          <AkademikEmptyState
-            icon={<Users className="w-6 h-6" />}
-            message="Tidak ada rombel yang sesuai dengan pencarian."
-            compact
-          />
+          <div className="space-y-2.5 text-center">
+            <AkademikEmptyState
+              icon={<Users className="w-6 h-6" />}
+              message="Tidak ada rombel yang sesuai dengan pencarian."
+              compact
+            />
+            <button
+              type="button"
+              onClick={() => setRombelSearch('')}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset Pencarian
+            </button>
+          </div>
         ) : (
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
             {filteredClassrooms.map((c) => {
@@ -480,7 +495,7 @@ export function RombelSection({
                         setSelectedClassroomId(c.id);
                         setSelectedStudentIds([]);
                       }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-[11px] transition ${
+                      className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-[11px] transition ${
                         isSelectedForMembers
                           ? 'bg-emerald-600 text-white'
                           : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
@@ -491,6 +506,7 @@ export function RombelSection({
                     {canManage && (
                       <button
                         type="button"
+                        disabled={submitting || enrolling}
                         onClick={() => {
                           setEditingClassroomId(c.id);
                           setClassForm({
@@ -500,8 +516,9 @@ export function RombelSection({
                               c.homeroom_teacher_id || c.homeroom_teacher?.id || '',
                             room_location: c.room_location || '',
                           });
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-semibold text-[11px] transition"
+                        className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-emerald-50 disabled:opacity-50 text-slate-700 hover:text-emerald-700 font-semibold text-[11px] transition"
                       >
                         <Pencil className="w-3 h-3" /> Edit
                       </button>
@@ -578,7 +595,7 @@ export function RombelSection({
                         type="button"
                         onClick={() => setStudentSearch('')}
                         aria-label="Hapus pencarian siswa"
-                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2"
+                        className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 absolute right-1.5 top-1/2 -translate-y-1/2"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -671,8 +688,9 @@ export function RombelSection({
                       selectedStudentIds.length === 0 ||
                       !effectiveSelectedClassroomId
                     }
+                    aria-busy={enrolling}
                     onClick={async () => {
-                      if (enrolling || submitting) return;
+                      if (!canManage || enrolling || submitting) return;
                       setEnrolling(true);
                       try {
                         const ok = await postAction(
@@ -721,7 +739,7 @@ export function RombelSection({
                         type="button"
                         onClick={() => setMemberSearch('')}
                         aria-label="Hapus pencarian anggota"
-                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2"
+                        className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 absolute right-1.5 top-1/2 -translate-y-1/2"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -758,7 +776,7 @@ export function RombelSection({
                             type="button"
                             disabled={submitting || enrolling}
                             onClick={() => setUnenrollTarget(en)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-700 text-[11px] font-semibold shrink-0 transition"
+                            className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-700 text-[11px] font-semibold shrink-0 transition"
                             title="Keluarkan dari rombel"
                           >
                             <Trash2 className="w-3 h-3" /> Keluarkan
@@ -806,7 +824,7 @@ export function RombelSection({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 shrink-0">NIS / NISN</span>
-                <span className="font-mono font-semibold text-slate-700 text-right">
+                <span className="font-mono font-semibold text-slate-700 text-right break-all">
                   {unenrollTarget.student?.nis || '-'} / {unenrollTarget.student?.nisn || '-'}
                 </span>
               </div>
@@ -827,27 +845,28 @@ export function RombelSection({
               mana pun kapan saja.
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => setUnenrollTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold transition"
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold transition"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={submitting}
+                aria-busy={submitting}
                 onClick={async () => {
-                  if (submitting) return;
+                  if (!canManage || submitting) return;
                   const ok = await postAction(
                     { action: 'UNENROLL_STUDENT', enrollment_id: unenrollTarget.id },
                     `Siswa ${unenrollTarget.student?.full_name || ''} dikeluarkan dari rombel.`
                   );
                   if (ok) setUnenrollTarget(null);
                 }}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold transition"
+                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold transition"
               >
                 {submitting ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

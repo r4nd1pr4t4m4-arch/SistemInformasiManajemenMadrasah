@@ -5,11 +5,19 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
 function isValidGalleryUrl(val: string | null | undefined, optional = false): boolean {
   if (!val || !val.trim()) return optional;
   const trimmed = val.trim();
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
-  if (/^data:(?:image|video)\/[a-z0-9.+-]+;base64,/i.test(trimmed)) return true;
+  if (
+    /^data:(?:image\/(?:png|jpeg|jpg|webp|gif|avif)|video\/(?:mp4|webm|ogg));base64,/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
   if (/^(?:gallery|cms-posts|avatars|ebooks|institution-logos)\//i.test(trimmed) && !trimmed.includes('..')) {
     return true;
   }
@@ -22,25 +30,34 @@ function isValidGalleryUrl(val: string | null | undefined, optional = false): bo
 }
 
 const GalleryCreateSchema = z.object({
-  title: z.string().trim().min(2, 'Judul media minimal 2 karakter.'),
+  title: z.string().trim().min(2, 'Judul media minimal 2 karakter.').max(200),
   media_type: z.enum(['FOTO', 'VIDEO_PROFIL', 'YOUTUBE']).default('FOTO'),
   media_url: z
     .string()
     .trim()
     .min(4, 'URL media wajib diisi.')
+    .max(2048, 'URL media terlalu panjang.')
     .refine((val) => isValidGalleryUrl(val, false), {
       message: 'URL media tidak valid atau menggunakan protokol yang tidak diizinkan.',
     }),
   thumbnail_url: z
     .string()
     .trim()
+    .max(2048, 'URL thumbnail terlalu panjang.')
     .optional()
     .nullable()
     .refine((val) => isValidGalleryUrl(val, true), {
       message: 'URL thumbnail tidak valid.',
     }),
-  description: z.string().trim().optional().nullable(),
-  event_date: z.string().trim().optional().nullable(),
+  description: z.string().trim().max(2000).optional().nullable(),
+  event_date: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .refine((val) => !val || ISO_DATE_REGEX.test(val), {
+      message: 'Format tanggal kegiatan harus YYYY-MM-DD.',
+    }),
 });
 
 const GalleryUpdateSchema = GalleryCreateSchema.extend({
@@ -66,7 +83,14 @@ export async function GET() {
     media_url: item.media_url ? toPublicMediaProxyUrl(item.media_url) : item.media_url,
     thumbnail_url: item.thumbnail_url ? toPublicMediaProxyUrl(item.thumbnail_url) : null,
   }));
-  return NextResponse.json({ items });
+  return NextResponse.json(
+    { items },
+    {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {

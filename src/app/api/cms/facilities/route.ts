@@ -6,13 +6,31 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 
+function isSafeFacilityImageUrl(val: string | null | undefined): boolean {
+  if (!val) return true;
+  const trimmed = val.trim();
+  if (!trimmed) return true;
+  return (
+    /^https?:\/\//i.test(trimmed) ||
+    (trimmed.startsWith('/') && !trimmed.startsWith('//'))
+  );
+}
+
 const FacilitySchema = z.object({
-  name: z.string().min(2, 'Nama sarana/prasarana minimal 2 karakter.'),
-  category: z.string().optional().nullable(),
-  quantity: z.coerce.number().int().min(1, 'Jumlah minimal 1.'),
+  name: z.string().trim().min(2, 'Nama sarana/prasarana minimal 2 karakter.').max(150),
+  category: z.string().trim().max(100).optional().nullable(),
+  quantity: z.coerce.number().int().min(1, 'Jumlah minimal 1.').max(100000),
   condition: z.enum(['BAIK', 'RUSAK_RINGAN', 'RUSAK_BERAT', 'DALAM_PERBAIKAN']).default('BAIK'),
-  description: z.string().optional().nullable(),
-  image_url: z.string().optional().nullable(),
+  description: z.string().trim().max(2000).optional().nullable(),
+  image_url: z
+    .string()
+    .trim()
+    .max(2048)
+    .optional()
+    .nullable()
+    .refine((val) => isSafeFacilityImageUrl(val), {
+      message: 'URL foto harus diawali http://, https://, atau /.',
+    }),
 });
 
 export async function GET() {
@@ -39,7 +57,14 @@ export async function GET() {
     image_url: item.image_url ? toPublicMediaProxyUrl(item.image_url) : null,
   }));
 
-  return NextResponse.json({ facilities });
+  return NextResponse.json(
+    { facilities },
+    {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {
@@ -94,9 +119,9 @@ export async function PATCH(request: Request) {
 
   try {
     const body = await request.json();
-    const id = typeof body?.id === 'string' ? body.id : '';
-    if (!id) {
-      return NextResponse.json({ error: 'ID sarana/prasarana wajib diisi.' }, { status: 400 });
+    const id = typeof body?.id === 'string' ? body.id.trim() : '';
+    if (!z.string().uuid().safeParse(id).success) {
+      return NextResponse.json({ error: 'ID sarana/prasarana tidak valid.' }, { status: 400 });
     }
 
     const parsed = FacilitySchema.safeParse(body);
@@ -141,9 +166,9 @@ export async function DELETE(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
-  const id = searchParams.get('id');
-  if (!id) {
-    return NextResponse.json({ error: 'Parameter id wajib diisi.' }, { status: 400 });
+  const id = searchParams.get('id')?.trim() || '';
+  if (!z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'Parameter id tidak valid.' }, { status: 400 });
   }
 
   const supabase = createSupabaseAdminClient();

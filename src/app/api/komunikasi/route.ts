@@ -19,7 +19,11 @@ async function getLinkedStudentIds(
   userId: string
 ): Promise<string[]> {
   const [{ data: guardians }, { data: ownSt }] = await Promise.all([
-    supabase.from('student_guardians').select('student_id').eq('profile_id', userId),
+    supabase
+      .from('student_guardians')
+      .select('student_id')
+      .eq('profile_id', userId)
+      .eq('is_active', true),
     supabase.from('students').select('id').eq('profile_id', userId),
   ]);
   return Array.from(
@@ -84,15 +88,18 @@ export async function GET() {
             (r.student_id && linkedStudentIds.includes(r.student_id))
         );
 
-  return NextResponse.json({
-    isAdmin,
-    isStaff,
-    hasWaEnvToken: Boolean(process.env.WHATSAPP_GATEWAY_TOKEN?.trim()),
-    messages: filterByScope(msgRes.error ? [] : msgRes.data || []),
-    leaveRequests: filterByScope(leaveRes.error ? [] : leaveRes.data || []),
-    students: stRes.data || [],
-    waConfig: waRes.error ? null : waRes.data || null,
-  });
+  return NextResponse.json(
+    {
+      isAdmin,
+      isStaff,
+      hasWaEnvToken: isAdmin ? Boolean(process.env.WHATSAPP_GATEWAY_TOKEN?.trim()) : false,
+      messages: filterByScope(msgRes.error ? [] : msgRes.data || []),
+      leaveRequests: filterByScope(leaveRes.error ? [] : leaveRes.data || []),
+      students: stRes.data || [],
+      waConfig: waRes.error ? null : waRes.data || null,
+    },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
 }
 
 export async function POST(request: Request) {
@@ -114,8 +121,16 @@ export async function POST(request: Request) {
         .object({
           student_id: z.string().uuid('Siswa / anak wajib dipilih.'),
           recipient_role: z.enum(['WALI_KELAS', 'GURU_WALI', 'GURU_BK']).default('WALI_KELAS'),
-          subject: z.string().trim().min(3, 'Perihal konsultasi minimal 3 karakter.'),
-          message: z.string().trim().min(5, 'Isi pesan minimal 5 karakter.'),
+          subject: z
+            .string()
+            .trim()
+            .min(3, 'Perihal konsultasi minimal 3 karakter.')
+            .max(200, 'Perihal konsultasi maksimal 200 karakter.'),
+          message: z
+            .string()
+            .trim()
+            .min(5, 'Isi pesan minimal 5 karakter.')
+            .max(3000, 'Isi pesan maksimal 3.000 karakter.'),
         })
         .safeParse(body);
       if (!p.success) {
@@ -153,7 +168,11 @@ export async function POST(request: Request) {
       const p = z
         .object({
           id: z.string().uuid(),
-          reply_text: z.string().trim().min(3, 'Isi balasan minimal 3 karakter.'),
+          reply_text: z
+            .string()
+            .trim()
+            .min(3, 'Isi balasan minimal 3 karakter.')
+            .max(3000, 'Isi balasan maksimal 3.000 karakter.'),
         })
         .safeParse(body);
       if (!p.success) {
@@ -184,9 +203,14 @@ export async function POST(request: Request) {
           student_id: z.string().uuid('Siswa / anak wajib dipilih.'),
           leave_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal izin tidak valid.'),
           leave_type: z.enum(['SAKIT', 'IZIN']).default('SAKIT'),
-          reason: z.string().trim().min(3, 'Keterangan izin minimal 3 karakter.'),
+          reason: z
+            .string()
+            .trim()
+            .min(3, 'Keterangan izin minimal 3 karakter.')
+            .max(500, 'Keterangan izin maksimal 500 karakter.'),
           attachment_url: z
             .string()
+            .max(1000, 'URL lampiran terlalu panjang.')
             .optional()
             .nullable()
             .refine((val) => isSafeOptionalUrl(val), {
@@ -306,6 +330,7 @@ export async function POST(request: Request) {
           provider: z.enum(['DISABLED', 'FONNTE', 'WABLAS', 'WA_CLOUD']).default('DISABLED'),
           api_url: z
             .string()
+            .max(500, 'Endpoint URL terlalu panjang.')
             .optional()
             .nullable()
             .refine(

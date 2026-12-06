@@ -62,7 +62,7 @@ export function PresensiModals({
         title="Di Luar Radius Geofencing"
       >
         {outsideModal && (
-          <>
+          <div className="space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5 text-rose-600" />
@@ -91,11 +91,11 @@ export function PresensiModals({
               <strong>Ambil GPS Perangkat</strong> untuk memperbarui posisi Anda.
             </p>
 
-            <div className="flex flex-wrap justify-end gap-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setOutsideModal(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
               >
                 Tutup
               </button>
@@ -105,12 +105,12 @@ export function PresensiModals({
                   setOutsideModal(null);
                   captureBrowserGps(true);
                 }}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
               >
                 Perbarui GPS Sekarang
               </button>
             </div>
-          </>
+          </div>
         )}
       </AkademikModal>
 
@@ -164,13 +164,14 @@ export function PresensiModals({
                 type="button"
                 disabled={submitting}
                 onClick={() => setJtmAdjustModal(null)}
-                className="w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={submitting}
+                aria-busy={submitting}
                 onClick={async () => {
                   const raw = Number(jtmAdjustModal.approvedJtm);
                   const clampedApproved = Number.isFinite(raw)
@@ -225,7 +226,7 @@ export function PresensiModals({
                     setSubmitting(false);
                   }
                 }}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {jtmAdjustModal.approvedJtm < jtmAdjustModal.expectedJtm
@@ -288,6 +289,7 @@ export function PresensiModals({
               </label>
               <input
                 id="jtm-diff-reason-input"
+                maxLength={300}
                 placeholder="Contoh: Jam terakhir digantikan guru piket"
                 value={jtmDiffModal.reason}
                 onChange={(e) => setJtmDiffModal({ ...jtmDiffModal, reason: e.target.value })}
@@ -299,13 +301,14 @@ export function PresensiModals({
                 type="button"
                 disabled={submitting}
                 onClick={() => setJtmDiffModal(null)}
-                className="w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={submitting || !jtmDiffModal.recipientTeacherId}
+                aria-busy={submitting}
                 onClick={async () => {
                   if (submitting || !jtmDiffModal.recipientTeacherId) return;
                   setSubmitting(true);
@@ -343,7 +346,7 @@ export function PresensiModals({
                     setSubmitting(false);
                   }
                 }}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Konfirmasi &amp; Alokasikan Selisih

@@ -81,7 +81,14 @@ export async function GET(request: NextRequest) {
     .limit(200);
 
   if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-  return NextResponse.json({ inquiries: data || [] });
+  return NextResponse.json(
+    { inquiries: data || [] },
+    {
+      headers: {
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
 }
 
 export async function POST(request: NextRequest) {
