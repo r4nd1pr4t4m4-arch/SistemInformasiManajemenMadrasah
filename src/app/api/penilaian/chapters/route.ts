@@ -40,8 +40,11 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const subjectId = searchParams.get('subjectId');
   const gradeLevel = searchParams.get('gradeLevel');
-  if (!subjectId || !gradeLevel) {
-    return NextResponse.json({ error: 'subjectId dan gradeLevel wajib diisi.' }, { status: 400 });
+  if (!subjectId || !gradeLevel || !z.string().uuid().safeParse(subjectId).success) {
+    return NextResponse.json(
+      { error: 'subjectId (UUID) dan gradeLevel wajib diisi dengan valid.' },
+      { status: 400 }
+    );
   }
 
   const canRead =
@@ -70,7 +73,10 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Gagal memuat daftar BAB.' }, { status: 500 });
   }
 
-  return NextResponse.json({ chapters: chapters || [] });
+  return NextResponse.json(
+    { chapters: chapters || [] },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }
 
 export async function POST(request: Request) {

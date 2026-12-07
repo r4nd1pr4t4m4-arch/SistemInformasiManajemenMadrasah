@@ -85,7 +85,16 @@ export async function GET(request: Request) {
   const chapterId = searchParams.get('chapterId');
 
   const VALID_TYPES = new Set(['FORMATIF', 'SUMATIF', 'PRAKTIK', 'STS', 'SAS']);
-  if (!subjectId || !classroomId || !type || !VALID_TYPES.has(type)) {
+  const uuidSchema = z.string().uuid();
+  if (
+    !subjectId ||
+    !classroomId ||
+    !type ||
+    !VALID_TYPES.has(type) ||
+    !uuidSchema.safeParse(subjectId).success ||
+    !uuidSchema.safeParse(classroomId).success ||
+    (chapterId && !uuidSchema.safeParse(chapterId).success)
+  ) {
     return NextResponse.json(
       { error: 'Parameter subjectId, classroomId, dan type (FORMATIF/SUMATIF/PRAKTIK/STS/SAS) wajib valid.' },
       { status: 400 }

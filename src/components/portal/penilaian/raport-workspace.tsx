@@ -1,8 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseDecimalInput } from '@/lib/validation/decimal';
 import { DecimalInput } from '@/components/ui/decimal-input';
+import { SessionExpiredModal } from '@/components/ui/state-views';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   AlertTriangle,
   Award,
@@ -49,16 +51,25 @@ interface RaportRow {
 
 interface RaportWorkspaceProps {
   subjectId: string;
+  initialClassroomId?: string | null;
   classrooms: TaughtClassroomSummary[];
+  onDirtyChange?: (dirty: boolean) => void;
+  onAuthError?: (status: 401 | 403, message?: string) => void;
 }
 
-export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps) {
+export function RaportWorkspace({
+  subjectId,
+  initialClassroomId = null,
+  classrooms,
+  onDirtyChange,
+  onAuthError,
+}: RaportWorkspaceProps) {
   const { toast, showToast, dismissToast } = useAkademikToast();
 
   const sortedClassrooms = useMemo(() => sortClassroomsAsc(classrooms), [classrooms]);
 
   const [selectedClassroomId, setSelectedClassroomId] = useState<string>(
-    sortedClassrooms[0]?.id || ''
+    initialClassroomId || sortedClassrooms[0]?.id || ''
   );
   const effectiveClassroomId = sortedClassrooms.some((c) => c.id === selectedClassroomId)
     ? selectedClassroomId
@@ -66,8 +77,13 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [studentSearch, setStudentSearch] = useState('');
+
+  const fetchControllerRef = useRef<AbortController | null>(null);
+  const savingRef = useRef(false);
 
   const [academicYear, setAcademicYear] = useState<{ name: string; semester: string } | null>(null);
   const [subjectInfo, setSubjectInfo] = useState<{ code: string; name: string } | null>(null);
@@ -96,6 +112,26 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
   const [rows, setRows] = useState<RaportRow[]>([]);
   const [confirmSwitchClassroomId, setConfirmSwitchClassroomId] = useState<string | null>(null);
 
+  const handleHttpAuthStatus = useCallback(
+    (status: number, message?: string): boolean => {
+      if (status === 401) {
+        clearPortalSessionCache();
+        if (onAuthError) {
+          onAuthError(401, message);
+        } else {
+          setSessionExpired(true);
+        }
+        return true;
+      }
+      if (status === 403 && onAuthError) {
+        onAuthError(403, message);
+        return true;
+      }
+      return false;
+    },
+    [onAuthError]
+  );
+
   const applyRaportData = useCallback((data: Record<string, unknown>) => {
     setAcademicYear(data.academicYear as { name: string; semester: string } | null);
     setSubjectInfo(data.subject as { code: string; name: string } | null);
@@ -121,58 +157,73 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
     setRows((data.rows as RaportRow[]) || []);
   }, []);
 
+  const runRaportFetch = useCallback(
+    async (controller: AbortController) => {
+      if (!effectiveClassroomId) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const params = new URLSearchParams({
+          subjectId,
+          classroomId: effectiveClassroomId,
+        });
+        const res = await fetch(`/api/penilaian/raport?${params.toString()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          const errMsg = typeof data.error === 'string' ? data.error : 'Gagal memuat data raport.';
+          if (handleHttpAuthStatus(res.status, errMsg)) {
+            setError(errMsg);
+            return;
+          }
+          throw new Error(errMsg);
+        }
+        setError(null);
+        applyRaportData(data);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [subjectId, effectiveClassroomId, applyRaportData, handleHttpAuthStatus]
+  );
+
   const loadRaport = useCallback(async () => {
     if (!effectiveClassroomId) {
       setLoading(false);
       return;
     }
+    fetchControllerRef.current?.abort();
+    const controller = new AbortController();
+    fetchControllerRef.current = controller;
+
     setLoading(true);
     setError(null);
-    try {
-      const params = new URLSearchParams({
-        subjectId,
-        classroomId: effectiveClassroomId,
-      });
-      const res = await fetch(`/api/penilaian/raport?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memuat data raport.');
-      applyRaportData(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
-    } finally {
-      setLoading(false);
-    }
-  }, [subjectId, effectiveClassroomId, applyRaportData]);
+    await runRaportFetch(controller);
+  }, [effectiveClassroomId, runRaportFetch]);
 
   useEffect(() => {
     if (!effectiveClassroomId) return;
-    let active = true;
-    const params = new URLSearchParams({
-      subjectId,
-      classroomId: effectiveClassroomId,
+    fetchControllerRef.current?.abort();
+    const controller = new AbortController();
+    fetchControllerRef.current = controller;
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        return runRaportFetch(controller);
+      }
     });
-    fetch(`/api/penilaian/raport?${params.toString()}`)
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Gagal memuat data raport.');
-        return data;
-      })
-      .then((data) => {
-        if (!active) return;
-        setError(null);
-        applyRaportData(data);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [subjectId, effectiveClassroomId, applyRaportData]);
+  }, [effectiveClassroomId, runRaportFetch]);
 
   const parsedWeights: RaportWeights = useMemo(
     () => ({
@@ -212,6 +263,16 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
         (hasPraktik && weightsInput.weight_praktik !== initialWeightsInput.weight_praktik)),
     [canEdit, weightsInput, initialWeightsInput, hasPraktik]
   );
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedWeights);
+  }, [hasUnsavedWeights, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   // Live preview of raport scores when weights are edited
   const computedRows = useMemo(() => {
@@ -255,10 +316,12 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
   }, [computedRows, kkm.minScore]);
 
   async function handleSaveWeights() {
+    if (!canEdit || savingRef.current || loading) return;
     if (weightError) {
       showToast('error', weightError);
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
       const res = await fetch('/api/penilaian/raport', {
@@ -270,14 +333,31 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
           ...parsedWeights,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menyimpan bobot raport.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menyimpan bobot raport.';
+        handleHttpAuthStatus(res.status, errMsg);
+        throw new Error(errMsg);
+      }
       showToast('success', 'Bobot nilai raport berhasil disimpan dan diterapkan.');
       await loadRaport();
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal menyimpan bobot raport.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
+    }
+  }
+
+  async function handleExportPdf() {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportAssessmentToPdf(buildExportData());
+    } catch {
+      showToast('error', 'Gagal mengekspor dokumen PDF. Silakan coba lagi.');
+    } finally {
+      setExportingPdf(false);
     }
   }
 
@@ -402,19 +482,26 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => exportAssessmentToPdf(buildExportData())}
-              disabled={loading || computedRows.length === 0}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold transition disabled:opacity-50"
+              aria-busy={exportingPdf || undefined}
+              onClick={() => {
+                void handleExportPdf();
+              }}
+              disabled={loading || exportingPdf || computedRows.length === 0}
+              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <FileText className="w-3.5 h-3.5" />
-              <span>PDF</span>
+              {exportingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileText className="w-3.5 h-3.5" />
+              )}
+              <span>{exportingPdf ? 'Mengekspor...' : 'PDF'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => exportAssessmentToXlsx(buildExportData())}
               disabled={loading || computedRows.length === 0}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold transition disabled:opacity-50"
+              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>XLSX</span>
@@ -553,7 +640,7 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
                     type="button"
                     onClick={() => setStudentSearch('')}
                     aria-label="Hapus pencarian"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 hover:bg-slate-100"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -654,7 +741,7 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
                     <tr>
                       <th className="px-4 py-3 font-bold w-10">No</th>
                       <th className="px-4 py-3 font-bold min-w-[90px]">NIS</th>
-                      <th className="sticky left-0 z-10 bg-slate-50 px-4 py-3 font-bold min-w-[200px]">
+                      <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200/80 px-4 py-3 font-bold min-w-[200px]">
                         Nama Siswa
                       </th>
                       <th className="px-3 py-3 font-bold text-center">
@@ -685,12 +772,12 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
                       const isComplete = r.raportScore !== null;
                       const isPassed = isComplete && r.raportScore! >= kkm.minScore;
                       return (
-                        <tr key={r.student_id} className="hover:bg-slate-50/70">
+                        <tr key={r.student_id} className="group hover:bg-slate-50/70">
                           <td className="px-4 py-2.5 text-slate-500">{idx + 1}</td>
                           <td className="px-4 py-2.5 text-slate-600 font-mono">
                             {r.nis || '-'}
                           </td>
-                          <td className="sticky left-0 z-10 bg-white px-4 py-2.5 font-semibold text-slate-900">
+                          <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100 px-4 py-2.5 font-semibold text-slate-900">
                             {r.full_name}
                           </td>
                           <td className="px-3 py-2.5 text-center font-medium">
@@ -759,6 +846,15 @@ export function RaportWorkspace({ subjectId, classrooms }: RaportWorkspaceProps)
         }}
         onCancel={() => setConfirmSwitchClassroomId(null)}
       />
+
+      {!onAuthError && (
+        <SessionExpiredModal
+          open={sessionExpired}
+          loginHref={`/login?next=${encodeURIComponent(
+            typeof window !== 'undefined' ? window.location.pathname : '/portal'
+          )}`}
+        />
+      )}
     </div>
   );
 }

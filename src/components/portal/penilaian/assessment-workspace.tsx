@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import {
   AkademikErrorBanner,
@@ -9,6 +9,8 @@ import {
   useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
 import { PenilaianConfirmModal } from '@/components/portal/penilaian/confirm-modal';
+import { SessionExpiredModal } from '@/components/ui/state-views';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   formatChapterLabel,
   sortClassroomsAsc,
@@ -53,6 +55,9 @@ export function AssessmentWorkspace({
   initialClassroomId = null,
   classrooms,
   onChaptersChanged,
+  syncUrlParams = true,
+  onDirtyChange,
+  onAuthError,
 }: AssessmentWorkspaceProps) {
   const { toast, showToast, dismissToast } = useAkademikToast();
 
@@ -70,8 +75,18 @@ export function AssessmentWorkspace({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [mutatingMeta, setMutatingMeta] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [studentSearch, setStudentSearch] = useState('');
+
+  const fetchControllerRef = useRef<AbortController | null>(null);
+  const mutatingRef = useRef(false);
+  const savingRef = useRef(false);
+  const lastSyncedUrlRef = useRef<{ chapterId: string | null; classroomId: string | null }>({
+    chapterId: initialChapterId,
+    classroomId: initialClassroomId,
+  });
 
   const [academicYear, setAcademicYear] = useState<AcademicYearInfo | null>(null);
   const [subjectInfo, setSubjectInfo] = useState<SubjectInfo | null>(null);
@@ -118,6 +133,26 @@ export function AssessmentWorkspace({
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null);
 
   const isExam = type === 'STS' || type === 'SAS';
+
+  const handleHttpAuthStatus = useCallback(
+    (status: number, message?: string): boolean => {
+      if (status === 401) {
+        clearPortalSessionCache();
+        if (onAuthError) {
+          onAuthError(401, message);
+        } else {
+          setSessionExpired(true);
+        }
+        return true;
+      }
+      if (status === 403 && onAuthError) {
+        onAuthError(403, message);
+        return true;
+      }
+      return false;
+    },
+    [onAuthError]
+  );
 
   const applyWorkspaceData = useCallback((data: Record<string, unknown>) => {
     setAcademicYear(data.academicYear as AcademicYearInfo | null);
@@ -168,11 +203,16 @@ export function AssessmentWorkspace({
       const resolvedClassroomId = (data.classroom as ClassroomInfo | null)?.id || effectiveClassroomId;
       setSelectedChapterId((prev) => (prev === resolvedChapterId ? prev : resolvedChapterId));
       if (
+        syncUrlParams &&
         type === 'FORMATIF' &&
         typeof window !== 'undefined' &&
         resolvedClassroomId &&
         resolvedChapterId
       ) {
+        lastSyncedUrlRef.current = {
+          chapterId: resolvedChapterId,
+          classroomId: resolvedClassroomId,
+        };
         const currentUrl = new URL(window.location.href);
         if (
           currentUrl.searchParams.get('chapterId') !== resolvedChapterId ||
@@ -196,70 +236,112 @@ export function AssessmentWorkspace({
       setColumnScoresMap(map);
       setInitialColumnScoresMap(map);
     }
-  }, [type, effectiveClassroomId]);
+  }, [type, effectiveClassroomId, syncUrlParams]);
+
+  const runWorkspaceFetch = useCallback(
+    async (controller: AbortController) => {
+      if (!effectiveClassroomId) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const params = new URLSearchParams({
+          subjectId,
+          classroomId: effectiveClassroomId,
+          type,
+        });
+        if (type === 'FORMATIF' && selectedChapterId) {
+          params.set('chapterId', selectedChapterId);
+        }
+        const res = await fetch(`/api/penilaian/scores?${params.toString()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          const errMsg =
+            typeof data.error === 'string' ? data.error : 'Gagal memuat data penilaian.';
+          if (handleHttpAuthStatus(res.status, errMsg)) {
+            setError(errMsg);
+            return;
+          }
+          throw new Error(errMsg);
+        }
+        setError(null);
+        applyWorkspaceData(data);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [subjectId, effectiveClassroomId, type, selectedChapterId, applyWorkspaceData, handleHttpAuthStatus]
+  );
 
   const loadWorkspace = useCallback(async () => {
     if (!effectiveClassroomId) {
       setLoading(false);
       return;
     }
+    fetchControllerRef.current?.abort();
+    const controller = new AbortController();
+    fetchControllerRef.current = controller;
+
     setLoading(true);
     setError(null);
-    try {
-      const params = new URLSearchParams({
-        subjectId,
-        classroomId: effectiveClassroomId,
-        type,
-      });
-      if (type === 'FORMATIF' && selectedChapterId) {
-        params.set('chapterId', selectedChapterId);
-      }
-      const res = await fetch(`/api/penilaian/scores?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal memuat data penilaian.');
-      }
-      applyWorkspaceData(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
-    } finally {
-      setLoading(false);
-    }
-  }, [subjectId, effectiveClassroomId, type, selectedChapterId, applyWorkspaceData]);
+    await runWorkspaceFetch(controller);
+  }, [effectiveClassroomId, runWorkspaceFetch]);
 
   useEffect(() => {
     if (!effectiveClassroomId) return;
-    let active = true;
-    const params = new URLSearchParams({
-      subjectId,
-      classroomId: effectiveClassroomId,
-      type,
+    fetchControllerRef.current?.abort();
+    const controller = new AbortController();
+    fetchControllerRef.current = controller;
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        return runWorkspaceFetch(controller);
+      }
     });
-    if (type === 'FORMATIF' && selectedChapterId) {
-      params.set('chapterId', selectedChapterId);
-    }
-    fetch(`/api/penilaian/scores?${params.toString()}`)
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Gagal memuat data penilaian.');
-        return data;
-      })
-      .then((data) => {
-        if (!active) return;
-        setError(null);
-        applyWorkspaceData(data);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    return () => {
+      controller.abort();
+    };
+  }, [effectiveClassroomId, runWorkspaceFetch]);
+
+  // Sinkronkan navigasi sidebar (query ?chapterId=&classroomId=) tanpa remount komponen
+  useEffect(() => {
+    if (!syncUrlParams || type !== 'FORMATIF') return;
+    const prevSynced = lastSyncedUrlRef.current;
+    const chapterChanged = Boolean(initialChapterId && initialChapterId !== prevSynced.chapterId);
+    const classroomChanged = Boolean(
+      initialClassroomId &&
+        initialClassroomId !== prevSynced.classroomId &&
+        sortedClassrooms.some((c) => c.id === initialClassroomId)
+    );
+    if (!chapterChanged && !classroomChanged) return;
+
+    lastSyncedUrlRef.current = {
+      chapterId: initialChapterId,
+      classroomId: initialClassroomId,
+    };
+
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (classroomChanged && initialClassroomId) {
+        setSelectedClassroomId(initialClassroomId);
+      }
+      if (chapterChanged && initialChapterId) {
+        setSelectedChapterId(initialChapterId);
+      }
+    });
     return () => {
       active = false;
     };
-  }, [subjectId, effectiveClassroomId, type, selectedChapterId, applyWorkspaceData]);
+  }, [syncUrlParams, type, initialChapterId, initialClassroomId, sortedClassrooms]);
 
   const hasUnsavedChanges = useMemo(() => {
     if (!canEdit) return false;
@@ -308,6 +390,16 @@ export function AssessmentWorkspace({
     initialExamConfig,
   ]);
 
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedChanges);
+  }, [hasUnsavedChanges, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     if (!q) return students;
@@ -336,7 +428,6 @@ export function AssessmentWorkspace({
       return;
     }
     setConfirmModal({
-      open: true,
       title: 'Perubahan Nilai Belum Disimpan',
       description: `Anda memiliki perubahan nilai yang belum disimpan sebelum ${actionLabel}.`,
       details: [
@@ -353,7 +444,8 @@ export function AssessmentWorkspace({
   }
 
   async function executeAddChapter() {
-    if (!classroomInfo || mutatingMeta) return;
+    if (!canEdit || !classroomInfo || mutatingRef.current) return;
+    mutatingRef.current = true;
     setMutatingMeta(true);
     try {
       const res = await fetch('/api/penilaian/chapters', {
@@ -365,8 +457,12 @@ export function AssessmentWorkspace({
           title: newChapterTitle.trim() || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menambah BAB.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menambah BAB.';
+        handleHttpAuthStatus(res.status, errMsg);
+        throw new Error(errMsg);
+      }
       setNewChapterTitle('');
       setShowChapterForm(false);
       setSelectedChapterId(data.chapter.id);
@@ -379,17 +475,19 @@ export function AssessmentWorkspace({
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal menambah BAB.');
     } finally {
+      mutatingRef.current = false;
       setMutatingMeta(false);
     }
   }
 
   function handleAddChapter() {
-    if (!classroomInfo || mutatingMeta) return;
+    if (!canEdit || !classroomInfo || mutatingRef.current) return;
     runWithDirtyCheck('menambah BAB baru', executeAddChapter);
   }
 
-  async function handleUpdateChapter(id: string) {
-    if (mutatingMeta) return;
+  async function executeUpdateChapter(id: string) {
+    if (!canEdit || mutatingRef.current) return;
+    mutatingRef.current = true;
     setMutatingMeta(true);
     try {
       const res = await fetch('/api/penilaian/chapters', {
@@ -400,8 +498,12 @@ export function AssessmentWorkspace({
           title: editingChapterTitle.trim() || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memperbarui BAB.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = typeof data.error === 'string' ? data.error : 'Gagal memperbarui BAB.';
+        handleHttpAuthStatus(res.status, errMsg);
+        throw new Error(errMsg);
+      }
       setEditingChapterId(null);
       showToast('success', 'Judul BAB berhasil diperbarui.');
       onChaptersChanged?.();
@@ -409,15 +511,20 @@ export function AssessmentWorkspace({
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal memperbarui BAB.');
     } finally {
+      mutatingRef.current = false;
       setMutatingMeta(false);
     }
   }
 
+  function handleUpdateChapter(id: string) {
+    if (!canEdit || mutatingRef.current) return;
+    runWithDirtyCheck('memperbarui judul BAB', () => executeUpdateChapter(id));
+  }
+
   function handleDeleteChapter(ch: ChapterRow) {
-    if (mutatingMeta) return;
+    if (!canEdit || mutatingRef.current) return;
     const label = formatChapterLabel(ch.chapter_number, ch.title);
     setConfirmModal({
-      open: true,
       title: `Hapus ${label}?`,
       description:
         'Tindakan ini akan menghapus BAB beserta seluruh kolom TP dan nilai siswa di dalamnya secara permanen.',
@@ -428,13 +535,19 @@ export function AssessmentWorkspace({
       variant: 'danger',
       confirmLabel: 'Ya, Hapus BAB',
       onConfirm: async () => {
+        if (!canEdit || mutatingRef.current) return;
+        mutatingRef.current = true;
         setMutatingMeta(true);
         try {
           const res = await fetch(`/api/penilaian/chapters?id=${encodeURIComponent(ch.id)}`, {
             method: 'DELETE',
           });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'Gagal menghapus BAB.');
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menghapus BAB.';
+            handleHttpAuthStatus(res.status, errMsg);
+            throw new Error(errMsg);
+          }
           setConfirmModal(null);
           if (selectedChapterId === ch.id) setSelectedChapterId(null);
           showToast('success', `${label} berhasil dihapus.`);
@@ -443,6 +556,7 @@ export function AssessmentWorkspace({
         } catch (err) {
           showToast('error', err instanceof Error ? err.message : 'Gagal menghapus BAB.');
         } finally {
+          mutatingRef.current = false;
           setMutatingMeta(false);
         }
       },
@@ -450,7 +564,8 @@ export function AssessmentWorkspace({
   }
 
   async function executeAddColumn() {
-    if (!classroomInfo || isExam || mutatingMeta) return;
+    if (!canEdit || !classroomInfo || isExam || mutatingRef.current) return;
+    mutatingRef.current = true;
     setMutatingMeta(true);
     try {
       const res = await fetch('/api/penilaian/columns', {
@@ -465,8 +580,12 @@ export function AssessmentWorkspace({
           label: newColNamingMode === 'CUSTOM' ? newColLabel.trim() : undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal menambah kolom.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menambah kolom.';
+        handleHttpAuthStatus(res.status, errMsg);
+        throw new Error(errMsg);
+      }
       setNewColLabel('');
       setNewColNamingMode('AUTO');
       setShowAddColumn(false);
@@ -475,12 +594,13 @@ export function AssessmentWorkspace({
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal menambah kolom.');
     } finally {
+      mutatingRef.current = false;
       setMutatingMeta(false);
     }
   }
 
   function handleAddColumn() {
-    if (!classroomInfo || isExam || mutatingMeta) return;
+    if (!canEdit || !classroomInfo || isExam || mutatingRef.current) return;
     if (type === 'FORMATIF' && !selectedChapterId) {
       showToast('error', 'Buat atau pilih BAB terlebih dahulu.');
       return;
@@ -493,7 +613,8 @@ export function AssessmentWorkspace({
   }
 
   async function executeUpdateColumn(id: string) {
-    if (mutatingMeta) return;
+    if (!canEdit || mutatingRef.current) return;
+    mutatingRef.current = true;
     setMutatingMeta(true);
     try {
       const res = await fetch('/api/penilaian/columns', {
@@ -505,20 +626,25 @@ export function AssessmentWorkspace({
           label: editingColMode === 'CUSTOM' ? editingColLabel.trim() : undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memperbarui kolom.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = typeof data.error === 'string' ? data.error : 'Gagal memperbarui kolom.';
+        handleHttpAuthStatus(res.status, errMsg);
+        throw new Error(errMsg);
+      }
       setEditingColId(null);
       showToast('success', 'Nama kolom diperbarui.');
       await loadWorkspace();
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal memperbarui kolom.');
     } finally {
+      mutatingRef.current = false;
       setMutatingMeta(false);
     }
   }
 
   function handleUpdateColumn(id: string) {
-    if (mutatingMeta) return;
+    if (!canEdit || mutatingRef.current) return;
     if (editingColMode === 'CUSTOM' && !editingColLabel.trim()) {
       showToast('error', 'Nama kolom custom tidak boleh kosong.');
       return;
@@ -527,9 +653,8 @@ export function AssessmentWorkspace({
   }
 
   function handleDeleteColumn(id: string, label: string) {
-    if (mutatingMeta) return;
+    if (!canEdit || mutatingRef.current) return;
     setConfirmModal({
-      open: true,
       title: `Hapus Kolom "${label}"?`,
       description:
         'Kolom penilaian beserta seluruh nilai siswa pada kolom ini akan dihapus permanen.',
@@ -542,13 +667,19 @@ export function AssessmentWorkspace({
       variant: 'danger',
       confirmLabel: 'Ya, Hapus Kolom',
       onConfirm: async () => {
+        if (!canEdit || mutatingRef.current) return;
+        mutatingRef.current = true;
         setMutatingMeta(true);
         try {
           const res = await fetch(`/api/penilaian/columns?id=${encodeURIComponent(id)}`, {
             method: 'DELETE',
           });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'Gagal menghapus kolom.');
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menghapus kolom.';
+            handleHttpAuthStatus(res.status, errMsg);
+            throw new Error(errMsg);
+          }
           setConfirmModal(null);
           if (editingColId === id) setEditingColId(null);
           showToast('success', `Kolom "${label}" dihapus.`);
@@ -556,6 +687,7 @@ export function AssessmentWorkspace({
         } catch (err) {
           showToast('error', err instanceof Error ? err.message : 'Gagal menghapus kolom.');
         } finally {
+          mutatingRef.current = false;
           setMutatingMeta(false);
         }
       },
@@ -563,10 +695,12 @@ export function AssessmentWorkspace({
   }
 
   async function handleSaveScores() {
+    if (!canEdit || savingRef.current || loading) return;
     if (validationErrors.length > 0) {
       showToast('error', validationErrors[0]);
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
       if (!isExam) {
@@ -593,8 +727,12 @@ export function AssessmentWorkspace({
             scores: scoresPayload,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Gagal menyimpan nilai.');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menyimpan nilai.';
+          handleHttpAuthStatus(res.status, errMsg);
+          throw new Error(errMsg);
+        }
       } else {
         const scoresPayload = students.map((st) => {
           const row = examScoresMap[st.id] || EMPTY_EXAM_ROW;
@@ -618,15 +756,32 @@ export function AssessmentWorkspace({
             scores: scoresPayload,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Gagal menyimpan nilai ujian.');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menyimpan nilai ujian.';
+          handleHttpAuthStatus(res.status, errMsg);
+          throw new Error(errMsg);
+        }
       }
       showToast('success', 'Nilai berhasil disimpan.');
       await loadWorkspace();
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal menyimpan nilai.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
+    }
+  }
+
+  async function handleExportPdf() {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportAssessmentToPdf(getExportData());
+    } catch {
+      showToast('error', 'Gagal mengekspor dokumen PDF. Silakan coba lagi.');
+    } finally {
+      setExportingPdf(false);
     }
   }
 
@@ -680,6 +835,7 @@ export function AssessmentWorkspace({
         sortedClassrooms={sortedClassrooms}
         loading={loading}
         saving={saving}
+        exportingPdf={exportingPdf}
         studentsCount={students.length}
         columnsCount={columns.length}
         validationErrorCount={validationErrors.length}
@@ -687,13 +843,17 @@ export function AssessmentWorkspace({
           runWithDirtyCheck('berpindah kelas', () => {
             setLoading(true);
             setSelectedChapterId(null);
+            setShowChapterForm(false);
+            setEditingChapterId(null);
             setEditingColId(null);
             setShowAddColumn(false);
             setStudentSearch('');
             setSelectedClassroomId(nextClassroomId);
           });
         }}
-        onExportPdf={() => exportAssessmentToPdf(getExportData())}
+        onExportPdf={() => {
+          void handleExportPdf();
+        }}
         onExportXlsx={() => exportAssessmentToXlsx(getExportData())}
         onSaveScores={handleSaveScores}
       />
@@ -713,18 +873,37 @@ export function AssessmentWorkspace({
             if (chapterId === selectedChapterId) return;
             runWithDirtyCheck('berpindah BAB', () => {
               setLoading(true);
+              setShowChapterForm(false);
+              setEditingChapterId(null);
+              setEditingColId(null);
+              setShowAddColumn(false);
               setSelectedChapterId(chapterId);
             });
           }}
-          onToggleChapterForm={() => setShowChapterForm((v) => !v)}
-          onCloseChapterForm={() => setShowChapterForm(false)}
+          onToggleChapterForm={() => {
+            setEditingChapterId(null);
+            setEditingChapterTitle('');
+            setShowChapterForm((v) => {
+              if (v) setNewChapterTitle('');
+              return !v;
+            });
+          }}
+          onCloseChapterForm={() => {
+            setShowChapterForm(false);
+            setNewChapterTitle('');
+          }}
           onNewChapterTitleChange={setNewChapterTitle}
           onAddChapter={handleAddChapter}
           onStartEditChapter={(ch) => {
+            setShowChapterForm(false);
+            setNewChapterTitle('');
             setEditingChapterId(ch.id);
             setEditingChapterTitle(ch.title || '');
           }}
-          onCancelEditChapter={() => setEditingChapterId(null)}
+          onCancelEditChapter={() => {
+            setEditingChapterId(null);
+            setEditingChapterTitle('');
+          }}
           onEditingChapterTitleChange={setEditingChapterTitle}
           onUpdateChapter={handleUpdateChapter}
           onDeleteChapter={handleDeleteChapter}
@@ -742,15 +921,32 @@ export function AssessmentWorkspace({
           editingColId={editingColId}
           editingColMode={editingColMode}
           editingColLabel={editingColLabel}
-          onToggleAddColumn={() => setShowAddColumn((v) => !v)}
-          onCloseAddColumn={() => setShowAddColumn(false)}
+          onToggleAddColumn={() => {
+            setEditingColId(null);
+            setEditingColLabel('');
+            setShowAddColumn((v) => {
+              if (v) {
+                setNewColLabel('');
+                setNewColNamingMode('AUTO');
+              }
+              return !v;
+            });
+          }}
+          onCloseAddColumn={() => {
+            setShowAddColumn(false);
+            setNewColLabel('');
+            setNewColNamingMode('AUTO');
+          }}
           onNewColNamingModeChange={setNewColNamingMode}
           onNewColLabelChange={setNewColLabel}
           onAddColumn={handleAddColumn}
           onEditingColModeChange={setEditingColMode}
           onEditingColLabelChange={setEditingColLabel}
           onUpdateColumn={handleUpdateColumn}
-          onCancelEditColumn={() => setEditingColId(null)}
+          onCancelEditColumn={() => {
+            setEditingColId(null);
+            setEditingColLabel('');
+          }}
         />
       )}
 
@@ -799,6 +995,9 @@ export function AssessmentWorkspace({
             setColumnScoresMap((prev) => ({ ...prev, [key]: value }))
           }
           onStartEditColumn={(col) => {
+            setShowAddColumn(false);
+            setNewColLabel('');
+            setNewColNamingMode('AUTO');
             setEditingColId(col.id);
             setEditingColMode(col.naming_mode);
             setEditingColLabel(col.label);
@@ -824,7 +1023,7 @@ export function AssessmentWorkspace({
 
       {confirmModal && (
         <PenilaianConfirmModal
-          open={confirmModal.open}
+          open
           title={confirmModal.title}
           description={confirmModal.description}
           details={confirmModal.details}
@@ -835,6 +1034,15 @@ export function AssessmentWorkspace({
           onCancel={() => {
             if (!mutatingMeta) setConfirmModal(null);
           }}
+        />
+      )}
+
+      {!onAuthError && (
+        <SessionExpiredModal
+          open={sessionExpired}
+          loginHref={`/login?next=${encodeURIComponent(
+            typeof window !== 'undefined' ? window.location.pathname : '/portal'
+          )}`}
         />
       )}
     </div>

@@ -39,6 +39,7 @@ interface AssessmentHeaderProps {
   sortedClassrooms: TaughtClassroomSummary[];
   loading: boolean;
   saving: boolean;
+  exportingPdf?: boolean;
   studentsCount: number;
   columnsCount: number;
   validationErrorCount: number;
@@ -60,6 +61,7 @@ export function AssessmentHeader({
   sortedClassrooms,
   loading,
   saving,
+  exportingPdf = false,
   studentsCount,
   columnsCount,
   validationErrorCount,
@@ -131,19 +133,24 @@ export function AssessmentHeader({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            aria-busy={exportingPdf || undefined}
             onClick={onExportPdf}
-            disabled={loading || studentsCount === 0 || (!isExam && columnsCount === 0)}
-            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={loading || exportingPdf || studentsCount === 0 || (!isExam && columnsCount === 0)}
+            className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <FileText className="w-3.5 h-3.5" />
-            <span>PDF</span>
+            {exportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileText className="w-3.5 h-3.5" />
+            )}
+            <span>{exportingPdf ? 'Mengekspor...' : 'PDF'}</span>
           </button>
 
           <button
             type="button"
             onClick={onExportXlsx}
             disabled={loading || studentsCount === 0 || (!isExam && columnsCount === 0)}
-            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>XLSX</span>
@@ -152,6 +159,7 @@ export function AssessmentHeader({
           {canEdit && (
             <button
               type="button"
+              aria-busy={saving || undefined}
               onClick={onSaveScores}
               disabled={
                 saving ||
@@ -160,7 +168,7 @@ export function AssessmentHeader({
                 validationErrorCount > 0 ||
                 (!isExam && columnsCount === 0)
               }
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {saving ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -229,11 +237,11 @@ export function ChapterManagementCard({
           {chapters.map((ch) => {
             const isSelected = ch.id === selectedChapterId;
             return (
-              <div key={ch.id} className="inline-flex items-center gap-1 max-w-full">
+              <div key={ch.id} className="inline-flex items-center gap-1 max-w-full min-w-0">
                 <button
                   type="button"
                   onClick={() => onSelectChapter(ch.id)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition text-left break-words ${
+                  className={`min-w-0 min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition text-left break-words ${
                     isSelected
                       ? 'bg-emerald-600 text-white shadow-xs'
                       : 'bg-white border border-slate-200 text-slate-700 hover:border-emerald-300'
@@ -249,7 +257,7 @@ export function ChapterManagementCard({
                       onClick={() => onStartEditChapter(ch)}
                       title="Edit judul BAB"
                       aria-label="Edit judul BAB"
-                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                      className="min-w-[36px] min-h-[36px] sm:min-w-[30px] sm:min-h-[30px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
@@ -259,7 +267,7 @@ export function ChapterManagementCard({
                       onClick={() => onDeleteChapter(ch)}
                       title="Hapus BAB"
                       aria-label="Hapus BAB"
-                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 disabled:opacity-50"
+                      className="min-w-[36px] min-h-[36px] sm:min-w-[30px] sm:min-h-[30px] inline-flex items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -287,65 +295,79 @@ export function ChapterManagementCard({
       </div>
 
       {showChapterForm && canEdit && (
-        <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onAddChapter();
+          }}
+          className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+        >
           <input
             type="text"
             value={newChapterTitle}
             onChange={(e) => onNewChapterTitleChange(e.target.value)}
+            aria-label="Judul tambahan BAB baru"
             placeholder="Judul tambahan BAB (opsional, misal: Interaksi Sosial)"
-            className="w-full sm:flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full sm:flex-1 min-w-0 min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
           <div className="flex items-center gap-2 shrink-0">
             <button
-              type="button"
+              type="submit"
               aria-busy={mutatingMeta || undefined}
               disabled={mutatingMeta}
-              onClick={onAddChapter}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 transition"
+              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 transition"
             >
               {mutatingMeta && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>Simpan BAB</span>
             </button>
             <button
               type="button"
+              disabled={mutatingMeta}
               onClick={onCloseChapterForm}
-              className="flex-1 sm:flex-initial px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition"
+              className="flex-1 sm:flex-initial min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition disabled:opacity-50"
             >
               Batal
             </button>
           </div>
-        </div>
+        </form>
       )}
 
       {editingChapterId && canEdit && (
-        <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onUpdateChapter(editingChapterId);
+          }}
+          className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+        >
           <input
             type="text"
             value={editingChapterTitle}
             onChange={(e) => onEditingChapterTitleChange(e.target.value)}
+            aria-label="Edit judul tambahan BAB"
             placeholder="Judul tambahan BAB (kosongkan jika hanya BAB X)"
-            className="w-full sm:flex-1 min-w-0 px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
+            className="w-full sm:flex-1 min-w-0 min-h-[38px] px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
           />
           <div className="flex items-center gap-2 shrink-0">
             <button
-              type="button"
+              type="submit"
               aria-busy={mutatingMeta || undefined}
               disabled={mutatingMeta}
-              onClick={() => onUpdateChapter(editingChapterId)}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50 transition"
+              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50 transition"
             >
               {mutatingMeta && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>Perbarui Judul</span>
             </button>
             <button
               type="button"
+              disabled={mutatingMeta}
               onClick={onCancelEditChapter}
-              className="flex-1 sm:flex-initial px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition"
+              className="flex-1 sm:flex-initial min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition disabled:opacity-50"
             >
               Batal
             </button>
           </div>
-        </div>
+        </form>
       )}
     </div>
   );
@@ -411,11 +433,18 @@ export function ColumnManagementCard({
       </div>
 
       {showAddColumn && (
-        <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onAddColumn();
+          }}
+          className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+        >
           <select
             value={newColNamingMode}
+            aria-label="Mode penamaan kolom baru"
             onChange={(e) => onNewColNamingModeChange(e.target.value as ColumnNamingMode)}
-            className="w-full sm:w-auto px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold"
+            className="w-full sm:w-auto min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="AUTO">Otomatis bernomor urut</option>
             <option value="CUSTOM">Buat nama custom</option>
@@ -425,6 +454,7 @@ export function ColumnManagementCard({
               type="text"
               value={newColLabel}
               onChange={(e) => onNewColLabelChange(e.target.value)}
+              aria-label="Nama kolom penilaian custom"
               placeholder={
                 type === 'PRAKTIK'
                   ? 'Misal: Praktik - Membaca'
@@ -432,37 +462,44 @@ export function ColumnManagementCard({
                     ? 'Misal: LM - Ekonomi'
                     : 'Misal: TP - Diskusi'
               }
-              className="w-full sm:flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+              className="w-full sm:flex-1 min-w-0 min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           )}
           <div className="flex items-center gap-2 shrink-0">
             <button
-              type="button"
+              type="submit"
               aria-busy={mutatingMeta || undefined}
               disabled={mutatingMeta}
-              onClick={onAddColumn}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 transition"
+              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 transition"
             >
               {mutatingMeta && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>Tambahkan</span>
             </button>
             <button
               type="button"
+              disabled={mutatingMeta}
               onClick={onCloseAddColumn}
-              className="flex-1 sm:flex-initial px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition"
+              className="flex-1 sm:flex-initial min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition disabled:opacity-50"
             >
               Batal
             </button>
           </div>
-        </div>
+        </form>
       )}
 
       {editingColId && (
-        <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onUpdateColumn(editingColId);
+          }}
+          className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+        >
           <select
             value={editingColMode}
+            aria-label="Mode penamaan kolom"
             onChange={(e) => onEditingColModeChange(e.target.value as ColumnNamingMode)}
-            className="w-full sm:w-auto px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs font-semibold"
+            className="w-full sm:w-auto min-h-[38px] px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
           >
             <option value="AUTO">Otomatis bernomor urut</option>
             <option value="CUSTOM">Nama custom</option>
@@ -472,29 +509,30 @@ export function ColumnManagementCard({
               type="text"
               value={editingColLabel}
               onChange={(e) => onEditingColLabelChange(e.target.value)}
-              className="w-full sm:flex-1 min-w-0 px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs"
+              aria-label="Edit nama kolom custom"
+              className="w-full sm:flex-1 min-w-0 min-h-[38px] px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
             />
           )}
           <div className="flex items-center gap-2 shrink-0">
             <button
-              type="button"
+              type="submit"
               aria-busy={mutatingMeta || undefined}
               disabled={mutatingMeta}
-              onClick={() => onUpdateColumn(editingColId)}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50 transition"
+              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50 transition"
             >
               {mutatingMeta && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>Simpan Nama</span>
             </button>
             <button
               type="button"
+              disabled={mutatingMeta}
               onClick={onCancelEditColumn}
-              className="flex-1 sm:flex-initial px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition"
+              className="flex-1 sm:flex-initial min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 transition disabled:opacity-50"
             >
               Batal
             </button>
           </div>
-        </div>
+        </form>
       )}
     </div>
   );
@@ -530,7 +568,7 @@ export function StudentSearchBar({
             type="button"
             onClick={() => onChange('')}
             aria-label="Hapus pencarian"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 hover:bg-slate-100"
           >
             <X className="w-3.5 h-3.5" />
           </button>

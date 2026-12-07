@@ -94,17 +94,17 @@ export function ColumnScoreSection({
                                     type="button"
                                     onClick={() => onStartEditColumn(col)}
                                     aria-label={`Ubah ${col.label}`}
-                                    className="p-0.5 text-slate-400 hover:text-slate-600"
+                                    className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
                                   >
-                                    <Pencil className="w-2.5 h-2.5" />
+                                    <Pencil className="w-3.5 h-3.5" />
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => onDeleteColumn(col.id, col.label)}
                                     aria-label={`Hapus ${col.label}`}
-                                    className="p-0.5 text-rose-400 hover:text-rose-600"
+                                    className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-rose-400 hover:text-rose-600 hover:bg-rose-50"
                                   >
-                                    <Trash2 className="w-2.5 h-2.5" />
+                                    <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </span>
                               )}
@@ -137,7 +137,7 @@ export function ColumnScoreSection({
                 <tr>
                   <th className="px-4 py-3 font-bold w-10">No</th>
                   <th className="px-4 py-3 font-bold min-w-[90px]">NIS</th>
-                  <th className="sticky left-0 z-10 bg-slate-50 px-4 py-3 font-bold min-w-[200px]">
+                  <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200/80 px-4 py-3 font-bold min-w-[200px]">
                     Nama Siswa
                   </th>
 
@@ -182,12 +182,12 @@ export function ColumnScoreSection({
                   const avg = computeAverageScore(rowNums);
 
                   return (
-                    <tr key={st.id} className="hover:bg-slate-50/70">
+                    <tr key={st.id} className="group hover:bg-slate-50/70">
                       <td className="px-4 py-2.5 text-slate-500">{idx + 1}</td>
                       <td className="px-4 py-2.5 text-slate-600 font-mono">
                         {st.nis || '-'}
                       </td>
-                      <td className="sticky left-0 z-10 bg-white px-4 py-2.5 font-semibold text-slate-900">
+                      <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100 px-4 py-2.5 font-semibold text-slate-900">
                         {st.full_name}
                       </td>
                       {columns.map((col) => {

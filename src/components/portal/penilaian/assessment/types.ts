@@ -68,7 +68,6 @@ export interface KkmInfo {
 }
 
 export interface ConfirmModalState {
-  open: boolean;
   title: string;
   description: string;
   details?: string[];
@@ -84,6 +83,9 @@ export interface AssessmentWorkspaceProps {
   initialClassroomId?: string | null;
   classrooms: TaughtClassroomSummary[];
   onChaptersChanged?: () => void;
+  syncUrlParams?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+  onAuthError?: (status: 401 | 403, message?: string) => void;
 }
 
 export const EMPTY_EXAM_ROW: ExamScoreState = {

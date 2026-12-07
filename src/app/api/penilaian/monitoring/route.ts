@@ -18,11 +18,11 @@ export async function GET() {
   }
 
   const [
-    { data: subjects },
-    { data: classrooms },
-    { data: schedules },
-    { data: colRows },
-    { data: examRows },
+    { data: subjects, error: subjectsError },
+    { data: classrooms, error: classroomsError },
+    { data: schedules, error: schedulesError },
+    { data: colRows, error: colError },
+    { data: examRows, error: examError },
   ] = await Promise.all([
     db.from('subjects').select('id, code, name').order('name', { ascending: true }),
     db
@@ -43,6 +43,15 @@ export async function GET() {
       .select('subject_id, classroom_id, exam_type')
       .eq('academic_year_id', activeYear.id),
   ]);
+
+  const firstQueryError =
+    subjectsError || classroomsError || schedulesError || colError || examError;
+  if (firstQueryError) {
+    return NextResponse.json(
+      { error: 'Gagal memuat data monitoring penilaian dari database.' },
+      { status: 500 }
+    );
+  }
 
   const classGradeMap = new Map(
     (classrooms || []).map((c) => [c.id as string, String(c.grade_level || '')])
@@ -78,8 +87,9 @@ export async function GET() {
   >();
 
   for (const s of schedules || []) {
-    const subId = s.subject_id as string;
-    const clsId = s.classroom_id as string;
+    const subId = typeof s.subject_id === 'string' ? s.subject_id : '';
+    const clsId = typeof s.classroom_id === 'string' ? s.classroom_id : '';
+    if (!subId || !clsId) continue;
     const key = `${subId}::${clsId}`;
     if (uniquePairMap.has(key)) continue;
     const t = Array.isArray(s.teacher) ? s.teacher[0] : s.teacher;
@@ -107,14 +117,22 @@ export async function GET() {
     (a, b) => a.completionPct - b.completionPct || a.classroom_name.localeCompare(b.classroom_name)
   );
 
-  const schedulePairs = (schedules || []).map((s) => {
-    const t = Array.isArray(s.teacher) ? s.teacher[0] : s.teacher;
-    return {
-      subject_id: s.subject_id as string,
-      classroom_id: s.classroom_id as string,
-      teacher_name: t?.full_name ? String(t.full_name) : null,
-    };
-  });
+  const schedulePairs = (schedules || [])
+    .filter(
+      (s): s is typeof s & { subject_id: string; classroom_id: string } =>
+        typeof s.subject_id === 'string' &&
+        s.subject_id.length > 0 &&
+        typeof s.classroom_id === 'string' &&
+        s.classroom_id.length > 0
+    )
+    .map((s) => {
+      const t = Array.isArray(s.teacher) ? s.teacher[0] : s.teacher;
+      return {
+        subject_id: s.subject_id,
+        classroom_id: s.classroom_id,
+        teacher_name: t?.full_name ? String(t.full_name) : null,
+      };
+    });
 
   const sortedClassrooms = sortClassroomsAsc(
     (classrooms || []).map((c) => ({
@@ -125,12 +143,15 @@ export async function GET() {
     }))
   ).map(({ id, name, grade_level }) => ({ id, name, grade_level }));
 
-  return NextResponse.json({
-    academicYear: activeYear,
-    isSuperadmin: session.roles.includes('SUPERADMIN'),
-    subjects: subjects || [],
-    classrooms: sortedClassrooms,
-    schedulePairs,
-    teacherProgress,
-  });
+  return NextResponse.json(
+    {
+      academicYear: activeYear,
+      isSuperadmin: session.roles.includes('SUPERADMIN'),
+      subjects: subjects || [],
+      classrooms: sortedClassrooms,
+      schedulePairs,
+      teacherProgress,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

@@ -56,6 +56,13 @@ export async function POST(request: Request) {
     );
   }
 
+  if (parsed.data.naming_mode === 'CUSTOM' && !parsed.data.label?.trim()) {
+    return NextResponse.json(
+      { error: 'Nama kolom custom wajib diisi.' },
+      { status: 400 }
+    );
+  }
+
   if (!canManageSubjectGrade(session, parsed.data.subject_id, parsed.data.grade_level)) {
     return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
   }
@@ -143,6 +150,13 @@ export async function PATCH(request: Request) {
   const parsed = UpdateColumnSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Data pembaruan kolom tidak valid.' }, { status: 400 });
+  }
+
+  if (parsed.data.naming_mode === 'CUSTOM' && !parsed.data.label?.trim()) {
+    return NextResponse.json(
+      { error: 'Nama kolom custom tidak boleh kosong.' },
+      { status: 400 }
+    );
   }
 
   const db = createSupabaseAdminClient();

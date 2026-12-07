@@ -55,9 +55,15 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const subjectId = searchParams.get('subjectId');
   const classroomId = searchParams.get('classroomId');
-  if (!subjectId || !classroomId) {
+  const uuidSchema = z.string().uuid();
+  if (
+    !subjectId ||
+    !classroomId ||
+    !uuidSchema.safeParse(subjectId).success ||
+    !uuidSchema.safeParse(classroomId).success
+  ) {
     return NextResponse.json(
-      { error: 'Parameter subjectId dan classroomId wajib diisi.' },
+      { error: 'Parameter subjectId dan classroomId wajib valid.' },
       { status: 400 }
     );
   }

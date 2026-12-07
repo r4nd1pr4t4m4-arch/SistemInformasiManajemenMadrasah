@@ -16,28 +16,92 @@ import { sanitizeApiError } from '@/lib/security/api-error';
 
 const SaveReportCardSchema = z.object({
   student_id: z.string().uuid(),
-  classroom_id: z.string().uuid().optional().nullable(),
-  attitude_spiritual: z.string().optional().nullable(),
-  attitude_social: z.string().optional().nullable(),
-  p5_summary: z.string().optional().nullable(),
+  classroom_id: z.string().uuid(),
+  attitude_spiritual: z.string().max(1000).optional().nullable(),
+  attitude_social: z.string().max(1000).optional().nullable(),
+  p5_summary: z.string().max(2000).optional().nullable(),
   extracurricular_notes: z
     .array(
       z.object({
-        name: z.string().min(1),
-        grade: z.string().min(1),
-        notes: z.string().optional().default(''),
+        name: z.string().trim().min(1).max(120),
+        grade: z.string().trim().min(1).max(40),
+        notes: z.string().max(500).optional().default(''),
       })
     )
+    .max(20)
     .optional()
     .default([]),
-  achievements_notes: z.string().optional().nullable(),
-  homeroom_notes: z.string().optional().nullable(),
+  achievements_notes: z.string().max(1000).optional().nullable(),
+  homeroom_notes: z.string().max(2000).optional().nullable(),
   promotion_status: z
     .enum(['MENUNGGU', 'NAIK_KELAS', 'TINGGAL_KELAS', 'LULUS', 'TIDAK_LULUS'])
     .default('MENUNGGU'),
-  next_grade_label: z.string().optional().nullable(),
+  next_grade_label: z.string().max(60).optional().nullable(),
   is_published: z.boolean().default(false),
 });
+
+function resolveSubjectWeights(
+  wRow:
+    | {
+        weight_formatif: number | string;
+        weight_sumatif: number | string;
+        weight_sts: number | string;
+        weight_sas: number | string;
+        weight_praktik: number | string;
+      }
+    | undefined,
+  hasPraktik: boolean
+): RaportWeights {
+  const defaultWeights: RaportWeights = hasPraktik
+    ? {
+        weight_formatif: 20,
+        weight_sumatif: 20,
+        weight_sts: 20,
+        weight_sas: 20,
+        weight_praktik: 20,
+      }
+    : {
+        weight_formatif: 25,
+        weight_sumatif: 25,
+        weight_sts: 25,
+        weight_sas: 25,
+        weight_praktik: 0,
+      };
+
+  if (!wRow) return defaultWeights;
+
+  const wF = Number(wRow.weight_formatif);
+  const wS = Number(wRow.weight_sumatif);
+  const wSts = Number(wRow.weight_sts);
+  const wSas = Number(wRow.weight_sas);
+  const wP = Number(wRow.weight_praktik);
+
+  if (hasPraktik || wP === 0) {
+    return {
+      weight_formatif: wF,
+      weight_sumatif: wS,
+      weight_sts: wSts,
+      weight_sas: wSas,
+      weight_praktik: hasPraktik ? wP : 0,
+    };
+  }
+
+  const baseSum = wF + wS + wSts + wSas;
+  if (baseSum <= 0) return defaultWeights;
+  const scale = 100 / baseSum;
+  const nf = Math.round(wF * scale * 100) / 100;
+  const ns = Math.round(wS * scale * 100) / 100;
+  const nsts = Math.round(wSts * scale * 100) / 100;
+  const nsas = Math.round((100 - nf - ns - nsts) * 100) / 100;
+
+  return {
+    weight_formatif: nf,
+    weight_sumatif: ns,
+    weight_sts: nsts,
+    weight_sas: nsas,
+    weight_praktik: 0,
+  };
+}
 
 export async function GET(request: Request) {
   const { session, errorResponse } = await requireApiRoles([
@@ -50,6 +114,12 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Konfigurasi database belum siap.' }, { status: 500 });
   }
 
+  const { searchParams } = new URL(request.url);
+  const rawRequestedClassId = searchParams.get('classroomId');
+  if (rawRequestedClassId && !z.string().uuid().safeParse(rawRequestedClassId).success) {
+    return NextResponse.json({ error: 'Parameter classroomId tidak valid.' }, { status: 400 });
+  }
+
   const db = createSupabaseAdminClient();
   const activeYear = await getActiveAcademicYear(db);
   if (!activeYear) {
@@ -59,10 +129,17 @@ export async function GET(request: Request) {
   const isGlobalReader = hasAnyRole(session, PERMISSIONS.PENILAIAN_ADMIN_READ);
   const homeroomIds = session.teacherAssignments?.homeroomClassroomIds || [];
 
-  const { data: allClassrooms } = await db
+  const { data: allClassrooms, error: classroomsError } = await db
     .from('classrooms')
     .select('id, name, grade_level, homeroom_teacher:teachers_staff(full_name)')
     .eq('academic_year_id', activeYear.id);
+
+  if (classroomsError) {
+    return NextResponse.json(
+      { error: 'Gagal memuat daftar rombongan belajar.' },
+      { status: 500 }
+    );
+  }
 
   const scopedClassrooms = sortClassroomsAsc(
     (allClassrooms || [])
@@ -77,21 +154,28 @@ export async function GET(request: Request) {
           homeroom_teacher_name: ht?.full_name ? String(ht.full_name) : null,
         };
       })
-  );
+  ).map(({ id, name, grade_level, homeroom_teacher_name }) => ({
+    id,
+    name,
+    grade_level,
+    homeroom_teacher_name,
+  }));
 
-  const { searchParams } = new URL(request.url);
-  const requestedClassId = searchParams.get('classroomId') || scopedClassrooms[0]?.id || '';
+  const requestedClassId = rawRequestedClassId || scopedClassrooms[0]?.id || '';
   const selectedClass = scopedClassrooms.find((c) => c.id === requestedClassId) || null;
 
   if (!selectedClass) {
-    return NextResponse.json({
-      academicYear: activeYear,
-      classrooms: scopedClassrooms,
-      selectedClassroom: null,
-      subjects: [],
-      rows: [],
-      canEdit: false,
-    });
+    return NextResponse.json(
+      {
+        academicYear: activeYear,
+        classrooms: scopedClassrooms,
+        selectedClassroom: null,
+        subjects: [],
+        rows: [],
+        canEdit: false,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   }
 
   const canEdit =
@@ -99,13 +183,13 @@ export async function GET(request: Request) {
     homeroomIds.includes(selectedClass.id);
 
   const [
-    { data: enrollments },
-    { data: classSchedules },
-    { data: allColumns },
-    { data: allExamScores },
-    { data: allWeights },
-    { data: reportCardRows },
-    { data: attendanceRows },
+    { data: enrollments, error: enrollmentsError },
+    { data: classSchedules, error: schedulesError },
+    { data: allColumns, error: columnsError },
+    { data: allExamScores, error: examScoresError },
+    { data: allWeights, error: weightsError },
+    { data: reportCardRows, error: reportCardsError },
+    { data: attendanceRows, error: attendanceError },
   ] = await Promise.all([
     db
       .from('student_enrollments')
@@ -144,6 +228,22 @@ export async function GET(request: Request) {
       .is('schedule_id', null),
   ]);
 
+  const firstQueryError =
+    enrollmentsError ||
+    schedulesError ||
+    columnsError ||
+    examScoresError ||
+    weightsError ||
+    reportCardsError ||
+    attendanceError;
+
+  if (firstQueryError) {
+    return NextResponse.json(
+      { error: 'Gagal memuat data konsolidasi leger dari database.' },
+      { status: 500 }
+    );
+  }
+
   // Deduplikasi mata pelajaran rombel
   const subjectMap = new Map<string, { id: string; code: string; name: string }>();
   for (const row of classSchedules || []) {
@@ -169,14 +269,21 @@ export async function GET(request: Request) {
   );
 
   const colIds = (allColumns || []).map((c) => c.id as string);
-  const { data: colScoreRows } =
+  const { data: colScoreRows, error: colScoresError } =
     colIds.length > 0
       ? await db
           .from('assessment_column_scores')
           .select('column_id, student_id, score')
           .eq('classroom_id', selectedClass.id)
           .in('column_id', colIds)
-      : { data: [] };
+      : { data: [], error: null };
+
+  if (colScoresError) {
+    return NextResponse.json(
+      { error: 'Gagal memuat nilai kolom penilaian.' },
+      { status: 500 }
+    );
+  }
 
   const colMetaMap = new Map(
     (allColumns || []).map((c) => [
@@ -208,6 +315,13 @@ export async function GET(request: Request) {
     if (meta.category === 'PRAKTIK') entry.PRAKTIK.push(num);
   }
 
+  const examScoreMap = new Map(
+    (allExamScores || []).map((e) => [
+      `${e.student_id}::${e.subject_id}::${e.exam_type}`,
+      e,
+    ])
+  );
+
   const weightBySubject = new Map(
     (allWeights || []).map((w) => [w.subject_id as string, w])
   );
@@ -238,30 +352,16 @@ export async function GET(request: Request) {
 
     for (const sub of subjectWithKkm) {
       const hasPraktik = subjectHasPraktik.has(sub.id);
-      const wRow = weightBySubject.get(sub.id);
-      const weights: RaportWeights = wRow
-        ? {
-            weight_formatif: Number(wRow.weight_formatif),
-            weight_sumatif: Number(wRow.weight_sumatif),
-            weight_sts: Number(wRow.weight_sts),
-            weight_sas: Number(wRow.weight_sas),
-            weight_praktik: hasPraktik ? Number(wRow.weight_praktik) : 0,
-          }
-        : hasPraktik
-        ? { weight_formatif: 20, weight_sumatif: 20, weight_sts: 20, weight_sas: 20, weight_praktik: 20 }
-        : { weight_formatif: 25, weight_sumatif: 25, weight_sts: 25, weight_sas: 25, weight_praktik: 0 };
+      const weights = resolveSubjectWeights(weightBySubject.get(sub.id), hasPraktik);
 
       const bucket = scoresBucket.get(`${st.id}::${sub.id}`);
       const formatifAvg = computeAverageScore(bucket?.FORMATIF || []);
       const sumatifAvg = computeAverageScore(bucket?.SUMATIF || []);
       const praktikAvg = hasPraktik ? computeAverageScore(bucket?.PRAKTIK || []) : null;
 
-      const stsRow = (allExamScores || []).find(
-        (e) => e.student_id === st.id && e.subject_id === sub.id && e.exam_type === 'STS'
-      );
-      const sasRow = (allExamScores || []).find(
-        (e) => e.student_id === st.id && e.subject_id === sub.id && e.exam_type === 'SAS'
-      );
+      const stsRow = examScoreMap.get(`${st.id}::${sub.id}::STS`);
+      const sasRow = examScoreMap.get(`${st.id}::${sub.id}::SAS`);
+
       const stsEffective = stsRow
         ? computeExamEffectiveScore(
             stsRow.score !== null ? Number(stsRow.score) : null,
@@ -314,14 +414,17 @@ export async function GET(request: Request) {
     rank: rankMap.get(r.student_id) ?? rawRows.length,
   }));
 
-  return NextResponse.json({
-    academicYear: activeYear,
-    classrooms: scopedClassrooms,
-    selectedClassroom: selectedClass,
-    subjects: subjectWithKkm,
-    rows,
-    canEdit,
-  });
+  return NextResponse.json(
+    {
+      academicYear: activeYear,
+      classrooms: scopedClassrooms,
+      selectedClassroom: selectedClass,
+      subjects: subjectWithKkm,
+      rows,
+      canEdit,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }
 
 export async function POST(request: Request) {
@@ -339,7 +442,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = SaveReportCardSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: 'Data E-Raport tidak valid.' }, { status: 400 });
@@ -358,15 +461,40 @@ export async function POST(request: Request) {
       'KEPALA_TU',
     ]);
     const homeroomIds = session.teacherAssignments?.homeroomClassroomIds || [];
-    if (
-      !isGlobalEditor &&
-      (!parsed.data.classroom_id || !homeroomIds.includes(parsed.data.classroom_id))
-    ) {
+    if (!isGlobalEditor && !homeroomIds.includes(parsed.data.classroom_id)) {
       return NextResponse.json(
         { error: 'Wali Kelas hanya dapat mengisi catatan E-Raport kelas perwaliannya.' },
         { status: 403 }
       );
     }
+
+    // Verifikasi siswa benar-benar terdaftar di rombel & tahun ajaran aktif (anti-IDOR)
+    const { data: enrollment, error: enrollmentError } = await db
+      .from('student_enrollments')
+      .select('id')
+      .eq('student_id', parsed.data.student_id)
+      .eq('classroom_id', parsed.data.classroom_id)
+      .eq('academic_year_id', activeYear.id)
+      .maybeSingle();
+
+    if (enrollmentError) {
+      return NextResponse.json(
+        { error: 'Gagal memverifikasi keanggotaan kelas siswa.' },
+        { status: 500 }
+      );
+    }
+
+    if (!enrollment) {
+      return NextResponse.json(
+        { error: 'Siswa tidak terdaftar di rombel ini pada tahun ajaran aktif.' },
+        { status: 403 }
+      );
+    }
+
+    const resolvedNextGrade =
+      parsed.data.promotion_status === 'NAIK_KELAS'
+        ? parsed.data.next_grade_label?.trim() || null
+        : null;
 
     const { data, error } = await db
       .from('student_report_cards')
@@ -374,15 +502,15 @@ export async function POST(request: Request) {
         {
           academic_year_id: activeYear.id,
           student_id: parsed.data.student_id,
-          classroom_id: parsed.data.classroom_id || null,
-          attitude_spiritual: parsed.data.attitude_spiritual || null,
-          attitude_social: parsed.data.attitude_social || null,
-          p5_summary: parsed.data.p5_summary || null,
+          classroom_id: parsed.data.classroom_id,
+          attitude_spiritual: parsed.data.attitude_spiritual?.trim() || null,
+          attitude_social: parsed.data.attitude_social?.trim() || null,
+          p5_summary: parsed.data.p5_summary?.trim() || null,
           extracurricular_notes: parsed.data.extracurricular_notes,
-          achievements_notes: parsed.data.achievements_notes || null,
-          homeroom_notes: parsed.data.homeroom_notes || null,
+          achievements_notes: parsed.data.achievements_notes?.trim() || null,
+          homeroom_notes: parsed.data.homeroom_notes?.trim() || null,
           promotion_status: parsed.data.promotion_status,
-          next_grade_label: parsed.data.next_grade_label || null,
+          next_grade_label: resolvedNextGrade,
           is_published: parsed.data.is_published,
           updated_by: session.userId,
           updated_at: new Date().toISOString(),

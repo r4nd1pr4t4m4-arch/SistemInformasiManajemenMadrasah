@@ -297,7 +297,7 @@ export function ExamScoreSection({
                 <tr>
                   <th className="px-4 py-3 font-bold w-10">No</th>
                   <th className="px-4 py-3 font-bold min-w-[90px]">NIS</th>
-                  <th className="sticky left-0 z-10 bg-slate-50 px-4 py-3 font-bold min-w-[200px]">
+                  <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200/80 px-4 py-3 font-bold min-w-[200px]">
                     Nama Siswa
                   </th>
                   <th className="px-3 py-3 font-bold min-w-[120px]">Nilai {type}</th>
@@ -339,12 +339,12 @@ export function ExamScoreSection({
                   } = flags;
 
                   return (
-                    <tr key={st.id} className="hover:bg-slate-50/70">
+                    <tr key={st.id} className="group hover:bg-slate-50/70">
                       <td className="px-4 py-2.5 text-slate-500">{idx + 1}</td>
                       <td className="px-4 py-2.5 text-slate-600 font-mono">
                         {st.nis || '-'}
                       </td>
-                      <td className="sticky left-0 z-10 bg-white px-4 py-2.5 font-semibold text-slate-900">
+                      <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100 px-4 py-2.5 font-semibold text-slate-900">
                         {st.full_name}
                       </td>
                       <td className="px-3 py-2">
