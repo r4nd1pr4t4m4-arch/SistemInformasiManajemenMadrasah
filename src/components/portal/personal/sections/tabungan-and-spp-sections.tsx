@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownRight,
@@ -27,6 +27,8 @@ import {
 } from '@/lib/domain/savings-history-filter';
 import { exportSavingsHistoryToPdf } from '@/lib/domain/savings-statement-pdf';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import type { SavingsSlipData } from '@/lib/cards/savings-slip-png';
 import type { SppSlipData } from '@/lib/cards/spp-slip-png';
 import {
@@ -61,7 +63,77 @@ export function TabunganSection({
   const [exportingPdfMode, setExportingPdfMode] = useState<'filtered' | 'all' | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
-  if (data.savingsAccounts.length === 0) {
+  const savingsAccounts = useMemo(
+    () => (Array.isArray(data.savingsAccounts) ? data.savingsAccounts : []),
+    [data.savingsAccounts]
+  );
+  const savingsTransactions = useMemo(
+    () => (Array.isArray(data.savingsTransactions) ? data.savingsTransactions : []),
+    [data.savingsTransactions]
+  );
+
+  const effectiveAccountFilter =
+    trxAccountFilter !== 'ALL' && savingsAccounts.some((a) => a.id === trxAccountFilter)
+      ? trxAccountFilter
+      : 'ALL';
+
+  const activeEnrichmentAccount = useMemo(
+    () =>
+      (effectiveAccountFilter !== 'ALL'
+        ? savingsAccounts.find((a) => a.id === effectiveAccountFilter)
+        : null) ||
+      savingsAccounts.find((a) => a.is_active) ||
+      savingsAccounts[0] ||
+      null,
+    [effectiveAccountFilter, savingsAccounts]
+  );
+
+  const { isInvalidRange } = useMemo(
+    () =>
+      resolveSavingsDateRange({
+        datePreset: trxDatePreset,
+        customStartDate,
+        customEndDate,
+        todayIso,
+      }),
+    [trxDatePreset, customStartDate, customEndDate, todayIso]
+  );
+
+  const filteredTrx = useMemo(
+    () =>
+      filterSavingsTransactions(savingsTransactions, {
+        accountId: effectiveAccountFilter,
+        typeFilter: trxTypeFilter,
+        datePreset: trxDatePreset,
+        customStartDate,
+        customEndDate,
+        searchQuery: trxSearch,
+        todayIso,
+      }),
+    [
+      savingsTransactions,
+      effectiveAccountFilter,
+      trxTypeFilter,
+      trxDatePreset,
+      customStartDate,
+      customEndDate,
+      trxSearch,
+      todayIso,
+    ]
+  );
+
+  const { totalSetor, totalTarik } = useMemo(() => {
+    let setor = 0;
+    let tarik = 0;
+    for (const t of filteredTrx) {
+      const amt = Number(t.amount) || 0;
+      if (t.transaction_type === 'SETOR') setor += amt;
+      else if (t.transaction_type === 'TARIK') tarik += amt;
+    }
+    return { totalSetor: setor, totalTarik: tarik };
+  }, [filteredTrx]);
+
+  if (savingsAccounts.length === 0) {
     return (
       <div className="space-y-6">
         <PersonalEmptyState
@@ -87,35 +159,6 @@ export function TabunganSection({
     );
   }
 
-  const effectiveAccountFilter =
-    trxAccountFilter !== 'ALL' && data.savingsAccounts.some((a) => a.id === trxAccountFilter)
-      ? trxAccountFilter
-      : 'ALL';
-
-  const { isInvalidRange } = resolveSavingsDateRange({
-    datePreset: trxDatePreset,
-    customStartDate,
-    customEndDate,
-    todayIso,
-  });
-
-  const filteredTrx = filterSavingsTransactions(data.savingsTransactions, {
-    accountId: effectiveAccountFilter,
-    typeFilter: trxTypeFilter,
-    datePreset: trxDatePreset,
-    customStartDate,
-    customEndDate,
-    searchQuery: trxSearch,
-    todayIso,
-  });
-
-  const totalSetor = filteredTrx
-    .filter((t) => t.transaction_type === 'SETOR')
-    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-  const totalTarik = filteredTrx
-    .filter((t) => t.transaction_type === 'TARIK')
-    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-
   const displayedTrx = filteredTrx.slice(0, trxVisibleCount);
   const hasMoreTrx = trxVisibleCount < filteredTrx.length;
   const hasTrxFilter =
@@ -136,7 +179,7 @@ export function TabunganSection({
 
   async function handleExportPdf(mode: 'filtered' | 'all') {
     const targetTransactions =
-      mode === 'all' ? data.savingsTransactions : filteredTrx;
+      mode === 'all' ? savingsTransactions : filteredTrx;
     if (targetTransactions.length === 0 || exportingPdfMode) return;
 
     setExportingPdfMode(mode);
@@ -150,7 +193,7 @@ export function TabunganSection({
           data.teacher?.full_name ||
           data.profile.fullName ||
           'Nasabah',
-        accounts: data.savingsAccounts,
+        accounts: savingsAccounts,
         selectedAccountId: mode === 'all' ? 'ALL' : effectiveAccountFilter,
         transactions: targetTransactions,
         datePreset: mode === 'all' ? 'ALL' : trxDatePreset,
@@ -166,7 +209,7 @@ export function TabunganSection({
   }
 
   function openSlip(trx: PersonalPayload['savingsTransactions'][number]) {
-    const acc = data.savingsAccounts.find((a) => a.id === trx.account_id);
+    const acc = savingsAccounts.find((a) => a.id === trx.account_id);
     onSelectSlip({
       referenceNumber: trx.reference_number,
       accountNumber: acc?.account_number || '-',
@@ -190,12 +233,12 @@ export function TabunganSection({
   return (
     <div className="space-y-6">
       <div
-        className={`grid gap-4 ${data.savingsAccounts.length === 1
+        className={`grid gap-4 ${savingsAccounts.length === 1
             ? 'grid-cols-1 max-w-xl'
             : 'grid-cols-1 md:grid-cols-2'
           }`}
       >
-        {data.savingsAccounts.map((acc) => (
+        {savingsAccounts.map((acc) => (
           <div
             key={acc.id}
             className="rounded-3xl bg-gradient-to-br from-emerald-800 to-teal-900 text-white p-5 sm:p-6 shadow-md space-y-4 min-w-0"
@@ -217,7 +260,7 @@ export function TabunganSection({
               <p className="text-[11px] text-emerald-200 uppercase font-semibold">
                 Saldo Tabungan Tersedia
               </p>
-              <p className="text-2xl sm:text-3xl font-black mt-1 break-words">
+              <p className="text-2xl sm:text-3xl font-black mt-1 break-words tabular-nums">
                 {formatRupiah(Number(acc.balance) || 0)}
               </p>
             </div>
@@ -229,20 +272,15 @@ export function TabunganSection({
         ))}
       </div>
 
-      {data.savingsAccounts.length > 0 && (
+      {activeEnrichmentAccount && (
         <TabunganPersonalEnrichmentPanel
-          account={
-            (effectiveAccountFilter !== 'ALL'
-              ? data.savingsAccounts.find((a) => a.id === effectiveAccountFilter)
-              : null) ||
-            data.savingsAccounts.find((a) => a.is_active) ||
-            data.savingsAccounts[0]
-          }
+          key={activeEnrichmentAccount.id}
+          account={activeEnrichmentAccount}
           scope={scope}
         />
       )}
 
-      {data.savingsTransactions.length > 0 && (
+      {savingsTransactions.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
           <PersonalStatCard
             label={hasTrxFilter ? 'Total Setoran (Filter)' : 'Total Setoran'}
@@ -402,7 +440,7 @@ export function TabunganSection({
                       setTrxTypeFilter(tp);
                       setTrxVisibleCount(15);
                     }}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 ${trxTypeFilter === tp
+                    className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 ${trxTypeFilter === tp
                         ? 'bg-emerald-700 text-white border-emerald-700'
                         : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
                       }`}
@@ -442,7 +480,7 @@ export function TabunganSection({
                           if (!customStartDate) setCustomStartDate(todayIso);
                         }
                       }}
-                      className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${trxDatePreset === preset.key
+                      className={`min-h-[42px] sm:min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${trxDatePreset === preset.key
                           ? 'bg-slate-900 text-white border-slate-900'
                           : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                         }`}
@@ -579,20 +617,20 @@ export function TabunganSection({
 
                     <div className="flex items-baseline justify-between gap-2 pt-1 border-t border-slate-100">
                       <span className="text-slate-500">Nominal</span>
-                      <span className="text-sm font-extrabold text-slate-900">
+                      <span className="text-sm font-extrabold text-slate-900 tabular-nums">
                         {formatRupiah(Number(trx.amount) || 0)}
                       </span>
                     </div>
 
                     {isTarik && Number(trx.fee_amount) > 0 && (
-                      <div className="flex items-center justify-between gap-2 text-rose-600">
+                      <div className="flex items-center justify-between gap-2 text-rose-600 tabular-nums">
                         <span>Fee Tarik</span>
                         <span>- {formatRupiah(Number(trx.fee_amount))}</span>
                       </div>
                     )}
 
                     {isTarik && (
-                      <div className="flex items-center justify-between gap-2 text-emerald-700 font-semibold">
+                      <div className="flex items-center justify-between gap-2 text-emerald-700 font-semibold tabular-nums">
                         <span>Diterima Bersih</span>
                         <span>{formatRupiah(Number(trx.net_amount ?? trx.amount) || 0)}</span>
                       </div>
@@ -600,7 +638,7 @@ export function TabunganSection({
 
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-500">Saldo Akhir</span>
-                      <span className="font-mono font-bold text-slate-800">
+                      <span className="font-mono font-bold text-slate-800 tabular-nums">
                         {formatRupiah(Number(trx.balance_after) || 0)}
                       </span>
                     </div>
@@ -736,19 +774,6 @@ const SPP_MONTH_NAMES = [
   'Desember',
 ];
 
-function getTodayWibIso(): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Jakarta',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
-
 export function SppSection({
   data,
   scope,
@@ -758,70 +783,129 @@ export function SppSection({
   scope: PersonalScope;
   onSelectSppSlip: (slip: SppSlipData) => void;
 }) {
+  const todayIso = useMemo(() => getTodayWibIsoDate(), []);
   const [sppStatusFilter, setSppStatusFilter] = useState<'ALL' | 'UNPAID' | 'CICILAN' | 'LUNAS'>(
     'ALL'
   );
   const [sppSearch, setSppSearch] = useState('');
+  const [sppVisibleCount, setSppVisibleCount] = useState(24);
   const [proofBill, setProofBill] = useState<PersonalPayload['bills'][number] | null>(null);
   const [proofForm, setProofForm] = useState(() => ({
     amount_claimed: 0,
     payment_method: 'TRANSFER' as 'TRANSFER' | 'QRIS',
-    transfer_date: getTodayWibIso(),
+    transfer_date: getTodayWibIsoDate(),
     proof_file_url: '',
     notes: '',
   }));
   const [proofSubmitting, setProofSubmitting] = useState(false);
+  const [proofSubmittedOk, setProofSubmittedOk] = useState(false);
   const [proofMsg, setProofMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const proofDialogRef = useRef<HTMLFormElement>(null);
+  const proofCloseTimerRef = useRef<number | null>(null);
 
-  if (data.bills.length === 0) {
+  useFocusTrap(proofDialogRef, Boolean(proofBill));
+
+  useEffect(() => {
+    return () => {
+      if (proofCloseTimerRef.current !== null) {
+        window.clearTimeout(proofCloseTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!proofBill) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !proofSubmitting) {
+        e.preventDefault();
+        if (proofCloseTimerRef.current !== null) {
+          window.clearTimeout(proofCloseTimerRef.current);
+          proofCloseTimerRef.current = null;
+        }
+        setProofBill(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [proofBill, proofSubmitting]);
+
+  const bills = useMemo(() => (Array.isArray(data.bills) ? data.bills : []), [data.bills]);
+  const payments = useMemo(
+    () => (Array.isArray(data.payments) ? data.payments : []),
+    [data.payments]
+  );
+
+  const { totalTagihan, totalDibayar, totalSisa } = useMemo(() => {
+    let tagihan = 0;
+    let dibayar = 0;
+    for (const b of bills) {
+      tagihan += Number(b.amount) || 0;
+      dibayar += Number(b.paid_amount) || 0;
+    }
+    return {
+      totalTagihan: tagihan,
+      totalDibayar: dibayar,
+      totalSisa: Math.max(0, tagihan - dibayar),
+    };
+  }, [bills]);
+
+  const q = sppSearch.trim().toLowerCase();
+  const filteredBills = useMemo(
+    () =>
+      bills.filter((b) => {
+        if (sppStatusFilter === 'LUNAS' && b.status !== 'LUNAS') return false;
+        if (sppStatusFilter === 'CICILAN' && b.status !== 'CICILAN') return false;
+        if (sppStatusFilter === 'UNPAID' && b.status === 'LUNAS') return false;
+        if (q) {
+          const feeName = b.title || b.fee_type?.name || 'Tagihan';
+          const monthNum = Number(b.billing_month) || 0;
+          const monthName = SPP_MONTH_NAMES[monthNum] || '';
+          const paddedMonth = monthNum > 0 ? String(monthNum).padStart(2, '0') : '';
+          const period =
+            b.billing_month && b.billing_year
+              ? `${b.billing_month}/${b.billing_year} ${paddedMonth}/${b.billing_year} ${monthName} ${b.billing_year}`
+              : '';
+          const haystack = `${feeName} ${period} ${b.status}`.toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+        return true;
+      }),
+    [bills, sppStatusFilter, q]
+  );
+
+  if (!data.student) {
     return (
       <div className="space-y-6">
         <PersonalEmptyState
           icon={<Receipt className="w-8 h-8 text-slate-300" />}
           title={
-            scope === 'orang-tua' && !data.student
+            scope === 'orang-tua'
               ? 'Belum ada data putra/putri terhubung'
-              : 'Belum ada tagihan SPP / Komite'
+              : 'Akun belum tertaut ke data siswa'
           }
-          description={
-            scope === 'orang-tua' && !data.student
-              ? 'Akun Anda belum terhubung dengan data siswa. Silakan hubungi bagian Tata Usaha atau Operator Madrasah.'
-              : 'Belum ada tagihan yang diterbitkan untuk akun siswa ini.'
-          }
+          description="Akun Anda belum terhubung dengan data siswa pada buku induk. Silakan hubungi bagian Tata Usaha atau Operator Madrasah."
         />
       </div>
     );
   }
 
-  const totalTagihan = data.bills.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
-  const totalDibayar = data.bills.reduce(
-    (sum, b) => sum + (Number(b.paid_amount) || 0),
-    0
-  );
-  const totalSisa = Math.max(0, totalTagihan - totalDibayar);
+  if (bills.length === 0) {
+    return (
+      <div className="space-y-6">
+        <PersonalEmptyState
+          icon={<Receipt className="w-8 h-8 text-slate-300" />}
+          title="Belum ada tagihan SPP / Komite"
+          description="Belum ada tagihan yang diterbitkan untuk akun siswa ini."
+        />
+      </div>
+    );
+  }
 
-  const q = sppSearch.trim().toLowerCase();
-  const filteredBills = data.bills.filter((b) => {
-    if (sppStatusFilter === 'LUNAS' && b.status !== 'LUNAS') return false;
-    if (sppStatusFilter === 'CICILAN' && b.status !== 'CICILAN') return false;
-    if (sppStatusFilter === 'UNPAID' && b.status === 'LUNAS') return false;
-    if (q) {
-      const feeName = b.title || b.fee_type?.name || 'Tagihan';
-      const monthNum = Number(b.billing_month) || 0;
-      const monthName = SPP_MONTH_NAMES[monthNum] || '';
-      const paddedMonth = monthNum > 0 ? String(monthNum).padStart(2, '0') : '';
-      const period =
-        b.billing_month && b.billing_year
-          ? `${b.billing_month}/${b.billing_year} ${paddedMonth}/${b.billing_year} ${monthName} ${b.billing_year}`
-          : '';
-      const haystack = `${feeName} ${period} ${b.status}`.toLowerCase();
-      if (!haystack.includes(q)) return false;
-    }
-    return true;
-  });
+  const displayedBills = filteredBills.slice(0, sppVisibleCount);
+  const hasMoreBills = sppVisibleCount < filteredBills.length;
 
   const openSppSlip = (b: PersonalPayload['bills'][number]) => {
-    const relatedPay = data.payments.find((p) => p.bill_id === b.id);
+    const relatedPay = payments.find((p) => p.bill_id === b.id);
     onSelectSppSlip({
       billId: b.id,
       referenceNumber: relatedPay?.receipt_number || relatedPay?.reference_number || null,
@@ -853,14 +937,30 @@ export function SppSection({
 
   const hasSppFilter = sppSearch.trim().length > 0 || sppStatusFilter !== 'ALL';
 
+  function closeProofModal() {
+    if (proofSubmitting) return;
+    if (proofCloseTimerRef.current !== null) {
+      window.clearTimeout(proofCloseTimerRef.current);
+      proofCloseTimerRef.current = null;
+    }
+    setProofBill(null);
+    setProofSubmittedOk(false);
+    setProofMsg(null);
+  }
+
   function openProofModal(b: PersonalPayload['bills'][number]) {
+    if (proofCloseTimerRef.current !== null) {
+      window.clearTimeout(proofCloseTimerRef.current);
+      proofCloseTimerRef.current = null;
+    }
     const rem = Math.max(0, (Number(b.amount) || 0) - (Number(b.paid_amount) || 0));
     setProofBill(b);
+    setProofSubmittedOk(false);
     setProofMsg(null);
     setProofForm({
       amount_claimed: rem,
       payment_method: 'TRANSFER',
-      transfer_date: getTodayWibIso(),
+      transfer_date: todayIso,
       proof_file_url: '',
       notes: '',
     });
@@ -868,7 +968,26 @@ export function SppSection({
 
   async function handleSubmitProof(e: React.FormEvent) {
     e.preventDefault();
-    if (!proofBill || proofSubmitting) return;
+    if (!proofBill || proofSubmitting || proofSubmittedOk) return;
+
+    const amountClaimed = Math.round(Number(proofForm.amount_claimed) || 0);
+    const trimmedUrl = proofForm.proof_file_url.trim();
+    if (amountClaimed < 1000) {
+      setProofMsg({ type: 'err', text: 'Nominal transfer minimal Rp 1.000.' });
+      return;
+    }
+    if (!proofForm.transfer_date || proofForm.transfer_date > todayIso) {
+      setProofMsg({ type: 'err', text: 'Tanggal transfer tidak boleh melebihi hari ini.' });
+      return;
+    }
+    if (!/^https?:\/\//i.test(trimmedUrl)) {
+      setProofMsg({
+        type: 'err',
+        text: 'URL bukti transfer harus diawali https:// atau http://.',
+      });
+      return;
+    }
+
     setProofSubmitting(true);
     setProofMsg(null);
     try {
@@ -877,22 +996,34 @@ export function SppSection({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           bill_id: proofBill.id,
-          amount_claimed: Number(proofForm.amount_claimed),
+          amount_claimed: amountClaimed,
           payment_method: proofForm.payment_method,
           transfer_date: proofForm.transfer_date,
-          proof_file_url: proofForm.proof_file_url.trim(),
+          proof_file_url: trimmedUrl,
           notes: proofForm.notes.trim() || null,
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setProofMsg({ type: 'err', text: json.error || 'Gagal mengirim bukti transfer.' });
+        if (res.status === 401) clearPortalSessionCache();
+        setProofMsg({
+          type: 'err',
+          text:
+            res.status === 401
+              ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+              : json.error || 'Gagal mengirim bukti transfer.',
+        });
       } else {
+        setProofSubmittedOk(true);
         setProofMsg({
           type: 'ok',
           text: 'Bukti transfer berhasil dikirim dan menunggu verifikasi Bendahara.',
         });
-        setTimeout(() => setProofBill(null), 1800);
+        proofCloseTimerRef.current = window.setTimeout(() => {
+          proofCloseTimerRef.current = null;
+          setProofBill(null);
+          setProofSubmittedOk(false);
+        }, 1600);
       }
     } catch {
       setProofMsg({ type: 'err', text: 'Gagal terhubung ke server.' });
@@ -902,7 +1033,7 @@ export function SppSection({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <PersonalStatCard
           label="Total Tagihan"
@@ -923,14 +1054,14 @@ export function SppSection({
 
       <SppPersonalEnrichmentPanel data={data} />
 
-      <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4">
+      <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <h2 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
             <Receipt className="w-4 h-4 text-emerald-700 shrink-0" />
             <span>Daftar Tagihan &amp; Status Pembayaran</span>
           </h2>
-          <span className="text-[11px] font-medium text-slate-500">
-            Menampilkan {filteredBills.length} dari {data.bills.length} tagihan
+          <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+            Menampilkan {displayedBills.length} dari {filteredBills.length} tagihan
           </span>
         </div>
 
@@ -944,23 +1075,33 @@ export function SppSection({
               id="spp-search-input"
               type="text"
               value={sppSearch}
-              onChange={(e) => setSppSearch(e.target.value)}
+              onChange={(e) => {
+                setSppSearch(e.target.value);
+                setSppVisibleCount(24);
+              }}
               placeholder="Cari jenis biaya atau periode (mis. 11/2026 atau November)..."
-              className="w-full min-h-[40px] rounded-xl border border-slate-300/90 bg-white pl-9 pr-8 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300/90 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
             />
             {sppSearch && (
               <button
                 type="button"
-                onClick={() => setSppSearch('')}
+                onClick={() => {
+                  setSppSearch('');
+                  setSppVisibleCount(24);
+                }}
                 aria-label="Hapus pencarian tagihan"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap sm:overflow-visible -mx-1 px-1 shrink-0">
+          <div
+            role="group"
+            aria-label="Filter status tagihan"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 sm:flex-wrap sm:overflow-visible shrink-0"
+          >
             {(
               [
                 { key: 'ALL', label: 'Semua' },
@@ -973,8 +1114,11 @@ export function SppSection({
                 key={tab.key}
                 type="button"
                 aria-pressed={sppStatusFilter === tab.key}
-                onClick={() => setSppStatusFilter(tab.key)}
-                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap ${sppStatusFilter === tab.key
+                onClick={() => {
+                  setSppStatusFilter(tab.key);
+                  setSppVisibleCount(24);
+                }}
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap ${sppStatusFilter === tab.key
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
                   }`}
@@ -996,8 +1140,9 @@ export function SppSection({
                 onClick={() => {
                   setSppSearch('');
                   setSppStatusFilter('ALL');
+                  setSppVisibleCount(24);
                 }}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
               >
                 <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
               </button>
@@ -1007,7 +1152,7 @@ export function SppSection({
           <>
             {/* Mobile Card List */}
             <div className="space-y-3 md:hidden">
-              {filteredBills.map((b) => {
+              {displayedBills.map((b) => {
                 const amount = Number(b.amount) || 0;
                 const paid = Number(b.paid_amount) || 0;
                 const remaining = Math.max(0, amount - paid);
@@ -1043,7 +1188,7 @@ export function SppSection({
                       </span>
                     </div>
 
-                    <div className="space-y-1 pt-2 border-t border-slate-100">
+                    <div className="space-y-1 pt-2 border-t border-slate-100 tabular-nums">
                       <div className="flex justify-between gap-2">
                         <span className="text-slate-500">Nominal Tagihan</span>
                         <span className="font-bold text-slate-900">
@@ -1071,7 +1216,7 @@ export function SppSection({
                         <button
                           type="button"
                           onClick={() => openProofModal(b)}
-                          className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition"
+                          className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition"
                         >
                           Kirim Bukti Transfer
                         </button>
@@ -1080,7 +1225,7 @@ export function SppSection({
                         <button
                           type="button"
                           onClick={() => openSppSlip(b)}
-                          className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white font-semibold text-xs transition"
+                          className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white font-semibold text-xs transition"
                         >
                           <Download className="w-3.5 h-3.5" /> Slip PNG
                         </button>
@@ -1102,11 +1247,11 @@ export function SppSection({
                     <th className="py-2.5 px-3 text-right whitespace-nowrap">Sudah Dibayar</th>
                     <th className="py-2.5 px-3 text-right whitespace-nowrap">Sisa</th>
                     <th className="py-2.5 px-3 text-center whitespace-nowrap">Status</th>
-                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Slip</th>
+                    <th className="py-2.5 px-3 text-center whitespace-nowrap">Aksi / Slip</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredBills.map((b) => {
+                  {displayedBills.map((b) => {
                     const amount = Number(b.amount) || 0;
                     const paid = Number(b.paid_amount) || 0;
                     const remaining = Math.max(0, amount - paid);
@@ -1173,6 +1318,18 @@ export function SppSection({
                 </tbody>
               </table>
             </div>
+
+            {hasMoreBills && (
+              <div className="pt-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => setSppVisibleCount((c) => c + 24)}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-white border border-slate-200 hover:border-emerald-300 text-xs font-semibold text-slate-700 hover:text-emerald-800 transition"
+                >
+                  Muat Lebih Banyak ({filteredBills.length - displayedBills.length} tersisa)
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -1181,116 +1338,154 @@ export function SppSection({
         <div
           role="dialog"
           aria-modal="true"
-          onClick={() => {
-            if (!proofSubmitting) setProofBill(null);
+          aria-labelledby="spp-proof-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeProofModal();
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-xs p-0 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <form
+            ref={proofDialogRef}
             onSubmit={handleSubmitProof}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 text-xs"
+            className="w-full sm:max-w-md max-h-[90dvh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-slate-200 text-xs my-auto"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">Kirim Bukti Transfer SPP</h3>
+            {/* Sticky Header */}
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-100 shrink-0">
+              <div className="min-w-0">
+                <h3 id="spp-proof-modal-title" className="text-base font-bold text-slate-900">
+                  Kirim Bukti Transfer SPP
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                  {proofBill.title || proofBill.fee_type?.name || 'SPP'}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setProofBill(null)}
-                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100"
+                disabled={proofSubmitting}
+                onClick={closeProofModal}
+                aria-label="Tutup modal bukti transfer"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 disabled:opacity-50 shrink-0 transition"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-slate-600">
-              Tagihan: <strong>{proofBill.title || proofBill.fee_type?.name || 'SPP'}</strong>
-            </p>
-            {proofMsg && (
-              <div
-                className={`p-3 rounded-xl border ${proofMsg.type === 'ok'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : 'bg-rose-50 border-rose-200 text-rose-900'
-                  }`}
-              >
-                {proofMsg.text}
+
+            {/* Scrollable Body */}
+            <div className="p-5 space-y-3.5 overflow-y-auto flex-1 min-h-0">
+              {proofMsg && (
+                <div
+                  role={proofMsg.type === 'err' ? 'alert' : 'status'}
+                  className={`p-3 rounded-xl border break-words ${proofMsg.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                    }`}
+                >
+                  {proofMsg.text}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="proof-amount-input" className="block font-semibold text-slate-700 mb-1">
+                    Nominal Transfer (Rp) *
+                  </label>
+                  <input
+                    id="proof-amount-input"
+                    type="number"
+                    required
+                    min={1000}
+                    disabled={proofSubmitting || proofSubmittedOk}
+                    value={proofForm.amount_claimed}
+                    onChange={(e) =>
+                      setProofForm({ ...proofForm, amount_claimed: Number(e.target.value) || 0 })
+                    }
+                    className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-sm sm:text-xs font-mono tabular-nums disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="proof-method-select" className="block font-semibold text-slate-700 mb-1">
+                    Metode *
+                  </label>
+                  <select
+                    id="proof-method-select"
+                    disabled={proofSubmitting || proofSubmittedOk}
+                    value={proofForm.payment_method}
+                    onChange={(e) =>
+                      setProofForm({
+                        ...proofForm,
+                        payment_method: e.target.value as 'TRANSFER' | 'QRIS',
+                      })
+                    }
+                    className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-sm sm:text-xs bg-white disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  >
+                    <option value="TRANSFER">Transfer Bank</option>
+                    <option value="QRIS">QRIS</option>
+                  </select>
+                </div>
               </div>
-            )}
-            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Nominal Transfer (Rp) *</label>
+                <label htmlFor="proof-date-input" className="block font-semibold text-slate-700 mb-1">
+                  Tanggal Transfer *
+                </label>
                 <input
-                  type="number"
+                  id="proof-date-input"
+                  type="date"
                   required
-                  min={1000}
-                  value={proofForm.amount_claimed}
-                  onChange={(e) =>
-                    setProofForm({ ...proofForm, amount_claimed: Number(e.target.value) || 0 })
-                  }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono"
+                  max={todayIso}
+                  disabled={proofSubmitting || proofSubmittedOk}
+                  value={proofForm.transfer_date}
+                  onChange={(e) => setProofForm({ ...proofForm, transfer_date: e.target.value })}
+                  className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-sm sm:text-xs disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Metode *</label>
-                <select
-                  value={proofForm.payment_method}
-                  onChange={(e) =>
-                    setProofForm({
-                      ...proofForm,
-                      payment_method: e.target.value as 'TRANSFER' | 'QRIS',
-                    })
-                  }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white"
-                >
-                  <option value="TRANSFER">Transfer Bank</option>
-                  <option value="QRIS">QRIS</option>
-                </select>
+                <label htmlFor="proof-url-input" className="block font-semibold text-slate-700 mb-1">
+                  URL Bukti Transfer (Foto/PDF) *
+                </label>
+                <input
+                  id="proof-url-input"
+                  type="url"
+                  required
+                  disabled={proofSubmitting || proofSubmittedOk}
+                  value={proofForm.proof_file_url}
+                  onChange={(e) => setProofForm({ ...proofForm, proof_file_url: e.target.value })}
+                  placeholder="https://..."
+                  className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-sm sm:text-xs disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                />
+              </div>
+              <div>
+                <label htmlFor="proof-notes-input" className="block font-semibold text-slate-700 mb-1">
+                  Catatan (Opsional)
+                </label>
+                <input
+                  id="proof-notes-input"
+                  maxLength={500}
+                  disabled={proofSubmitting || proofSubmittedOk}
+                  value={proofForm.notes}
+                  onChange={(e) => setProofForm({ ...proofForm, notes: e.target.value })}
+                  placeholder="mis. Transfer via BSI a.n. ..."
+                  className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-sm sm:text-xs disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                />
               </div>
             </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Tanggal Transfer *</label>
-              <input
-                type="date"
-                required
-                value={proofForm.transfer_date}
-                onChange={(e) => setProofForm({ ...proofForm, transfer_date: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                URL Bukti Transfer (Foto/PDF) *
-              </label>
-              <input
-                type="url"
-                required
-                value={proofForm.proof_file_url}
-                onChange={(e) => setProofForm({ ...proofForm, proof_file_url: e.target.value })}
-                placeholder="https://..."
-                className="w-full rounded-xl border border-slate-300 px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Catatan (Opsional)</label>
-              <input
-                value={proofForm.notes}
-                onChange={(e) => setProofForm({ ...proofForm, notes: e.target.value })}
-                placeholder="mis. Transfer via BSI a.n. ..."
-                className="w-full rounded-xl border border-slate-300 px-3 py-2"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-1">
+
+            {/* Sticky Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setProofBill(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold"
+                disabled={proofSubmitting}
+                onClick={closeProofModal}
+                className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold transition"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                disabled={proofSubmitting}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold"
+                disabled={proofSubmitting || proofSubmittedOk}
+                aria-busy={proofSubmitting || undefined}
+                className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold transition"
               >
-                {proofSubmitting ? 'Mengirim...' : 'Kirim Bukti Transfer'}
+                {proofSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{proofSubmitting ? 'Mengirim...' : 'Kirim Bukti Transfer'}</span>
               </button>
             </div>
           </form>

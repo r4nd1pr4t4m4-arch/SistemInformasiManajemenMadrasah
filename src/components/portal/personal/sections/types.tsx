@@ -50,11 +50,27 @@ export function formatTimeValue(t?: unknown): string {
 export function parseTimeToMinutes(t?: string | null): number | null {
   if (!t) return null;
   const parts = String(t).trim().split(':');
-  if (parts.length < 2) return null;
+  if (parts.length < 2 || parts[0] === '' || parts[1] === '') return null;
   const h = Number(parts[0]);
   const m = Number(parts[1]);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  if (!Number.isInteger(h) || !Number.isInteger(m)) return null;
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
   return h * 60 + m;
+}
+
+export function formatDurationMinutes(
+  start?: string | null,
+  end?: string | null
+): string | null {
+  const startMin = parseTimeToMinutes(start);
+  const endMin = parseTimeToMinutes(end);
+  if (startMin === null || endMin === null || endMin <= startMin) return null;
+  const total = endMin - startMin;
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  if (hours > 0 && mins > 0) return `${hours} jam ${mins} menit`;
+  if (hours > 0) return `${hours} jam`;
+  return `${mins} menit`;
 }
 
 export function getCurrentMinutesOfDay(): number {

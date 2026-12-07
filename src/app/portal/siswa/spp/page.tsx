@@ -1,4 +1,9 @@
+import type { Metadata } from 'next';
 import { PersonalWorkspace } from '@/components/portal/personal/personal-workspace';
+
+export const metadata: Metadata = {
+  title: 'Tagihan & Pembayaran SPP',
+};
 
 export default function SiswaSppPage() {
   return (

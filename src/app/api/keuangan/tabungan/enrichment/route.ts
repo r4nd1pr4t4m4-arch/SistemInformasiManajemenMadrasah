@@ -809,11 +809,19 @@ export async function POST(request: Request) {
 
     // 6. PENGATURAN & EKSEKUSI POTONG SUKARELA HONORARIUM GTK -> TABUNGAN
     if (body.action === 'UPDATE_GTK_AUTO_SAVE') {
+      const canUseGtkAutoSave =
+        hasAnyRole(session, PERMISSIONS.GTK_PERSONAL_VIEW) || canManageSavings || canManageHonor;
+      if (!canUseGtkAutoSave) {
+        return NextResponse.json(
+          { error: 'Fitur tabungan sukarela honorarium hanya tersedia untuk akun GTK atau pengelola.' },
+          { status: 403 }
+        );
+      }
       const p = z
         .object({
           account_id: z.string().uuid(),
           auto_save_from_honorarium: z.boolean(),
-          auto_save_amount: z.number().min(0),
+          auto_save_amount: z.number().min(0).max(100_000_000),
         })
         .safeParse(body);
       if (!p.success) {
@@ -823,10 +831,21 @@ export async function POST(request: Request) {
         supabase,
         session,
         p.data.account_id,
-        canManageSavings
+        canManageSavings || canManageHonor
       );
       if (!canUpdateAuto) {
         return NextResponse.json({ error: 'Akses ditolak untuk rekening ini.' }, { status: 403 });
+      }
+      const { data: targetAcc } = await supabase
+        .from('savings_accounts')
+        .select('id, owner_type')
+        .eq('id', p.data.account_id)
+        .maybeSingle();
+      if (!targetAcc || (targetAcc.owner_type !== 'GURU' && targetAcc.owner_type !== 'TU')) {
+        return NextResponse.json(
+          { error: 'Pengaturan potong honorarium hanya berlaku untuk rekening milik GTK.' },
+          { status: 403 }
+        );
       }
       const { error } = await supabase
         .from('savings_accounts')

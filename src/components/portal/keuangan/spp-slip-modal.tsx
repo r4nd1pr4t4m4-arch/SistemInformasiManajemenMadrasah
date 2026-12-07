@@ -81,7 +81,7 @@ export function SppSlipModal({
             disabled={downloading}
             onClick={handleSafeClose}
             aria-label="Tutup modal slip SPP"
-            className="absolute top-4 right-4 p-2 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white transition"
+            className="absolute top-3.5 right-3.5 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white transition"
             title="Tutup"
           >
             <X className="w-4 h-4" />

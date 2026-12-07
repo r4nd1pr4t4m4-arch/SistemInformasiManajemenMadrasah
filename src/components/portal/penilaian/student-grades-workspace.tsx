@@ -1,23 +1,31 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
+  AlertCircle,
   Award,
   BookOpen,
   CheckCircle2,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   FileSpreadsheet,
   FileText,
+  Loader2,
   Lock,
+  RefreshCw,
+  RotateCcw,
   Search,
   X,
 } from 'lucide-react';
+import { LoadingState, PermissionDeniedState } from '@/components/ui/state-views';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import {
-  AkademikErrorBanner,
-  AkademikLoading,
-} from '@/components/portal/akademik/akademik-ui';
+  clearPortalSessionCache,
+  usePortalSession,
+} from '@/lib/hooks/use-portal-session';
 import {
   exportAssessmentToPdf,
   exportAssessmentToXlsx,
@@ -64,6 +72,16 @@ interface StudentGradesWorkspaceProps {
   scope: 'siswa' | 'orang-tua';
 }
 
+function canAccessGradesScope(
+  scope: 'siswa' | 'orang-tua',
+  roles: readonly string[]
+): boolean {
+  if (roles.length === 0) return false;
+  if (roles.includes('SUPERADMIN')) return true;
+  if (scope === 'siswa') return roles.includes('SISWA');
+  return roles.includes('ORANG_TUA');
+}
+
 function ScoreBadge({
   score,
   kkm,
@@ -77,16 +95,255 @@ function ScoreBadge({
   const passed = score >= kkm;
   return (
     <span
-      className={`font-bold ${passed ? 'text-emerald-700' : 'text-rose-600'}`}
+      className={`font-bold tabular-nums ${passed ? 'text-emerald-700' : 'text-rose-600'}`}
     >
       {score}
     </span>
   );
 }
 
+function SubjectGradesDetailModal({
+  sub,
+  onClose,
+}: {
+  sub: SubjectGrades;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, true);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const hasRaport = sub.raportScore !== null && sub.raportScore !== undefined;
+  const raportPassed = hasRaport && (sub.raportScore ?? 0) >= sub.kkm;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="subject-grades-modal-title"
+      aria-describedby="subject-grades-modal-desc"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
+    >
+      <div
+        ref={dialogRef}
+        className="bg-white w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 max-h-[90dvh] flex flex-col overflow-hidden my-auto"
+      >
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-100 shrink-0">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 font-mono text-[11px] font-semibold text-slate-600">
+                {sub.subjectCode}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-semibold tabular-nums">
+                KKM: {sub.kkm}
+              </span>
+              {hasRaport && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                    raportPassed
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  Raport: {sub.raportScore} ({raportPassed ? 'Tuntas' : 'Di Bawah KKM'})
+                </span>
+              )}
+            </div>
+            <h2
+              id="subject-grades-modal-title"
+              className="text-base sm:text-lg font-black text-slate-900 leading-snug break-words"
+            >
+              {sub.subjectName}
+            </h2>
+            <p id="subject-grades-modal-desc" className="text-xs text-slate-500">
+              Rincian lengkap komponen Formatif, Sumatif, Praktik, STS, dan SAS.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup rincian nilai"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0 text-xs">
+          {/* Formatif */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-bold text-slate-900">Formatif (Lingkup BAB)</p>
+              <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                Rata-rata: {sub.formatifAverage ?? '-'}
+              </span>
+            </div>
+            {sub.formatif.length === 0 ? (
+              <p className="text-slate-400 italic">Belum ada data formatif.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {sub.formatif.map((ch) => (
+                  <div key={ch.chapterLabel} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 font-semibold text-slate-700">
+                      <span className="break-words">{ch.chapterLabel}</span>
+                      <span className="text-emerald-700 shrink-0 tabular-nums">
+                        Rata: {ch.average ?? '-'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ch.items.map((it) => (
+                        <span
+                          key={it.label}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px]"
+                        >
+                          {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Sumatif & Praktik */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-slate-900">Sumatif</p>
+                <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                  Rata: {sub.sumatif.average ?? '-'}
+                </span>
+              </div>
+              {sub.sumatif.items.length === 0 ? (
+                <p className="text-slate-400 italic">Belum ada data sumatif.</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {sub.sumatif.items.map((it) => (
+                    <span
+                      key={it.label}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px]"
+                    >
+                      {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-slate-900">Praktik</p>
+                <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                  Rata: {sub.praktik.average ?? '-'}
+                </span>
+              </div>
+              {sub.praktik.items.length === 0 ? (
+                <p className="text-slate-400 italic">Belum ada data praktik.</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {sub.praktik.items.map((it) => (
+                    <span
+                      key={it.label}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px]"
+                    >
+                      {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* STS & SAS */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {(
+              [
+                { title: 'STS (Tengah Semester)', exam: sub.sts },
+                { title: 'SAS (Akhir Semester)', exam: sub.sas },
+              ] as const
+            ).map(({ title, exam }) => (
+              <div
+                key={title}
+                className="rounded-2xl border border-slate-200 bg-white p-4 space-y-1.5"
+              >
+                <p className="font-bold text-slate-900">{title}</p>
+                {!exam || exam.score === null ? (
+                  <p className="text-slate-400 italic">Belum ada nilai.</p>
+                ) : (
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <p>
+                      Nilai Utama: <ScoreBadge score={exam.score} kkm={sub.kkm} />
+                    </p>
+                    {exam.remedial_score !== null && (
+                      <p>
+                        Remedial: <strong>{exam.remedial_score}</strong>
+                      </p>
+                    )}
+                    {exam.enrichment_score !== null && (
+                      <p>
+                        Pengayaan: <strong>{exam.enrichment_score}</strong>
+                      </p>
+                    )}
+                    {exam.effective_score !== null &&
+                      exam.effective_score !== undefined &&
+                      exam.effective_score !== exam.score && (
+                        <p className="text-emerald-700 font-semibold">
+                          Nilai Akhir Efektif: {exam.effective_score}
+                        </p>
+                      )}
+                    {exam.notes && (
+                      <p className="text-slate-600 bg-slate-50 rounded-xl px-2.5 py-1.5 break-words mt-1">
+                        Catatan: {exam.notes}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex justify-end shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition"
+          >
+            Tutup
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
+  const pathname = usePathname();
+  const { user: sessionUser, roles: sessionRoles, loading: sessionLoading } = usePortalSession();
+  const sessionUserId = sessionUser?.userId ?? null;
+  const isClientScopeAuthorized =
+    sessionLoading || !sessionUser || canAccessGradesScope(scope, sessionRoles);
+
   const [loading, setLoading] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const [academicYear, setAcademicYear] = useState<{ name: string; semester: string } | null>(null);
   const [students, setStudents] = useState<
     Array<{ id: string; full_name: string; nis: string | null }>
@@ -104,6 +361,10 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
   } | null>(null);
   const [subjects, setSubjects] = useState<SubjectGrades[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [kkmFilter, setKkmFilter] = useState<'ALL' | 'PASSED' | 'BELOW' | 'PENDING'>('ALL');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+  const [exportingMode, setExportingMode] = useState<'pdf' | 'xlsx' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [surveyGate, setSurveyGate] = useState<{
     blocked: boolean;
     missingStudentSurvey: boolean;
@@ -116,7 +377,9 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
   const applyGradesData = useCallback((data: Record<string, unknown>) => {
     setAcademicYear(data.academicYear as { name: string; semester: string } | null);
     setStudents(
-      (data.students as Array<{ id: string; full_name: string; nis: string | null }>) || []
+      Array.isArray(data.students)
+        ? (data.students as Array<{ id: string; full_name: string; nis: string | null }>)
+        : []
     );
     setSelectedStudent(
       (data.selectedStudent as { id: string; full_name: string; nis: string | null } | null) ??
@@ -125,80 +388,103 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
     setClassroom(
       (data.classroom as { id: string; name: string; grade_level: string } | null) ?? null
     );
-    setSubjects((data.subjects as SubjectGrades[]) || []);
+    setSubjects(Array.isArray(data.subjects) ? (data.subjects as SubjectGrades[]) : []);
+    setHasLoadedOnce(true);
   }, []);
 
-  const loadGrades = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const params = new URLSearchParams({ scope });
-      if (requestedStudentId) params.set('studentId', requestedStudentId);
-      const [data, gateData] = await Promise.all([
-        fetch(`/api/penilaian/student-view?${params.toString()}`).then(
-          async (res) => {
-            const json = await res.json();
-            if (!res.ok) throw new Error(json.error || 'Gagal memuat data nilai.');
-            return json;
-          }
-        ),
-        fetch(`/api/survei/completion-check?${params.toString()}`, {
-          cache: 'no-store',
-        })
-          .then(async (res) => (res.ok ? res.json() : null))
-          .catch(() => null),
-      ]);
-      applyGradesData(data);
-      setSurveyGate(gateData && gateData.blocked ? gateData : null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
-    } finally {
-      setLoading(false);
-    }
-  }, [scope, requestedStudentId, applyGradesData]);
-
   useEffect(() => {
-    let active = true;
+    if (sessionLoading || !sessionUserId || !isClientScopeAuthorized) return;
+
+    const controller = new AbortController();
     const params = new URLSearchParams({ scope });
     if (requestedStudentId) params.set('studentId', requestedStudentId);
 
     Promise.all([
-      fetch(`/api/penilaian/student-view?${params.toString()}`).then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Gagal memuat data nilai.');
-        return data;
+      fetch(`/api/penilaian/student-view?${params.toString()}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      }).then(async (res) => {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const err = new Error(json?.error || 'Gagal memuat data nilai.') as Error & {
+            status?: number;
+          };
+          err.status = res.status;
+          throw err;
+        }
+        return json as Record<string, unknown>;
       }),
       fetch(`/api/survei/completion-check?${params.toString()}`, {
         cache: 'no-store',
+        signal: controller.signal,
       })
         .then(async (res) => (res.ok ? res.json() : null))
         .catch(() => null),
     ])
       .then(([data, gateData]) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         setError(null);
+        setErrorStatus(null);
         applyGradesData(data);
         setSurveyGate(gateData && gateData.blocked ? gateData : null);
       })
       .catch((err) => {
-        if (!active) return;
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        const status =
+          typeof (err as { status?: unknown })?.status === 'number'
+            ? (err as { status: number }).status
+            : null;
+        if (status === 401) {
+          clearPortalSessionCache();
+          setSubjects([]);
+          setSelectedStudent(null);
+        } else if (status === 403) {
+          setSubjects([]);
+          setSelectedStudent(null);
+        }
+        setErrorStatus(status);
         setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
+
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [scope, requestedStudentId, applyGradesData]);
+  }, [
+    scope,
+    requestedStudentId,
+    reloadTick,
+    applyGradesData,
+    sessionLoading,
+    sessionUserId,
+    isClientScopeAuthorized,
+  ]);
 
   const filteredSubjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return subjects;
-    return subjects.filter(
-      (s) => s.subjectName.toLowerCase().includes(q) || s.subjectCode.toLowerCase().includes(q)
-    );
-  }, [subjects, searchQuery]);
+    return subjects.filter((s) => {
+      const hasRaport = s.raportScore !== null && s.raportScore !== undefined;
+      if (kkmFilter === 'PASSED' && (!hasRaport || (s.raportScore ?? 0) < s.kkm)) return false;
+      if (kkmFilter === 'BELOW' && (!hasRaport || (s.raportScore ?? 0) >= s.kkm)) return false;
+      if (kkmFilter === 'PENDING' && hasRaport) return false;
+      if (q) {
+        return (
+          s.subjectName.toLowerCase().includes(q) || s.subjectCode.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [subjects, searchQuery, kkmFilter]);
+
+  const selectedSubject = useMemo(
+    () =>
+      selectedSubjectId
+        ? subjects.find((s) => s.subjectId === selectedSubjectId) ?? null
+        : null,
+    [subjects, selectedSubjectId]
+  );
 
   const summaryStats = useMemo(() => {
     const withRaport = subjects.filter(
@@ -257,11 +543,100 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
     };
   }
 
-  if (loading) return <AkademikLoading label="Memuat data nilai..." />;
-  if (error) return <AkademikErrorBanner error={error} onRetry={loadGrades} />;
+  async function handleExport(mode: 'pdf' | 'xlsx') {
+    if (exportingMode || subjects.length === 0 || surveyGate?.blocked) return;
+    setExportingMode(mode);
+    setExportError(null);
+    try {
+      const payload = buildExportPayload();
+      if (mode === 'pdf') {
+        await Promise.resolve(exportAssessmentToPdf(payload));
+      } else {
+        await Promise.resolve(exportAssessmentToXlsx(payload));
+      }
+    } catch {
+      setExportError(
+        `Gagal mengekspor rekap nilai ke ${mode.toUpperCase()}. Silakan coba lagi.`
+      );
+    } finally {
+      setExportingMode(null);
+    }
+  }
+
+  const isUnauthenticated = !sessionLoading && !sessionUserId;
+  const effectiveError = isUnauthenticated
+    ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+    : error;
+  const effectiveErrorStatus = isUnauthenticated ? 401 : errorStatus;
+  const isInitialLoading = (loading || sessionLoading) && !hasLoadedOnce && !effectiveError;
+  const isRefreshing = loading && hasLoadedOnce;
+  const loginHref = pathname ? `/login?next=${encodeURIComponent(pathname)}` : '/login';
+  const hasFilter = searchQuery.trim().length > 0 || kkmFilter !== 'ALL';
+
+  if (!sessionLoading && !isClientScopeAuthorized) {
+    return (
+      <div className="py-4">
+        <PermissionDeniedState currentRoles={sessionRoles} />
+      </div>
+    );
+  }
+
+  if (isInitialLoading) {
+    return (
+      <LoadingState
+        variant="skeleton"
+        rows={6}
+        title="Memuat data nilai & rapor..."
+      />
+    );
+  }
+
+  if (effectiveError && effectiveErrorStatus === 403) {
+    return (
+      <div className="py-4">
+        <PermissionDeniedState description={effectiveError} currentRoles={sessionRoles} />
+      </div>
+    );
+  }
+
+  if (effectiveError) {
+    return (
+      <div
+        role="alert"
+        className="max-w-3xl mx-auto rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      >
+        <div className="flex items-start sm:items-center gap-2 min-w-0">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+          <span className="leading-relaxed break-words">{effectiveError}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {effectiveErrorStatus === 401 && (
+            <Link
+              href={loginHref}
+              className="min-h-[40px] inline-flex items-center px-3.5 py-2 rounded-xl bg-rose-700 text-white font-semibold hover:bg-rose-800 transition"
+            >
+              Masuk Kembali
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              setError(null);
+              setErrorStatus(null);
+              setReloadTick((t) => t + 1);
+            }}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5 pb-6">
+    <div className="max-w-7xl mx-auto space-y-5 pb-6 min-w-0 overflow-x-clip">
       {/* Header Card */}
       <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="min-w-0 space-y-1">
@@ -271,13 +646,13 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
               {scope === 'siswa' ? 'Rekap Nilai Saya (Read-Only)' : 'Rekap Nilai Anak (Read-Only)'}
             </span>
           </div>
-          <h2 className="text-base sm:text-lg font-bold text-slate-900 break-words">
+          <h1 className="text-base sm:text-lg font-bold text-slate-900 break-words">
             {selectedStudent?.full_name || 'Data Siswa'}{' '}
             <span className="text-slate-400 font-normal">—</span>{' '}
             <span className="text-emerald-700">
               {classroom ? `Kelas ${classroom.name}` : 'Belum Masuk Rombel'}
             </span>
-          </h2>
+          </h1>
           {academicYear && (
             <p className="text-xs text-slate-500">
               Tahun Ajaran {academicYear.name} ({academicYear.semester})
@@ -286,7 +661,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
           )}
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
           {students.length > 1 && (
             <div className="flex items-center gap-2 w-full sm:w-auto">
               <label
@@ -297,14 +672,18 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
               </label>
               <select
                 id="student-switcher"
+                disabled={loading}
                 value={requestedStudentId || selectedStudent?.id || ''}
                 aria-label="Pilih siswa"
                 onChange={(e) => {
                   setLoading(true);
+                  setHasLoadedOnce(false);
                   setSearchQuery('');
+                  setKkmFilter('ALL');
+                  setSelectedSubjectId(null);
                   setRequestedStudentId(e.target.value);
                 }}
-                className="flex-1 sm:w-auto px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="flex-1 sm:w-auto min-h-[42px] sm:min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
               >
                 {students.map((st) => (
                   <option key={st.id} value={st.id}>
@@ -315,28 +694,77 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
             </div>
           )}
 
-          {subjects.length > 0 && !surveyGate?.blocked && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => exportAssessmentToPdf(buildExportPayload())}
-                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold transition"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => exportAssessmentToXlsx(buildExportPayload())}
-                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold transition"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>XLSX</span>
-              </button>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {subjects.length > 0 && !surveyGate?.blocked && (
+              <>
+                <button
+                  type="button"
+                  disabled={Boolean(exportingMode)}
+                  aria-busy={exportingMode === 'pdf' || undefined}
+                  onClick={() => void handleExport('pdf')}
+                  className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50 text-xs font-semibold transition"
+                >
+                  {exportingMode === 'pdf' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5" />
+                  )}
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(exportingMode)}
+                  aria-busy={exportingMode === 'xlsx' || undefined}
+                  onClick={() => void handleExport('xlsx')}
+                  className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 text-xs font-semibold transition"
+                >
+                  {exportingMode === 'xlsx' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                  )}
+                  <span>XLSX</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={loading}
+              aria-busy={loading || undefined}
+              onClick={() => {
+                setLoading(true);
+                setError(null);
+                setErrorStatus(null);
+                setReloadTick((t) => t + 1);
+              }}
+              className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-50 text-xs font-semibold transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Menyegarkan...' : 'Segarkan'}</span>
+            </button>
+          </div>
         </div>
       </div>
+
+      {exportError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 flex items-center justify-between gap-2"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="break-words">{exportError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setExportError(null)}
+            aria-label="Tutup pesan gagal ekspor"
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg hover:bg-rose-100 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Gerbang Blokir Sementara Survei Evaluasi Akhir Semester */}
       {surveyGate?.blocked ? (
@@ -434,11 +862,13 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="glass-card rounded-2xl p-4">
             <p className="text-[11px] font-semibold text-slate-500">Total Mata Pelajaran</p>
-            <p className="text-lg font-bold text-slate-900 mt-0.5">{summaryStats.totalSubjects}</p>
+            <p className="text-lg font-bold text-slate-900 mt-0.5 tabular-nums">
+              {summaryStats.totalSubjects}
+            </p>
           </div>
           <div className="glass-card rounded-2xl p-4">
             <p className="text-[11px] font-semibold text-slate-500">Nilai Raport Tersedia</p>
-            <p className="text-lg font-bold text-emerald-700 mt-0.5">
+            <p className="text-lg font-bold text-emerald-700 mt-0.5 tabular-nums">
               {summaryStats.raportReady}{' '}
               <span className="text-xs font-normal text-slate-400">
                 / {summaryStats.totalSubjects}
@@ -447,41 +877,70 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
           </div>
           <div className="glass-card rounded-2xl p-4">
             <p className="text-[11px] font-semibold text-slate-500">Tuntas KKM (Raport)</p>
-            <p className="text-lg font-bold text-emerald-700 mt-0.5">
+            <p className="text-lg font-bold text-emerald-700 mt-0.5 tabular-nums">
               {summaryStats.passedCount}
             </p>
           </div>
           <div className="glass-card rounded-2xl p-4">
             <p className="text-[11px] font-semibold text-slate-500">Rata-rata Raport</p>
-            <p className="text-lg font-bold text-slate-900 mt-0.5">
+            <p className="text-lg font-bold text-slate-900 mt-0.5 tabular-nums">
               {summaryStats.avgRaport ?? '-'}
             </p>
           </div>
         </div>
       )}
 
-      {subjects.length > 3 && (
-        <div className="glass-card rounded-2xl p-3 sm:p-4">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+      {subjects.length > 0 && (
+        <div className="glass-card rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari mata pelajaran..."
+              placeholder="Cari mata pelajaran atau kode mapel..."
               aria-label="Cari mata pelajaran"
-              className="w-full pl-8 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="w-full min-h-[42px] sm:min-h-[40px] pl-9 pr-10 py-2 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Hapus pencarian"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Filter status KKM"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 sm:flex-wrap sm:overflow-visible shrink-0"
+          >
+            {(
+              [
+                { key: 'ALL', label: 'Semua' },
+                { key: 'PASSED', label: 'Tuntas KKM' },
+                { key: 'BELOW', label: 'Di Bawah KKM' },
+                { key: 'PENDING', label: 'Belum Raport' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                aria-pressed={kkmFilter === tab.key}
+                onClick={() => setKkmFilter(tab.key)}
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap ${
+                  kkmFilter === tab.key
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -501,8 +960,24 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
           Belum ada data penilaian pada tahun ajaran/semester aktif.
         </div>
       ) : filteredSubjects.length === 0 ? (
-        <div className="glass-card rounded-3xl p-8 text-center text-xs text-slate-500">
-          Tidak ada mata pelajaran yang cocok dengan pencarian &ldquo;{searchQuery}&rdquo;.
+        <div className="glass-card rounded-3xl p-8 text-center space-y-3">
+          <p className="text-xs sm:text-sm font-semibold text-slate-600 break-words">
+            {searchQuery.trim()
+              ? `Tidak ada mata pelajaran yang cocok dengan pencarian "${searchQuery.trim()}".`
+              : 'Tidak ada mata pelajaran yang cocok dengan filter status KKM terpilih.'}
+          </p>
+          {hasFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setKkmFilter('ALL');
+              }}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -510,25 +985,25 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
             const hasRaport = sub.raportScore !== null && sub.raportScore !== undefined;
             const raportPassed = hasRaport && (sub.raportScore ?? 0) >= sub.kkm;
             return (
-              <div key={sub.subjectId} className="glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+              <div key={sub.subjectId} className="glass-card rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
                 {/* Subject Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                   <div className="flex items-center gap-2 min-w-0">
                     <BookOpen className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <h3 className="text-sm font-bold text-slate-900 break-words">
+                    <h2 className="text-sm font-bold text-slate-900 break-words">
                       {sub.subjectName}
-                    </h3>
+                    </h2>
                     <span className="text-[11px] font-mono text-slate-400 shrink-0">
                       ({sub.subjectCode})
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">
+                    <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 tabular-nums">
                       KKM: {sub.kkm}
                     </span>
                     {hasRaport && (
                       <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums ${
                           raportPassed
                             ? 'bg-emerald-100 text-emerald-800'
                             : 'bg-rose-100 text-rose-800'
@@ -538,6 +1013,14 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                         Raport: {sub.raportScore}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSubjectId(sub.subjectId)}
+                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-slate-700 text-[11px] font-semibold transition"
+                    >
+                      <span>Rincian</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
 
@@ -707,6 +1190,13 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
         </div>
       )}
         </>
+      )}
+
+      {selectedSubject && (
+        <SubjectGradesDetailModal
+          sub={selectedSubject}
+          onClose={() => setSelectedSubjectId(null)}
+        />
       )}
     </div>
   );

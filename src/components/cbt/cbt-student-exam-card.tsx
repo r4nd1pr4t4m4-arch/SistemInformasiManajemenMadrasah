@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -35,6 +35,16 @@ export function CbtStudentExamCard({
   );
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!result.allowed || !result.card) {
     return (
@@ -60,18 +70,27 @@ export function CbtStudentExamCard({
   const card: CbtStudentExamCardPayload = result.card;
 
   async function handleCopy(field: 'username' | 'password', value: string) {
+    setCopyError(null);
     try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
       await navigator.clipboard.writeText(value);
       setCopiedField(field);
-      setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedField((prev) => (prev === field ? null : prev));
       }, 1800);
     } catch {
-      // Ignore clipboard failures in restricted environments
+      setCopyError('Gagal menyalin otomatis. Silakan blok dan salin teks secara manual.');
     }
   }
 
   async function handleDownloadPdf() {
+    if (downloadingPdf) return;
     setDownloadingPdf(true);
     setPdfError(null);
     try {
@@ -220,7 +239,8 @@ export function CbtStudentExamCard({
               <button
                 type="button"
                 onClick={() => handleCopy('username', card.username)}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                aria-label="Salin username CBT"
+                className="inline-flex min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 transition"
                 title="Salin username"
               >
                 {copiedField === 'username' ? (
@@ -243,8 +263,10 @@ export function CbtStudentExamCard({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
+                  aria-pressed={showPassword}
+                  aria-label={showPassword ? 'Sembunyikan password CBT' : 'Lihat password CBT'}
                   onClick={() => setShowPassword((prev) => !prev)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  className="inline-flex min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 transition"
                   title={showPassword ? 'Sembunyikan password' : 'Lihat password'}
                 >
                   {showPassword ? (
@@ -256,7 +278,8 @@ export function CbtStudentExamCard({
                 <button
                   type="button"
                   onClick={() => handleCopy('password', card.plain_password)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  aria-label="Salin password CBT"
+                  className="inline-flex min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 transition"
                   title="Salin password"
                 >
                   {copiedField === 'password' ? (
@@ -268,15 +291,23 @@ export function CbtStudentExamCard({
               </div>
             </div>
           </div>
+          {copyError && (
+            <p role="alert" className="mt-2 text-[11px] font-medium text-amber-800">
+              {copyError}
+            </p>
+          )}
         </div>
 
         {pdfError && (
-          <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          <p
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+          >
             {pdfError}
           </p>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-0.5">
           <p className="text-[11px] text-slate-500">
             Simpan kartu ini dan jangan bagikan kredensial ke pihak lain.
           </p>
@@ -284,14 +315,15 @@ export function CbtStudentExamCard({
             type="button"
             onClick={handleDownloadPdf}
             disabled={downloadingPdf}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-800 disabled:opacity-60"
+            aria-busy={downloadingPdf || undefined}
+            className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-800 disabled:opacity-60 shrink-0"
           >
             {downloadingPdf ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Download className="h-3.5 w-3.5" />
             )}
-            Unduh Kartu Ujian PDF
+            <span>{downloadingPdf ? 'Menyiapkan PDF...' : 'Unduh Kartu Ujian PDF'}</span>
           </button>
         </div>
       </div>

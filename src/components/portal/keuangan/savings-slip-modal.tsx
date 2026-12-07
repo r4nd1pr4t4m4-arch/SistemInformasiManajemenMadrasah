@@ -163,13 +163,17 @@ export function SavingsSlipModal({
               <span className="text-slate-500">
                 {isTarik ? 'Nominal Penarikan Saldo' : 'Nominal Setoran'}
               </span>
-              <strong className="text-slate-900">{formatRupiah(Number(slip.amount) || 0)}</strong>
+              <strong className="text-slate-900 tabular-nums">
+                {formatRupiah(Number(slip.amount) || 0)}
+              </strong>
             </div>
 
             {isTarik && (
               <div className="flex flex-wrap justify-between gap-2 py-1.5 border-b border-slate-100 text-rose-600">
                 <span>Potongan Fee ({feePct}%)</span>
-                <strong>{feeAmt > 0 ? `- ${formatRupiah(feeAmt)}` : 'Rp 0'}</strong>
+                <strong className="tabular-nums">
+                  {feeAmt > 0 ? `- ${formatRupiah(feeAmt)}` : 'Rp 0'}
+                </strong>
               </div>
             )}
 
@@ -177,14 +181,14 @@ export function SavingsSlipModal({
               <span className="font-bold text-emerald-900">
                 {isTarik ? 'Diterima Bersih Tunai' : 'Masuk ke Rekening'}
               </span>
-              <span className="text-base font-black text-emerald-700">
+              <span className="text-base font-black text-emerald-700 tabular-nums">
                 {formatRupiah(isTarik ? netAmt : Number(slip.amount) || 0)}
               </span>
             </div>
 
             <div className="flex flex-wrap justify-between gap-2 py-1.5">
               <span className="text-slate-500 font-medium">Saldo Rekening Akhir</span>
-              <strong className="text-slate-900 font-mono">
+              <strong className="text-slate-900 font-mono tabular-nums">
                 {formatRupiah(Number(slip.balanceAfter) || 0)}
               </strong>
             </div>
@@ -205,34 +209,35 @@ export function SavingsSlipModal({
               <span>{downloadError}</span>
             </div>
           )}
+        </div>
 
-          <div className="pt-2 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2">
-            <button
-              type="button"
-              disabled={downloading}
-              onClick={onClose}
-              className="min-h-[44px] sm:min-h-[40px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold text-xs transition"
-            >
-              Tutup
-            </button>
-            <button
-              type="button"
-              onClick={handleDownload}
-              disabled={downloading}
-              aria-busy={downloading || undefined}
-              className="flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition shadow-sm"
-            >
-              {downloading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> Menyiapkan PNG...
-                </>
-              ) : (
-                <>
-                  <Download className="w-4 h-4" /> Unduh Slip PNG
-                </>
-              )}
-            </button>
-          </div>
+        {/* Sticky Footer */}
+        <div className="px-5 py-3.5 sm:px-6 border-t border-slate-100 bg-slate-50/70 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={onClose}
+            className="min-h-[44px] sm:min-h-[40px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold text-xs transition"
+          >
+            Tutup
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={downloading}
+            aria-busy={downloading || undefined}
+            className="flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition shadow-sm"
+          >
+            {downloading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" /> Menyiapkan PNG...
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4" /> Unduh Slip PNG
+              </>
+            )}
+          </button>
         </div>
       </div>
     </div>

@@ -11,36 +11,67 @@ import {
   type RaportWeights,
 } from '@/lib/domain/penilaian';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' };
+const ALLOWED_SCOPES = new Set(['siswa', 'orang-tua']);
+
 export async function GET(request: Request) {
   const { session, errorResponse } = await requireApiRoles(['SISWA', 'ORANG_TUA', 'SUPERADMIN']);
   if (errorResponse || !session) return errorResponse;
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Konfigurasi database belum siap.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Konfigurasi database belum siap.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   const { searchParams } = new URL(request.url);
   const requestedStudentId = searchParams.get('studentId');
   const requestedScope = searchParams.get('scope');
+
+  if (requestedScope && !ALLOWED_SCOPES.has(requestedScope)) {
+    return NextResponse.json(
+      { error: 'Parameter ruang lingkup (scope) tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  const isSuperadmin = session.roles.includes('SUPERADMIN');
+  const isSiswa = session.roles.includes('SISWA');
+  const isOrtu = session.roles.includes('ORANG_TUA');
+
+  if (
+    (requestedScope === 'siswa' && !isSiswa && !isSuperadmin) ||
+    (requestedScope === 'orang-tua' && !isOrtu && !isSuperadmin)
+  ) {
+    return NextResponse.json(
+      { error: 'Akses ditolak. Peran akun Anda tidak memiliki izin untuk ruang lingkup ini.' },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+
   const db = createSupabaseAdminClient();
 
   const activeYear = await getActiveAcademicYear(db);
   if (!activeYear) {
-    return NextResponse.json({ error: 'Tahun ajaran aktif tidak ditemukan.' }, { status: 404 });
+    return NextResponse.json(
+      { error: 'Tahun ajaran aktif tidak ditemukan.' },
+      { status: 404, headers: NO_STORE_HEADERS }
+    );
   }
 
   let linkedStudents: Array<{ id: string; full_name: string; nis: string | null }> = [];
 
-  const preferGuardian = requestedScope === 'orang-tua' && session.roles.includes('ORANG_TUA');
+  const preferGuardian = requestedScope === 'orang-tua' && isOrtu;
 
-  if (!preferGuardian && session.roles.includes('SISWA')) {
+  if (!preferGuardian && isSiswa && requestedScope !== 'orang-tua') {
     const { data: studentRow } = await db
       .from('students')
       .select('id, full_name, nis')
       .eq('profile_id', session.userId)
       .maybeSingle();
     if (studentRow) linkedStudents = [studentRow];
-  } else if (session.roles.includes('ORANG_TUA')) {
+  } else if (isOrtu && requestedScope !== 'siswa') {
     const { data: guardianRows } = await db
       .from('student_guardians')
       .select('student:students(id, full_name, nis)')
@@ -55,7 +86,7 @@ export async function GET(request: Request) {
     linkedStudents = Array.from(map.values()).sort((a, b) =>
       a.full_name.localeCompare(b.full_name)
     );
-  } else if (session.roles.includes('SUPERADMIN')) {
+  } else if (isSuperadmin) {
     const { data: sampleStudents } = await db
       .from('students')
       .select('id, full_name, nis')
@@ -66,13 +97,16 @@ export async function GET(request: Request) {
   }
 
   if (linkedStudents.length === 0) {
-    return NextResponse.json({
-      academicYear: activeYear,
-      students: [],
-      selectedStudent: null,
-      classroom: null,
-      subjects: [],
-    });
+    return NextResponse.json(
+      {
+        academicYear: activeYear,
+        students: [],
+        selectedStudent: null,
+        classroom: null,
+        subjects: [],
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const selectedStudent =
@@ -93,24 +127,27 @@ export async function GET(request: Request) {
     : null;
 
   if (!classroom) {
-    return NextResponse.json({
-      academicYear: activeYear,
-      students: linkedStudents,
-      selectedStudent,
-      classroom: null,
-      subjects: [],
-    });
+    return NextResponse.json(
+      {
+        academicYear: activeYear,
+        students: linkedStudents,
+        selectedStudent,
+        classroom: null,
+        subjects: [],
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const gradeLevel = String(classroom.grade_level);
 
   const [
-    { data: scheduleRows },
-    { data: chapters },
-    { data: columns },
-    { data: colScores },
-    { data: examScores },
-    { data: raportWeightRows },
+    { data: scheduleRows, error: scheduleErr },
+    { data: chapters, error: chapErr },
+    { data: columns, error: colErr },
+    { data: colScores, error: colScoreErr },
+    { data: examScores, error: examScoreErr },
+    { data: raportWeightRows, error: weightErr },
   ] = await Promise.all([
     db
       .from('schedules')
@@ -147,6 +184,16 @@ export async function GET(request: Request) {
       .eq('academic_year_id', activeYear.id)
       .eq('grade_level', gradeLevel),
   ]);
+
+  const firstQueryErr =
+    scheduleErr || chapErr || colErr || colScoreErr || examScoreErr || weightErr;
+  if (firstQueryErr) {
+    console.error('[api/penilaian/student-view] query error:', firstQueryErr.message);
+    return NextResponse.json(
+      { error: 'Gagal memuat data penilaian siswa. Silakan coba beberapa saat lagi.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
 
   const subjectMap = new Map<string, { id: string; code: string; name: string }>();
   for (const row of scheduleRows || []) {
@@ -323,11 +370,14 @@ export async function GET(request: Request) {
     });
   }
 
-  return NextResponse.json({
-    academicYear: activeYear,
-    students: linkedStudents,
-    selectedStudent,
-    classroom,
-    subjects: subjectsPayload,
-  });
+  return NextResponse.json(
+    {
+      academicYear: activeYear,
+      students: linkedStudents,
+      selectedStudent,
+      classroom,
+      subjects: subjectsPayload,
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }

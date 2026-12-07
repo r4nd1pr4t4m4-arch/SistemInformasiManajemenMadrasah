@@ -1,4 +1,9 @@
+import type { Metadata } from 'next';
 import { PersonalWorkspace } from '@/components/portal/personal/personal-workspace';
+
+export const metadata: Metadata = {
+  title: 'Buku Tabungan Digital Saya',
+};
 
 export default function SiswaTabunganPage() {
   return (

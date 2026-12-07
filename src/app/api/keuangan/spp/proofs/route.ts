@@ -16,8 +16,16 @@ const SubmitProofSchema = z.object({
   bill_id: z.string().uuid(),
   amount_claimed: z.number().finite().positive('Nominal transfer harus lebih dari 0.').max(999_999_999_999),
   payment_method: z.enum(['TRANSFER', 'QRIS']).default('TRANSFER'),
-  transfer_date: z.string().min(8).max(30),
-  proof_file_url: z.string().min(4, 'Tautan atau berkas bukti transfer wajib diisi.').max(2048),
+  transfer_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal transfer harus YYYY-MM-DD.'),
+  proof_file_url: z
+    .string()
+    .trim()
+    .min(4, 'Tautan atau berkas bukti transfer wajib diisi.')
+    .max(2048)
+    .refine(
+      (val) => /^https?:\/\//i.test(val) || val.startsWith('/api/'),
+      'URL bukti transfer harus diawali https:// atau http://.'
+    ),
   notes: z.string().max(500).optional().nullable(),
 });
 

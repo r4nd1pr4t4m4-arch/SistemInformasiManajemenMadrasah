@@ -1,24 +1,248 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CalendarDays,
+  ChevronRight,
   ClipboardCheck,
   Clock,
+  GraduationCap,
+  Layers,
   RotateCcw,
   Search,
   Sparkles,
+  User,
+  Users,
   X,
 } from 'lucide-react';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import {
   DAY_NAMES,
   PersonalEmptyState,
+  formatDurationMinutes,
   formatTimeShort,
   parseTimeToMinutes,
   type PersonalPayload,
   type PersonalScope,
 } from './types';
+
+type ScheduleItem = PersonalPayload['schedules'][number];
+
+function compareSchedulesByTime(a: ScheduleItem, b: ScheduleItem): number {
+  const startA = parseTimeToMinutes(a.start_time) ?? Number.MAX_SAFE_INTEGER;
+  const startB = parseTimeToMinutes(b.start_time) ?? Number.MAX_SAFE_INTEGER;
+  if (startA !== startB) return startA - startB;
+  const endA = parseTimeToMinutes(a.end_time) ?? Number.MAX_SAFE_INTEGER;
+  const endB = parseTimeToMinutes(b.end_time) ?? Number.MAX_SAFE_INTEGER;
+  if (endA !== endB) return endA - endB;
+  return (a.subject?.name || '').localeCompare(b.subject?.name || '', 'id-ID');
+}
+
+function ScheduleDetailModal({
+  item,
+  scope,
+  classroom,
+  todayDay,
+  nowMinutes,
+  onClose,
+}: {
+  item: ScheduleItem;
+  scope: PersonalScope;
+  classroom: PersonalPayload['classroom'];
+  todayDay: number;
+  nowMinutes: number | null;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, true);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const startMin = parseTimeToMinutes(item.start_time);
+  const endMin = parseTimeToMinutes(item.end_time);
+  const isToday = todayDay > 0 && item.day_of_week === todayDay;
+  const isOngoing =
+    isToday &&
+    nowMinutes !== null &&
+    startMin !== null &&
+    endMin !== null &&
+    nowMinutes >= startMin &&
+    nowMinutes < endMin;
+  const isUpcomingToday =
+    isToday && nowMinutes !== null && startMin !== null && startMin > nowMinutes;
+  const isFinishedToday =
+    isToday && nowMinutes !== null && endMin !== null && nowMinutes >= endMin;
+
+  const durationLabel = formatDurationMinutes(item.start_time, item.end_time);
+  const className = item.classroom?.name || classroom?.name || '-';
+  const homeroomName = classroom?.homeroom_teacher?.full_name || null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="schedule-detail-modal-title"
+      aria-describedby="schedule-detail-modal-desc"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
+    >
+      <div
+        ref={dialogRef}
+        className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 max-h-[90dvh] flex flex-col overflow-hidden my-auto"
+      >
+        {/* Header Modal */}
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-100 shrink-0">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold">
+                <CalendarDays className="w-3 h-3 text-emerald-600" />
+                {DAY_NAMES[item.day_of_week] || `Hari ${item.day_of_week}`}
+              </span>
+              {item.subject?.code && (
+                <span className="px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 font-mono text-[11px] font-semibold text-slate-600">
+                  {item.subject.code}
+                </span>
+              )}
+              {isOngoing && (
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                  BERLANGSUNG
+                </span>
+              )}
+              {isUpcomingToday && (
+                <span className="px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-bold">
+                  AKAN DATANG HARI INI
+                </span>
+              )}
+              {isFinishedToday && (
+                <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold">
+                  SELESAI HARI INI
+                </span>
+              )}
+            </div>
+            <h2
+              id="schedule-detail-modal-title"
+              className="text-base sm:text-lg font-black text-slate-900 leading-snug break-words"
+            >
+              {item.subject?.name || 'Mata Pelajaran'}
+            </h2>
+            <p id="schedule-detail-modal-desc" className="text-xs text-slate-500">
+              Detail lengkap sesi pembelajaran aktif.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup detail jadwal"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body Modal (Scrollable) */}
+        <div className="p-5 space-y-3.5 overflow-y-auto flex-1 min-h-0">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 shrink-0" /> Waktu Pelajaran
+              </p>
+              <p className="text-sm font-black text-emerald-950 tabular-nums">
+                {formatTimeShort(item.start_time)} – {formatTimeShort(item.end_time)}
+              </p>
+              {durationLabel && (
+                <p className="text-[11px] font-medium text-emerald-800/80">
+                  Durasi: {durationLabel}
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5 shrink-0" /> Beban Jam (JTM)
+              </p>
+              <p className="text-sm font-black text-slate-900 tabular-nums">
+                {Number(item.jtm_count) || 0} JTM
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Jam Tatap Muka terjadwal
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100">
+            <div className="px-4 py-3 flex items-start gap-3">
+              <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 mt-0.5">
+                <User className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-slate-500">
+                  {scope === 'gtk' ? 'Guru Pengampu' : 'Guru Mata Pelajaran'}
+                </p>
+                <p className="text-xs sm:text-sm font-bold text-slate-900 break-words mt-0.5">
+                  {item.teacher?.full_name || 'Belum ditetapkan'}
+                </p>
+              </div>
+            </div>
+
+            <div className="px-4 py-3 flex items-start gap-3">
+              <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 mt-0.5">
+                <GraduationCap className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-slate-500">Rombel Kelas</p>
+                <p className="text-xs sm:text-sm font-bold text-slate-900 break-words mt-0.5">
+                  {className}
+                </p>
+                {scope !== 'gtk' && homeroomName && (
+                  <p className="text-[11px] text-slate-500 mt-0.5 break-words">
+                    Wali Kelas: {homeroomName}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {item.subject?.subject_group && (
+              <div className="px-4 py-3 flex items-start gap-3">
+                <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 mt-0.5">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold text-slate-500">Kelompok Mata Pelajaran</p>
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 break-words mt-0.5">
+                    {item.subject.subject_group}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer Modal */}
+        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex justify-end shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition"
+          >
+            Tutup
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function JadwalPelajaranSection({
   data,
@@ -33,67 +257,110 @@ export function JadwalPelajaranSection({
 }) {
   const [scheduleDayFilter, setScheduleDayFilter] = useState<'ALL' | 'TODAY' | number>('ALL');
   const [scheduleSearch, setScheduleSearch] = useState('');
+  const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null);
 
-  const hasSunday = data.schedules.some((s) => s.day_of_week === 7);
-  const activeDayNumbers = hasSunday ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6];
+  const schedules = useMemo(
+    () => (Array.isArray(data.schedules) ? data.schedules : []),
+    [data.schedules]
+  );
+
+  const selectedSchedule = useMemo(
+    () => (selectedScheduleId ? schedules.find((s) => s.id === selectedScheduleId) ?? null : null),
+    [schedules, selectedScheduleId]
+  );
+
+  const activeDayNumbers = useMemo(() => {
+    const hasSunday = schedules.some((s) => s.day_of_week === 7);
+    return hasSunday ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6];
+  }, [schedules]);
 
   const q = scheduleSearch.trim().toLowerCase();
-  const matchingSchedules = data.schedules.filter((s) => {
-    if (!q) return true;
-    const haystack = `${s.subject?.name || ''} ${s.subject?.code || ''} ${
-      s.teacher?.full_name || ''
-    } ${s.classroom?.name || ''}`.toLowerCase();
-    return haystack.includes(q);
-  });
+
+  const matchingSchedules = useMemo(() => {
+    if (!q) return schedules;
+    return schedules.filter((s) => {
+      const haystack = `${s.subject?.name || ''} ${s.subject?.code || ''} ${
+        s.subject?.subject_group || ''
+      } ${s.teacher?.full_name || ''} ${s.classroom?.name || ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [schedules, q]);
 
   const effectiveDayFilter =
     scheduleDayFilter === 'TODAY' && !activeDayNumbers.includes(todayDay)
       ? 'ALL'
       : scheduleDayFilter;
 
-  const visibleDays =
-    effectiveDayFilter === 'TODAY'
-      ? [todayDay]
-      : typeof effectiveDayFilter === 'number'
-        ? [effectiveDayFilter]
-        : activeDayNumbers;
-
-  const displayedSchedules = matchingSchedules.filter((s) =>
-    visibleDays.includes(s.day_of_week)
-  );
-  const displayedJtm = displayedSchedules.reduce(
-    (acc, s) => acc + (Number(s.jtm_count) || 0),
-    0
-  );
-  const totalWeeklyJtm = data.schedules.reduce(
-    (acc, s) => acc + (Number(s.jtm_count) || 0),
-    0
+  const visibleDays = useMemo(
+    () =>
+      effectiveDayFilter === 'TODAY'
+        ? [todayDay]
+        : typeof effectiveDayFilter === 'number'
+          ? [effectiveDayFilter]
+          : activeDayNumbers,
+    [effectiveDayFilter, todayDay, activeDayNumbers]
   );
 
-  const todaySchedules = data.schedules
-    .filter((s) => s.day_of_week === todayDay)
-    .sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
-  const todayJtm = todaySchedules.reduce(
-    (acc, s) => acc + (Number(s.jtm_count) || 0),
-    0
+  const schedulesByDay = useMemo(() => {
+    const map = new Map<number, ScheduleItem[]>();
+    for (const item of matchingSchedules) {
+      const list = map.get(item.day_of_week);
+      if (list) {
+        list.push(item);
+      } else {
+        map.set(item.day_of_week, [item]);
+      }
+    }
+    for (const list of map.values()) {
+      list.sort(compareSchedulesByTime);
+    }
+    return map;
+  }, [matchingSchedules]);
+
+  const displayedSchedules = useMemo(
+    () => matchingSchedules.filter((s) => visibleDays.includes(s.day_of_week)),
+    [matchingSchedules, visibleDays]
   );
 
-  const ongoingToday =
-    nowMinutes !== null
-      ? todaySchedules.find((s) => {
-          const start = parseTimeToMinutes(s.start_time);
-          const end = parseTimeToMinutes(s.end_time);
-          return start !== null && end !== null && nowMinutes >= start && nowMinutes < end;
-        })
-      : undefined;
+  const displayedJtm = useMemo(
+    () => displayedSchedules.reduce((acc, s) => acc + (Number(s.jtm_count) || 0), 0),
+    [displayedSchedules]
+  );
 
-  const nextToday =
-    nowMinutes !== null && !ongoingToday
-      ? todaySchedules.find((s) => {
-          const start = parseTimeToMinutes(s.start_time);
-          return start !== null && start > nowMinutes;
-        })
-      : undefined;
+  const totalWeeklyJtm = useMemo(
+    () => schedules.reduce((acc, s) => acc + (Number(s.jtm_count) || 0), 0),
+    [schedules]
+  );
+
+  const todaySchedules = useMemo(
+    () =>
+      todayDay > 0
+        ? schedules.filter((s) => s.day_of_week === todayDay).sort(compareSchedulesByTime)
+        : [],
+    [schedules, todayDay]
+  );
+
+  const todayJtm = useMemo(
+    () => todaySchedules.reduce((acc, s) => acc + (Number(s.jtm_count) || 0), 0),
+    [todaySchedules]
+  );
+
+  const ongoingToday = useMemo(() => {
+    if (nowMinutes === null) return undefined;
+    return todaySchedules.find((s) => {
+      const start = parseTimeToMinutes(s.start_time);
+      const end = parseTimeToMinutes(s.end_time);
+      return start !== null && end !== null && nowMinutes >= start && nowMinutes < end;
+    });
+  }, [todaySchedules, nowMinutes]);
+
+  const nextToday = useMemo(() => {
+    if (nowMinutes === null || ongoingToday) return undefined;
+    return todaySchedules.find((s) => {
+      const start = parseTimeToMinutes(s.start_time);
+      return start !== null && start > nowMinutes;
+    });
+  }, [todaySchedules, nowMinutes, ongoingToday]);
 
   const emptyTitle =
     scope === 'orang-tua' && !data.student
@@ -116,8 +383,8 @@ export function JadwalPelajaranSection({
             : 'Jadwal pelajaran kelas belum tersedia atau Anda belum ditempatkan di rombel aktif.';
 
   return (
-    <div className="space-y-4">
-      {data.schedules.length === 0 ? (
+    <div className="space-y-4 min-w-0">
+      {schedules.length === 0 ? (
         <PersonalEmptyState
           icon={<CalendarDays className="w-8 h-8 text-slate-300" />}
           title={emptyTitle}
@@ -127,13 +394,13 @@ export function JadwalPelajaranSection({
         <>
           {/* Ringkasan Jadwal Sepekan & Hari Ini */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 flex items-center justify-between gap-3">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 flex items-center justify-between gap-3 min-w-0">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   Total Sepekan
                 </p>
-                <p className="text-lg font-black text-slate-900 mt-0.5">
-                  {data.schedules.length} Sesi{' '}
+                <p className="text-lg font-black text-slate-900 mt-0.5 tabular-nums">
+                  {schedules.length} Sesi{' '}
                   <span className="text-xs font-bold text-slate-500">
                     • {totalWeeklyJtm} JTM
                   </span>
@@ -144,12 +411,12 @@ export function JadwalPelajaranSection({
               </div>
             </div>
 
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 flex items-center justify-between gap-3">
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 flex items-center justify-between gap-3 min-w-0">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
-                  Hari Ini ({DAY_NAMES[todayDay] || 'Hari Ini'})
+                  Hari Ini{todayDay > 0 ? ` (${DAY_NAMES[todayDay] || 'Hari Ini'})` : ''}
                 </p>
-                <p className="text-lg font-black text-emerald-950 mt-0.5">
+                <p className="text-lg font-black text-emerald-950 mt-0.5 tabular-nums">
                   {todaySchedules.length > 0 ? (
                     <>
                       {todaySchedules.length} Sesi{' '}
@@ -159,7 +426,7 @@ export function JadwalPelajaranSection({
                     </>
                   ) : (
                     <span className="text-sm font-bold text-emerald-800">
-                      Tidak ada jadwal
+                      {todayDay > 0 ? 'Tidak ada jadwal' : 'Menyesuaikan...'}
                     </span>
                   )}
                 </p>
@@ -169,7 +436,7 @@ export function JadwalPelajaranSection({
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 flex items-center justify-between gap-3">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 flex items-center justify-between gap-3 min-w-0">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   {ongoingToday
@@ -179,27 +446,37 @@ export function JadwalPelajaranSection({
                       : 'Status Hari Ini'}
                 </p>
                 {ongoingToday ? (
-                  <p className="text-xs font-bold text-emerald-700 mt-0.5 truncate">
-                    {ongoingToday.subject?.name || 'Mapel'}
-                    {scope === 'gtk' && ongoingToday.classroom?.name
-                      ? ` • ${ongoingToday.classroom.name}`
-                      : ''}{' '}
-                    ({formatTimeShort(ongoingToday.start_time)}–
-                    {formatTimeShort(ongoingToday.end_time)})
-                  </p>
+                  <div className="mt-0.5 space-y-0.5 min-w-0">
+                    <p className="text-xs font-bold text-emerald-700 truncate">
+                      {ongoingToday.subject?.name || 'Mapel'}
+                      {scope === 'gtk' && ongoingToday.classroom?.name
+                        ? ` • ${ongoingToday.classroom.name}`
+                        : ''}
+                    </p>
+                    <p className="text-[11px] font-semibold text-emerald-600 tabular-nums">
+                      {formatTimeShort(ongoingToday.start_time)}–
+                      {formatTimeShort(ongoingToday.end_time)}
+                    </p>
+                  </div>
                 ) : nextToday ? (
-                  <p className="text-xs font-bold text-slate-900 mt-0.5 truncate">
-                    {nextToday.subject?.name || 'Mapel'}
-                    {scope === 'gtk' && nextToday.classroom?.name
-                      ? ` • ${nextToday.classroom.name}`
-                      : ''}{' '}
-                    ({formatTimeShort(nextToday.start_time)})
-                  </p>
+                  <div className="mt-0.5 space-y-0.5 min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">
+                      {nextToday.subject?.name || 'Mapel'}
+                      {scope === 'gtk' && nextToday.classroom?.name
+                        ? ` • ${nextToday.classroom.name}`
+                        : ''}
+                    </p>
+                    <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                      Mulai {formatTimeShort(nextToday.start_time)}
+                    </p>
+                  </div>
                 ) : (
                   <p className="text-xs font-semibold text-slate-500 mt-0.5">
-                    {todaySchedules.length > 0
-                      ? 'Seluruh sesi hari ini selesai'
-                      : 'Hari libur / di luar jam KBM'}
+                    {todayDay === 0
+                      ? 'Memeriksa jadwal...'
+                      : todaySchedules.length > 0
+                        ? 'Seluruh sesi hari ini selesai'
+                        : 'Hari libur / di luar jam KBM'}
                   </p>
                 )}
               </div>
@@ -217,12 +494,16 @@ export function JadwalPelajaranSection({
 
           {/* Filter Hari & Pencarian */}
           <div className="glass-card rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap sm:overflow-visible -mx-1 px-1">
+            <div
+              role="group"
+              aria-label="Filter hari pelajaran"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 sm:flex-wrap sm:overflow-visible"
+            >
               <button
                 type="button"
                 aria-pressed={effectiveDayFilter === 'ALL'}
                 onClick={() => setScheduleDayFilter('ALL')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
                   effectiveDayFilter === 'ALL'
                     ? 'bg-slate-900 text-white shadow-xs'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -235,7 +516,7 @@ export function JadwalPelajaranSection({
                   type="button"
                   aria-pressed={effectiveDayFilter === 'TODAY'}
                   onClick={() => setScheduleDayFilter('TODAY')}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                  className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
                     effectiveDayFilter === 'TODAY'
                       ? 'bg-emerald-600 text-white shadow-xs'
                       : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/70'
@@ -250,7 +531,7 @@ export function JadwalPelajaranSection({
                   type="button"
                   aria-pressed={effectiveDayFilter === d}
                   onClick={() => setScheduleDayFilter(d)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                  className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
                     effectiveDayFilter === d
                       ? 'bg-slate-900 text-white shadow-xs'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -262,7 +543,7 @@ export function JadwalPelajaranSection({
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
-              <span className="inline-flex items-center justify-center text-xs font-semibold text-slate-600 bg-slate-100 px-3 py-2 rounded-xl shrink-0">
+              <span className="inline-flex items-center justify-center text-xs font-semibold text-slate-600 bg-slate-100 px-3 py-2 rounded-xl shrink-0 tabular-nums">
                 {displayedSchedules.length} Sesi • {displayedJtm} JTM
               </span>
               <div className="relative min-w-0 sm:w-64">
@@ -280,14 +561,14 @@ export function JadwalPelajaranSection({
                   placeholder={
                     scope === 'gtk' ? 'Cari mapel atau kelas...' : 'Cari mapel atau guru...'
                   }
-                  className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-8 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
                 {scheduleSearch && (
                   <button
                     type="button"
                     onClick={() => setScheduleSearch('')}
                     aria-label="Hapus pencarian"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -298,7 +579,7 @@ export function JadwalPelajaranSection({
 
           {displayedSchedules.length === 0 ? (
             <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
-              <p className="text-xs sm:text-sm font-semibold text-slate-700">
+              <p className="text-xs sm:text-sm font-semibold text-slate-700 break-words">
                 {scheduleSearch.trim()
                   ? `Tidak ada jadwal yang cocok dengan pencarian "${scheduleSearch.trim()}"${
                       effectiveDayFilter !== 'ALL' ? ' pada hari terpilih' : ''
@@ -310,7 +591,7 @@ export function JadwalPelajaranSection({
                   <button
                     type="button"
                     onClick={() => setScheduleDayFilter('ALL')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition"
+                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition"
                   >
                     Lihat di Semua Hari ({matchingSchedules.length})
                   </button>
@@ -322,7 +603,7 @@ export function JadwalPelajaranSection({
                       setScheduleSearch('');
                       setScheduleDayFilter('ALL');
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200 transition"
+                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200 transition"
                   >
                     <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
                   </button>
@@ -338,14 +619,12 @@ export function JadwalPelajaranSection({
               }`}
             >
               {visibleDays.map((day) => {
-                const dayItems = matchingSchedules
-                  .filter((s) => s.day_of_week === day)
-                  .sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
+                const dayItems = schedulesByDay.get(day) || [];
                 const dayTotalJtm = dayItems.reduce(
                   (acc, s) => acc + (Number(s.jtm_count) || 0),
                   0
                 );
-                const isToday = day === todayDay;
+                const isToday = todayDay > 0 && day === todayDay;
                 return (
                   <div
                     key={day}
@@ -366,7 +645,7 @@ export function JadwalPelajaranSection({
                           {DAY_NAMES[day] || `Hari ${day}`}
                         </h3>
                         {dayItems.length > 0 && (
-                          <span className="text-[11px] font-medium text-slate-500">
+                          <span className="text-[11px] font-medium text-slate-500 tabular-nums">
                             ({dayItems.length} sesi • {dayTotalJtm} JTM)
                           </span>
                         )}
@@ -399,18 +678,23 @@ export function JadwalPelajaranSection({
                             endMin !== null &&
                             nowMinutes >= startMin &&
                             nowMinutes < endMin;
+                          const isNext = Boolean(nextToday && nextToday.id === item.id);
 
                           return (
-                            <div
+                            <button
                               key={item.id}
-                              className={`rounded-2xl border p-3.5 space-y-1.5 min-w-0 transition ${
+                              type="button"
+                              onClick={() => setSelectedScheduleId(item.id)}
+                              className={`w-full text-left rounded-2xl border p-3.5 space-y-1.5 min-w-0 transition group ${
                                 isOngoing
                                   ? 'border-emerald-400 bg-emerald-50/80 ring-1 ring-emerald-300'
-                                  : 'border-slate-100 bg-slate-50/70 hover:bg-slate-50'
+                                  : isNext
+                                    ? 'border-sky-300 bg-sky-50/50 hover:bg-sky-50'
+                                    : 'border-slate-100 bg-slate-50/70 hover:bg-white hover:border-emerald-200 hover:shadow-xs'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2 flex-wrap">
-                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 tabular-nums">
                                   <Clock className="w-3 h-3 shrink-0" />
                                   {formatTimeShort(item.start_time)} –{' '}
                                   {formatTimeShort(item.end_time)}
@@ -421,7 +705,12 @@ export function JadwalPelajaranSection({
                                       BERLANGSUNG
                                     </span>
                                   )}
-                                  <span className="text-[10px] font-semibold bg-white border border-slate-200 px-2 py-0.5 rounded-md text-slate-600">
+                                  {isNext && (
+                                    <span className="text-[10px] font-bold bg-sky-600 text-white px-2 py-0.5 rounded-full">
+                                      BERIKUTNYA
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] font-semibold bg-white border border-slate-200 px-2 py-0.5 rounded-md text-slate-600 tabular-nums">
                                     {item.jtm_count || 0} JTM
                                   </span>
                                 </div>
@@ -436,12 +725,15 @@ export function JadwalPelajaranSection({
                                   </span>
                                 )}
                               </div>
-                              <p className="text-[11px] text-slate-500 break-words">
-                                {scope === 'gtk'
-                                  ? `Kelas: ${item.classroom?.name || '-'}`
-                                  : `Guru: ${item.teacher?.full_name || '-'}`}
-                              </p>
-                            </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-[11px] text-slate-500 break-words min-w-0">
+                                  {scope === 'gtk'
+                                    ? `Kelas: ${item.classroom?.name || '-'}`
+                                    : `Guru: ${item.teacher?.full_name || '-'}`}
+                                </p>
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-emerald-600 shrink-0 transition" />
+                              </div>
+                            </button>
                           );
                         })}
                       </div>
@@ -453,6 +745,180 @@ export function JadwalPelajaranSection({
           )}
         </>
       )}
+
+      {selectedSchedule && (
+        <ScheduleDetailModal
+          item={selectedSchedule}
+          scope={scope}
+          classroom={data.classroom}
+          todayDay={todayDay}
+          nowMinutes={nowMinutes}
+          onClose={() => setSelectedScheduleId(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+type PicketItem = PersonalPayload['pickets'][number];
+
+function PicketDayDetailModal({
+  day,
+  items,
+  scope,
+  studentId,
+  classroom,
+  isToday,
+  isMyDay,
+  onClose,
+}: {
+  day: number;
+  items: PicketItem[];
+  scope: PersonalScope;
+  studentId?: string | null;
+  classroom: PersonalPayload['classroom'];
+  isToday: boolean;
+  isMyDay: boolean;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, true);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="picket-detail-modal-title"
+      aria-describedby="picket-detail-modal-desc"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
+    >
+      <div
+        ref={dialogRef}
+        className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 max-h-[90dvh] flex flex-col overflow-hidden my-auto"
+      >
+        {/* Header Modal */}
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-100 shrink-0">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold">
+                <Users className="w-3 h-3 text-emerald-600" />
+                {items.length} Petugas
+              </span>
+              {isToday && (
+                <span className="px-2 py-0.5 rounded-full bg-slate-800 text-white text-[10px] font-bold">
+                  HARI INI
+                </span>
+              )}
+              {isMyDay && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                  <Sparkles className="w-3 h-3" />
+                  {scope === 'orang-tua' ? 'PIKET ANAK' : 'PIKET SAYA'}
+                </span>
+              )}
+            </div>
+            <h2
+              id="picket-detail-modal-title"
+              className="text-base sm:text-lg font-black text-slate-900 leading-snug break-words"
+            >
+              Tim Piket Hari {DAY_NAMES[day] || `Hari ${day}`}
+            </h2>
+            <p id="picket-detail-modal-desc" className="text-xs text-slate-500 break-words">
+              {classroom?.name
+                ? `Kelas ${classroom.name}${
+                    classroom.homeroom_teacher?.full_name
+                      ? ` • Wali Kelas: ${classroom.homeroom_teacher.full_name}`
+                      : ''
+                  }`
+                : 'Daftar petugas dan rincian tugas piket kebersihan kelas.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup detail piket"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body Modal (Scrollable) */}
+        <div className="p-5 space-y-2.5 overflow-y-auto flex-1 min-h-0">
+          {items.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-6 italic">
+              Belum ada petugas piket yang ditetapkan pada hari ini.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {items.map((p, idx) => {
+                const isSelf = Boolean(studentId && p.student_id === studentId);
+                return (
+                  <li
+                    key={p.id}
+                    className={`rounded-2xl border px-4 py-3 flex items-start justify-between gap-3 min-w-0 ${
+                      isSelf
+                        ? 'bg-amber-50 border-amber-300 text-amber-950'
+                        : 'bg-slate-50/80 border-slate-200/80 text-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span
+                        className={`w-6 h-6 rounded-lg text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums mt-0.5 ${
+                          isSelf
+                            ? 'bg-amber-200 text-amber-900'
+                            : 'bg-white border border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold break-words leading-snug">
+                          {p.student?.full_name || 'Siswa'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5 break-words leading-relaxed">
+                          {p.task_notes
+                            ? `Tugas: ${p.task_notes}`
+                            : 'Tugas: Kebersihan & kerapian ruang kelas.'}
+                        </p>
+                      </div>
+                    </div>
+                    {isSelf && (
+                      <span className="text-[10px] font-black text-amber-800 bg-white px-2 py-0.5 rounded-md border border-amber-300 shrink-0">
+                        ★ {scope === 'orang-tua' ? 'Anak' : 'Anda'}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* Footer Modal */}
+        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex justify-end shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition"
+          >
+            Tutup
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -467,25 +933,34 @@ export function JadwalPiketSection({
   todayDay: number;
 }) {
   const [picketFilter, setPicketFilter] = useState<'ALL' | 'MY_DAYS' | 'TODAY'>('ALL');
+  const [picketSearch, setPicketSearch] = useState('');
+  const [selectedPicketDay, setSelectedPicketDay] = useState<number | null>(null);
+
+  const pickets = useMemo(
+    () => (Array.isArray(data.pickets) ? data.pickets : []),
+    [data.pickets]
+  );
+
+  const studentId = data.student?.id ?? null;
 
   const myPicketDays = useMemo(() => {
     if (scope === 'gtk') {
-      return Array.from(new Set(data.pickets.map((p) => p.day_of_week))).sort((a, b) => a - b);
+      return Array.from(new Set(pickets.map((p) => p.day_of_week))).sort((a, b) => a - b);
     }
-    if (!data.student?.id) return [];
+    if (!studentId) return [];
     return Array.from(
       new Set(
-        data.pickets
-          .filter((p) => p.student_id === data.student?.id)
+        pickets
+          .filter((p) => p.student_id === studentId)
           .map((p) => p.day_of_week)
       )
     ).sort((a, b) => a - b);
-  }, [data, scope]);
+  }, [pickets, studentId, scope]);
 
-  const hasSundayPicket = data.pickets.some((p) => p.day_of_week === 7);
-  const activePicketDays = hasSundayPicket
-    ? [1, 2, 3, 4, 5, 6, 7]
-    : [1, 2, 3, 4, 5, 6];
+  const activePicketDays = useMemo(() => {
+    const hasSundayPicket = pickets.some((p) => p.day_of_week === 7);
+    return hasSundayPicket ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6];
+  }, [pickets]);
 
   const effectivePicketFilter =
     (picketFilter === 'MY_DAYS' && myPicketDays.length === 0) ||
@@ -493,12 +968,82 @@ export function JadwalPiketSection({
       ? 'ALL'
       : picketFilter;
 
-  const picketDaysToRender =
-    effectivePicketFilter === 'TODAY'
-      ? [todayDay]
-      : effectivePicketFilter === 'MY_DAYS'
-        ? myPicketDays.filter((d) => activePicketDays.includes(d))
-        : activePicketDays;
+  const picketDaysToRender = useMemo(
+    () =>
+      effectivePicketFilter === 'TODAY'
+        ? [todayDay]
+        : effectivePicketFilter === 'MY_DAYS'
+          ? myPicketDays.filter((d) => activePicketDays.includes(d))
+          : activePicketDays,
+    [effectivePicketFilter, todayDay, myPicketDays, activePicketDays]
+  );
+
+  const q = picketSearch.trim().toLowerCase();
+
+  const allPicketsByDay = useMemo(() => {
+    const map = new Map<number, PicketItem[]>();
+    for (const p of pickets) {
+      const list = map.get(p.day_of_week);
+      if (list) {
+        list.push(p);
+      } else {
+        map.set(p.day_of_week, [p]);
+      }
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => {
+        const aSelf = Boolean(studentId && a.student_id === studentId);
+        const bSelf = Boolean(studentId && b.student_id === studentId);
+        if (aSelf !== bSelf) return aSelf ? -1 : 1;
+        return (a.student?.full_name || '').localeCompare(
+          b.student?.full_name || '',
+          'id-ID'
+        );
+      });
+    }
+    return map;
+  }, [pickets, studentId]);
+
+  const filteredPicketsByDay = useMemo(() => {
+    if (!q) return allPicketsByDay;
+    const map = new Map<number, PicketItem[]>();
+    for (const [day, list] of allPicketsByDay.entries()) {
+      const matched = list.filter((p) => {
+        const haystack = `${p.student?.full_name || ''} ${p.task_notes || ''} ${
+          DAY_NAMES[day] || ''
+        }`.toLowerCase();
+        return haystack.includes(q);
+      });
+      if (matched.length > 0) {
+        map.set(day, matched);
+      }
+    }
+    return map;
+  }, [allPicketsByDay, q]);
+
+  const totalMatchingPickets = useMemo(() => {
+    let count = 0;
+    for (const day of picketDaysToRender) {
+      count += (filteredPicketsByDay.get(day) || []).length;
+    }
+    return count;
+  }, [picketDaysToRender, filteredPicketsByDay]);
+
+  const totalMatchingAcrossAllDays = useMemo(() => {
+    let count = 0;
+    for (const list of filteredPicketsByDay.values()) {
+      count += list.length;
+    }
+    return count;
+  }, [filteredPicketsByDay]);
+
+  const sortedGtkPickets = useMemo(
+    () =>
+      scope === 'gtk'
+        ? [...pickets].sort((a, b) => (a.day_of_week || 0) - (b.day_of_week || 0))
+        : [],
+    [pickets, scope]
+  );
 
   const emptyPicketTitle =
     scope === 'orang-tua' && !data.student
@@ -516,7 +1061,7 @@ export function JadwalPiketSection({
           ? 'Wali kelas belum menambahkan jadwal piket untuk kelas putra/putri Anda.'
           : 'Wali kelas belum menambahkan jadwal piket untuk kelas Anda.';
 
-  if (scope !== 'gtk' && data.pickets.length === 0) {
+  if (scope !== 'gtk' && pickets.length === 0) {
     return (
       <PersonalEmptyState
         icon={<ClipboardCheck className="w-8 h-8 text-slate-300" />}
@@ -526,7 +1071,7 @@ export function JadwalPiketSection({
     );
   }
 
-  if (scope === 'gtk' && data.pickets.length === 0) {
+  if (scope === 'gtk' && pickets.length === 0) {
     return (
       <PersonalEmptyState
         icon={<ClipboardCheck className="w-8 h-8 text-slate-300" />}
@@ -542,14 +1087,12 @@ export function JadwalPiketSection({
     );
   }
 
-  const isMyPicketToday = myPicketDays.includes(todayDay);
-  const sortedGtkPickets =
-    scope === 'gtk'
-      ? [...data.pickets].sort((a, b) => (a.day_of_week || 0) - (b.day_of_week || 0))
-      : [];
+  const isMyPicketToday = todayDay > 0 && myPicketDays.includes(todayDay);
+  const modalDayItems =
+    selectedPicketDay !== null ? allPicketsByDay.get(selectedPicketDay) || null : null;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 min-w-0">
       {/* Banner penanda khusus hari piketnya */}
       <div
         className={`rounded-3xl border p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 ${
@@ -589,12 +1132,16 @@ export function JadwalPiketSection({
         </div>
 
         {scope !== 'gtk' && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap sm:overflow-visible -mx-1 px-1 shrink-0">
+          <div
+            role="group"
+            aria-label="Filter jadwal piket"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 sm:flex-wrap sm:overflow-visible shrink-0"
+          >
             <button
               type="button"
               aria-pressed={effectivePicketFilter === 'ALL'}
               onClick={() => setPicketFilter('ALL')}
-              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+              className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
                 effectivePicketFilter === 'ALL'
                   ? 'bg-slate-900 text-white shadow-xs'
                   : 'bg-white/85 hover:bg-white text-slate-700 border border-slate-200'
@@ -607,7 +1154,7 @@ export function JadwalPiketSection({
                 type="button"
                 aria-pressed={effectivePicketFilter === 'MY_DAYS'}
                 onClick={() => setPicketFilter('MY_DAYS')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
                   effectivePicketFilter === 'MY_DAYS'
                     ? 'bg-amber-500 text-white shadow-xs'
                     : 'bg-white/85 hover:bg-white text-amber-800 border border-amber-200'
@@ -616,12 +1163,12 @@ export function JadwalPiketSection({
                 {scope === 'orang-tua' ? 'Piket Anak' : 'Piket Saya'} ({myPicketDays.length})
               </button>
             )}
-            {activePicketDays.includes(todayDay) && (
+            {todayDay > 0 && activePicketDays.includes(todayDay) && (
               <button
                 type="button"
                 aria-pressed={effectivePicketFilter === 'TODAY'}
                 onClick={() => setPicketFilter('TODAY')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
                   effectivePicketFilter === 'TODAY'
                     ? 'bg-emerald-600 text-white shadow-xs'
                     : 'bg-white/85 hover:bg-white text-emerald-800 border border-emerald-200'
@@ -634,6 +1181,42 @@ export function JadwalPiketSection({
         )}
       </div>
 
+      {/* Bar Pencarian Petugas & Ringkasan (khusus Siswa / Orang Tua) */}
+      {scope !== 'gtk' && (
+        <div className="glass-card rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <span className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs font-semibold text-slate-600 bg-slate-100 px-3 py-2 rounded-xl shrink-0 tabular-nums">
+            <Users className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>
+              {totalMatchingPickets} Penugasan • {picketDaysToRender.length} Hari
+            </span>
+          </span>
+          <div className="relative min-w-0 sm:w-72">
+            <label htmlFor="picket-search-input" className="sr-only">
+              Cari nama petugas piket atau tugas
+            </label>
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              id="picket-search-input"
+              type="text"
+              value={picketSearch}
+              onChange={(e) => setPicketSearch(e.target.value)}
+              placeholder="Cari nama siswa atau tugas piket..."
+              className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+            />
+            {picketSearch && (
+              <button
+                type="button"
+                onClick={() => setPicketSearch('')}
+                aria-label="Hapus pencarian piket"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {scope === 'gtk' ? (
         <div
           className={`grid gap-4 ${
@@ -643,7 +1226,7 @@ export function JadwalPiketSection({
           }`}
         >
           {sortedGtkPickets.map((p) => {
-            const isToday = p.day_of_week === todayDay;
+            const isToday = todayDay > 0 && p.day_of_week === todayDay;
             return (
               <div
                 key={p.id}
@@ -677,6 +1260,34 @@ export function JadwalPiketSection({
             );
           })}
         </div>
+      ) : q && totalMatchingPickets === 0 ? (
+        <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
+          <p className="text-xs sm:text-sm font-semibold text-slate-700 break-words">
+            Tidak ada petugas piket yang cocok dengan pencarian &ldquo;{picketSearch.trim()}&rdquo;
+            {effectivePicketFilter !== 'ALL' ? ' pada filter hari terpilih' : ''}.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {effectivePicketFilter !== 'ALL' && totalMatchingAcrossAllDays > 0 && (
+              <button
+                type="button"
+                onClick={() => setPicketFilter('ALL')}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition"
+              >
+                Lihat di Semua Hari ({totalMatchingAcrossAllDays})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setPicketSearch('');
+                setPicketFilter('ALL');
+              }}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
+            </button>
+          </div>
+        </div>
       ) : (
         <div
           className={`grid gap-4 ${
@@ -686,22 +1297,14 @@ export function JadwalPiketSection({
           }`}
         >
           {picketDaysToRender.map((day) => {
-            const dayPickets = data.pickets
-              .filter((p) => p.day_of_week === day)
-              .sort((a, b) => {
-                const aSelf = Boolean(data.student?.id && a.student_id === data.student.id);
-                const bSelf = Boolean(data.student?.id && b.student_id === data.student.id);
-                if (aSelf !== bSelf) return aSelf ? -1 : 1;
-                return (a.student?.full_name || '').localeCompare(
-                  b.student?.full_name || ''
-                );
-              });
+            const dayPickets = filteredPicketsByDay.get(day) || [];
+            const fullDayCount = (allPicketsByDay.get(day) || []).length;
             const isMyDay = myPicketDays.includes(day);
-            const isToday = day === todayDay;
+            const isToday = todayDay > 0 && day === todayDay;
             return (
               <div
                 key={day}
-                className={`rounded-3xl border p-4 sm:p-5 transition min-w-0 ${
+                className={`rounded-3xl border p-4 sm:p-5 transition min-w-0 flex flex-col ${
                   isMyDay
                     ? 'border-amber-400 bg-amber-50/60 ring-2 ring-amber-300/60 shadow-sm'
                     : isToday
@@ -714,7 +1317,7 @@ export function JadwalPiketSection({
                     <h3 className="font-bold text-slate-900 text-sm">
                       {DAY_NAMES[day] || `Hari ${day}`}
                     </h3>
-                    <span className="text-[11px] font-medium text-slate-500">
+                    <span className="text-[11px] font-medium text-slate-500 tabular-nums">
                       ({dayPickets.length} petugas)
                     </span>
                   </div>
@@ -734,16 +1337,16 @@ export function JadwalPiketSection({
                 </div>
 
                 {dayPickets.length === 0 ? (
-                  <p className="text-xs text-slate-400 italic py-6 text-center">
-                    Belum ada petugas
+                  <p className="text-xs text-slate-400 italic py-6 text-center flex-1">
+                    {q ? 'Tidak ada petugas cocok' : 'Belum ada petugas'}
                   </p>
                 ) : (
                   <ul
-                    className={
+                    className={`flex-1 ${
                       picketDaysToRender.length === 1
                         ? 'grid grid-cols-1 md:grid-cols-2 gap-2.5'
                         : 'space-y-2'
-                    }
+                    }`}
                   >
                     {dayPickets.map((p) => {
                       const isSelf = Boolean(
@@ -778,10 +1381,36 @@ export function JadwalPiketSection({
                     })}
                   </ul>
                 )}
+
+                {fullDayCount > 0 && (
+                  <div className="mt-3 pt-2.5 border-t border-slate-100/90">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPicketDay(day)}
+                      className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/90 hover:bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-slate-700 transition"
+                    >
+                      <span>Lihat Detail Tim ({fullDayCount})</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
+      )}
+
+      {selectedPicketDay !== null && modalDayItems && (
+        <PicketDayDetailModal
+          day={selectedPicketDay}
+          items={modalDayItems}
+          scope={scope}
+          studentId={data.student?.id}
+          classroom={data.classroom}
+          isToday={todayDay > 0 && selectedPicketDay === todayDay}
+          isMyDay={myPicketDays.includes(selectedPicketDay)}
+          onClose={() => setSelectedPicketDay(null)}
+        />
       )}
     </div>
   );

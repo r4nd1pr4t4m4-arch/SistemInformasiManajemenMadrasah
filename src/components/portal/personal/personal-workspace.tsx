@@ -2,12 +2,18 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   AlertCircle,
-  Loader2,
   RefreshCw,
   UserCheck,
 } from 'lucide-react';
+import { PERMISSIONS, hasRolePermission } from '@/lib/auth/rbac';
+import {
+  clearPortalSessionCache,
+  usePortalSession,
+} from '@/lib/hooks/use-portal-session';
+import { LoadingState, PermissionDeniedState } from '@/components/ui/state-views';
 import { SavingsSlipModal } from '@/components/portal/keuangan/savings-slip-modal';
 import type { SavingsSlipData } from '@/lib/cards/savings-slip-png';
 import { SppSlipModal } from '@/components/portal/keuangan/spp-slip-modal';
@@ -39,7 +45,24 @@ import {
   UjianSection,
 } from './sections/ujian-bk-guruwali-sections';
 
-export type { PersonalScope, PersonalSection };
+function canAccessPersonalScope(
+  scope: PersonalScope,
+  roles: readonly string[]
+): boolean {
+  if (roles.length === 0) return false;
+  switch (scope) {
+    case 'siswa':
+      return roles.includes('SISWA');
+    case 'orang-tua':
+      return roles.includes('ORANG_TUA');
+    case 'gtk':
+      return hasRolePermission(roles as never, PERMISSIONS.GTK_PERSONAL_VIEW);
+    case 'umum':
+      return roles.includes('UMUM') || roles.includes('ALUMNI');
+    default:
+      return false;
+  }
+}
 
 export function PersonalWorkspace({
   scope,
@@ -52,28 +75,55 @@ export function PersonalWorkspace({
   title: string;
   subtitle: string;
 }) {
+  const pathname = usePathname();
+  const { user: sessionUser, roles: sessionRoles, loading: sessionLoading } = usePortalSession();
   const [data, setData] = useState<PersonalPayload | null>(null);
   const [selectedChildId, setSelectedChildId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [todayDay, setTodayDay] = useState<number>(() => getTodayIsoDay());
+  // Inisialisasi 0 agar tidak terjadi SSR/client hydration mismatch akibat perbedaan zona waktu
+  const [todayDay, setTodayDay] = useState<number>(0);
   const [nowMinutes, setNowMinutes] = useState<number | null>(null);
   const [activeSlip, setActiveSlip] = useState<SavingsSlipData | null>(null);
   const [activeSppSlip, setActiveSppSlip] = useState<SppSlipData | null>(null);
   const [activeHonorSlip, setActiveHonorSlip] = useState<HonorariumSlipData | null>(null);
+
+  const sessionUserId = sessionUser?.userId ?? null;
+  const isClientScopeAuthorized =
+    sessionLoading || !sessionUser || canAccessPersonalScope(scope, sessionRoles);
 
   useEffect(() => {
     const syncTime = () => {
       setTodayDay(getTodayIsoDay());
       setNowMinutes(getCurrentMinutesOfDay());
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncTime();
+      }
+    };
     syncTime();
-    const timer = setInterval(syncTime, 60_000);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(syncTime, 60_000);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   useEffect(() => {
+    if (sessionLoading) return;
+
+    if (!sessionUserId) {
+      return;
+    }
+
+    if (!isClientScopeAuthorized) {
+      return;
+    }
+
     const controller = new AbortController();
 
     const params = new URLSearchParams({ scope, section });
@@ -85,15 +135,33 @@ export function PersonalWorkspace({
     })
       .then(async (res) => {
         const json = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(json?.error || 'Gagal memuat data.');
+        if (!res.ok) {
+          const err = new Error(json?.error || 'Gagal memuat data.') as Error & {
+            status?: number;
+          };
+          err.status = res.status;
+          throw err;
+        }
         return json as PersonalPayload;
       })
       .then((json) => {
         setData(json);
         setError(null);
+        setErrorStatus(null);
       })
       .catch((err) => {
         if ((err as { name?: string })?.name === 'AbortError') return;
+        const status =
+          typeof (err as { status?: unknown })?.status === 'number'
+            ? (err as { status: number }).status
+            : null;
+        if (status === 401) {
+          clearPortalSessionCache();
+          setData(null);
+        } else if (status === 403) {
+          setData(null);
+        }
+        setErrorStatus(status);
         setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
       })
       .finally(() => {
@@ -103,11 +171,34 @@ export function PersonalWorkspace({
     return () => {
       controller.abort();
     };
-  }, [scope, section, selectedChildId, reloadTick]);
+  }, [
+    scope,
+    section,
+    selectedChildId,
+    reloadTick,
+    sessionLoading,
+    sessionUserId,
+    isClientScopeAuthorized,
+  ]);
 
   const sectionResetKey = `${scope}-${section}-${selectedChildId || data?.student?.id || 'default'}`;
-
   const childrenList = Array.isArray(data?.children) ? data.children : [];
+  const isUnauthenticated = !sessionLoading && !sessionUserId;
+  const effectiveError = isUnauthenticated
+    ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+    : error;
+  const effectiveErrorStatus = isUnauthenticated ? 401 : errorStatus;
+  const isInitialLoading = (loading || sessionLoading) && !data && !effectiveError;
+  const isRefreshing = loading && Boolean(data);
+  const loginHref = pathname ? `/login?next=${encodeURIComponent(pathname)}` : '/login';
+
+  if (!sessionLoading && !isClientScopeAuthorized) {
+    return (
+      <div className="py-4">
+        <PermissionDeniedState currentRoles={sessionRoles} />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 min-w-0 overflow-x-clip">
@@ -170,7 +261,12 @@ export function PersonalWorkspace({
                 value={selectedChildId || data?.student?.id || ''}
                 onChange={(e) => {
                   setLoading(true);
+                  setData(null);
                   setError(null);
+                  setErrorStatus(null);
+                  setActiveSlip(null);
+                  setActiveSppSlip(null);
+                  setActiveHonorSlip(null);
                   setSelectedChildId(e.target.value);
                 }}
                 className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
@@ -185,40 +281,51 @@ export function PersonalWorkspace({
           )}
           <button
             type="button"
+            aria-busy={loading || undefined}
             onClick={() => {
               setLoading(true);
               setError(null);
+              setErrorStatus(null);
               setReloadTick((t) => t + 1);
             }}
             disabled={loading}
-            className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xs font-semibold text-slate-700 transition disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xs font-semibold text-slate-700 transition disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Segarkan</span>
+            <span>{isRefreshing ? 'Menyegarkan...' : 'Segarkan'}</span>
           </button>
         </div>
       </div>
 
-      {loading && (
-        <div className="glass-card rounded-3xl p-10 sm:p-12 flex items-center justify-center gap-2 text-slate-500 text-sm">
-          <Loader2 className="w-4 h-4 animate-spin text-emerald-600" /> Memuat data...
-        </div>
+      {isInitialLoading && (
+        <LoadingState
+          variant="skeleton"
+          rows={6}
+          title="Memuat data jadwal & informasi..."
+        />
       )}
 
-      {error && (
+      {effectiveError && effectiveErrorStatus === 403 && (
+        <PermissionDeniedState
+          description={effectiveError}
+          currentRoles={sessionRoles}
+        />
+      )}
+
+      {effectiveError && effectiveErrorStatus !== 403 && (
         <div
           role="alert"
-          className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700 flex flex-wrap items-center justify-between gap-3"
+          className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+            <span className="leading-relaxed break-words">{effectiveError}</span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {(error.toLowerCase().includes('login') || error.toLowerCase().includes('unauthorized')) && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {effectiveErrorStatus === 401 && (
               <Link
-                href="/login"
-                className="min-h-[38px] inline-flex items-center px-3.5 py-1.5 rounded-xl bg-rose-700 text-white font-semibold hover:bg-rose-800 transition"
+                href={loginHref}
+                className="min-h-[40px] inline-flex items-center px-3.5 py-2 rounded-xl bg-rose-700 text-white font-semibold hover:bg-rose-800 transition"
               >
                 Masuk Kembali
               </Link>
@@ -228,9 +335,10 @@ export function PersonalWorkspace({
               onClick={() => {
                 setLoading(true);
                 setError(null);
+                setErrorStatus(null);
                 setReloadTick((t) => t + 1);
               }}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
             >
               <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
             </button>
@@ -238,7 +346,7 @@ export function PersonalWorkspace({
         </div>
       )}
 
-      {!loading && !error && data && (
+      {!isInitialLoading && data && effectiveErrorStatus !== 401 && effectiveErrorStatus !== 403 && (
         <>
           {section === 'jadwal-pelajaran' && (
             <JadwalPelajaranSection
@@ -318,13 +426,13 @@ export function PersonalWorkspace({
         </>
       )}
 
-      {activeSlip && (
+      {section === 'tabungan' && activeSlip && (
         <SavingsSlipModal slip={activeSlip} onClose={() => setActiveSlip(null)} />
       )}
-      {activeSppSlip && (
+      {section === 'spp' && activeSppSlip && (
         <SppSlipModal slip={activeSppSlip} onClose={() => setActiveSppSlip(null)} />
       )}
-      {activeHonorSlip && (
+      {section === 'honorarium' && activeHonorSlip && (
         <HonorariumSlipModal slip={activeHonorSlip} onClose={() => setActiveHonorSlip(null)} />
       )}
     </div>
