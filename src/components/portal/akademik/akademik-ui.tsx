@@ -160,6 +160,7 @@ export function AkademikModal({
   children: React.ReactNode;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropMouseDownRef = useRef(false);
   const onCloseRef = useRef(onClose);
   const disableCloseRef = useRef(disableClose);
 
@@ -199,8 +200,14 @@ export function AkademikModal({
       role="dialog"
       aria-modal="true"
       aria-label={title}
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !disableClose) onClose();
+        if (backdropMouseDownRef.current && e.target === e.currentTarget && !disableClose) {
+          onClose();
+        }
+        backdropMouseDownRef.current = false;
       }}
     >
       <div
@@ -223,7 +230,7 @@ export function AkademikModal({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:pb-6 space-y-4">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:pb-6 space-y-4">
           {children}
         </div>
       </div>

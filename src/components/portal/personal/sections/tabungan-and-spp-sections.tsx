@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownRight,
   ArrowUpRight,
   Banknote,
   CalendarRange,
+  Clock,
   Download,
   FileDown,
   Loader2,
@@ -774,36 +775,66 @@ const SPP_MONTH_NAMES = [
   'Desember',
 ];
 
+type SppProofRow = NonNullable<PersonalPayload['sppPaymentProofs']>[number];
+
+interface ProofFormState {
+  amount_claimed: string;
+  payment_method: 'TRANSFER' | 'QRIS';
+  transfer_date: string;
+  proof_file_url: string;
+  notes: string;
+}
+
+function createDefaultProofForm(amount = 0, todayIso = getTodayWibIsoDate()): ProofFormState {
+  return {
+    amount_claimed: amount > 0 ? String(amount) : '',
+    payment_method: 'TRANSFER',
+    transfer_date: todayIso,
+    proof_file_url: '',
+    notes: '',
+  };
+}
+
 export function SppSection({
   data,
   scope,
   onSelectSppSlip,
+  onSessionExpired,
 }: {
   data: PersonalPayload;
   scope: PersonalScope;
   onSelectSppSlip: (slip: SppSlipData) => void;
+  onSessionExpired?: () => void;
 }) {
-  const todayIso = useMemo(() => getTodayWibIsoDate(), []);
+  const [todayIso, setTodayIso] = useState(() => getTodayWibIsoDate());
   const [sppStatusFilter, setSppStatusFilter] = useState<'ALL' | 'UNPAID' | 'CICILAN' | 'LUNAS'>(
     'ALL'
   );
   const [sppSearch, setSppSearch] = useState('');
   const [sppVisibleCount, setSppVisibleCount] = useState(24);
+  const [addedProofs, setAddedProofs] = useState<SppProofRow[]>([]);
   const [proofBill, setProofBill] = useState<PersonalPayload['bills'][number] | null>(null);
-  const [proofForm, setProofForm] = useState(() => ({
-    amount_claimed: 0,
-    payment_method: 'TRANSFER' as 'TRANSFER' | 'QRIS',
-    transfer_date: getTodayWibIsoDate(),
-    proof_file_url: '',
-    notes: '',
-  }));
+  const [proofForm, setProofForm] = useState<ProofFormState>(() => createDefaultProofForm());
   const [proofSubmitting, setProofSubmitting] = useState(false);
   const [proofSubmittedOk, setProofSubmittedOk] = useState(false);
   const [proofMsg, setProofMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const proofDialogRef = useRef<HTMLFormElement>(null);
+  const proofBackdropMouseDownRef = useRef(false);
   const proofCloseTimerRef = useRef<number | null>(null);
 
   useFocusTrap(proofDialogRef, Boolean(proofBill));
+
+  const closeProofModal = useCallback(() => {
+    if (proofSubmitting) return;
+    if (proofCloseTimerRef.current !== null) {
+      window.clearTimeout(proofCloseTimerRef.current);
+      proofCloseTimerRef.current = null;
+    }
+    setProofBill(null);
+    setProofSubmittedOk(false);
+    setProofMsg(null);
+    setProofForm(createDefaultProofForm());
+  }, [proofSubmitting]);
 
   useEffect(() => {
     return () => {
@@ -818,34 +849,67 @@ export function SppSection({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !proofSubmitting) {
         e.preventDefault();
-        if (proofCloseTimerRef.current !== null) {
-          window.clearTimeout(proofCloseTimerRef.current);
-          proofCloseTimerRef.current = null;
-        }
-        setProofBill(null);
+        closeProofModal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [proofBill, proofSubmitting]);
+  }, [proofBill, proofSubmitting, closeProofModal]);
 
   const bills = useMemo(() => (Array.isArray(data.bills) ? data.bills : []), [data.bills]);
   const payments = useMemo(
     () => (Array.isArray(data.payments) ? data.payments : []),
     [data.payments]
   );
+  const serverProofs = useMemo(
+    () => (Array.isArray(data.sppPaymentProofs) ? data.sppPaymentProofs : []),
+    [data.sppPaymentProofs]
+  );
+  const paymentProofs = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: SppProofRow[] = [];
+    for (const p of [...addedProofs, ...serverProofs]) {
+      if (!seen.has(p.id)) {
+        seen.add(p.id);
+        merged.push(p);
+      }
+    }
+    return merged;
+  }, [addedProofs, serverProofs]);
 
-  const { totalTagihan, totalDibayar, totalSisa } = useMemo(() => {
+  const pendingProofBillIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of paymentProofs) {
+      if (p.status === 'MENUNGGU_VERIFIKASI') {
+        set.add(p.bill_id);
+      }
+    }
+    return set;
+  }, [paymentProofs]);
+
+  const { totalTagihan, totalDibayar, totalSisa, statusCounts } = useMemo(() => {
     let tagihan = 0;
     let dibayar = 0;
+    let unpaidCount = 0;
+    let cicilanCount = 0;
+    let lunasCount = 0;
     for (const b of bills) {
       tagihan += Number(b.amount) || 0;
       dibayar += Number(b.paid_amount) || 0;
+      if (b.status === 'LUNAS') lunasCount += 1;
+      else unpaidCount += 1;
+      if (b.status === 'CICILAN') cicilanCount += 1;
     }
     return {
       totalTagihan: tagihan,
       totalDibayar: dibayar,
       totalSisa: Math.max(0, tagihan - dibayar),
+      statusCounts: {
+        ALL: bills.length,
+        UNPAID: unpaidCount,
+        CICILAN: cicilanCount,
+        LUNAS: lunasCount,
+      },
     };
   }, [bills]);
 
@@ -891,7 +955,8 @@ export function SppSection({
 
   if (bills.length === 0) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-6 min-w-0">
+        <SppPersonalEnrichmentPanel data={data} onSessionExpired={onSessionExpired} />
         <PersonalEmptyState
           icon={<Receipt className="w-8 h-8 text-slate-300" />}
           title="Belum ada tagihan SPP / Komite"
@@ -937,46 +1002,36 @@ export function SppSection({
 
   const hasSppFilter = sppSearch.trim().length > 0 || sppStatusFilter !== 'ALL';
 
-  function closeProofModal() {
-    if (proofSubmitting) return;
-    if (proofCloseTimerRef.current !== null) {
-      window.clearTimeout(proofCloseTimerRef.current);
-      proofCloseTimerRef.current = null;
-    }
-    setProofBill(null);
-    setProofSubmittedOk(false);
-    setProofMsg(null);
-  }
-
   function openProofModal(b: PersonalPayload['bills'][number]) {
+    const rem = Math.max(0, (Number(b.amount) || 0) - (Number(b.paid_amount) || 0));
+    if (b.status === 'LUNAS' || rem <= 0) return;
     if (proofCloseTimerRef.current !== null) {
       window.clearTimeout(proofCloseTimerRef.current);
       proofCloseTimerRef.current = null;
     }
-    const rem = Math.max(0, (Number(b.amount) || 0) - (Number(b.paid_amount) || 0));
+    const freshToday = getTodayWibIsoDate();
+    setTodayIso(freshToday);
     setProofBill(b);
     setProofSubmittedOk(false);
     setProofMsg(null);
-    setProofForm({
-      amount_claimed: rem,
-      payment_method: 'TRANSFER',
-      transfer_date: todayIso,
-      proof_file_url: '',
-      notes: '',
-    });
+    setProofForm(createDefaultProofForm(rem, freshToday));
   }
 
   async function handleSubmitProof(e: React.FormEvent) {
     e.preventDefault();
     if (!proofBill || proofSubmitting || proofSubmittedOk) return;
 
-    const amountClaimed = Math.round(Number(proofForm.amount_claimed) || 0);
+    const freshToday = getTodayWibIsoDate();
+    setTodayIso(freshToday);
+
+    const parsedAmount = Number(proofForm.amount_claimed);
+    const amountClaimed = Number.isFinite(parsedAmount) ? Math.round(parsedAmount) : 0;
     const trimmedUrl = proofForm.proof_file_url.trim();
     if (amountClaimed < 1000) {
       setProofMsg({ type: 'err', text: 'Nominal transfer minimal Rp 1.000.' });
       return;
     }
-    if (!proofForm.transfer_date || proofForm.transfer_date > todayIso) {
+    if (!proofForm.transfer_date || proofForm.transfer_date > freshToday) {
       setProofMsg({ type: 'err', text: 'Tanggal transfer tidak boleh melebihi hari ini.' });
       return;
     }
@@ -1005,15 +1060,31 @@ export function SppSection({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401) clearPortalSessionCache();
+        if (res.status === 401) {
+          clearPortalSessionCache();
+          setProofBill(null);
+          onSessionExpired?.();
+          return;
+        }
         setProofMsg({
           type: 'err',
-          text:
-            res.status === 401
-              ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
-              : json.error || 'Gagal mengirim bukti transfer.',
+          text: json.error || 'Gagal mengirim bukti transfer.',
         });
       } else {
+        const createdProof: SppProofRow =
+          json.proof && typeof json.proof === 'object'
+            ? (json.proof as SppProofRow)
+            : {
+                id: `local-${Date.now()}`,
+                bill_id: proofBill.id,
+                amount_claimed: amountClaimed,
+                payment_method: proofForm.payment_method,
+                transfer_date: proofForm.transfer_date,
+                status: 'MENUNGGU_VERIFIKASI',
+                reviewer_notes: null,
+                created_at: new Date().toISOString(),
+              };
+        setAddedProofs((prev) => [createdProof, ...prev]);
         setProofSubmittedOk(true);
         setProofMsg({
           type: 'ok',
@@ -1023,6 +1094,8 @@ export function SppSection({
           proofCloseTimerRef.current = null;
           setProofBill(null);
           setProofSubmittedOk(false);
+          setProofMsg(null);
+          setProofForm(createDefaultProofForm());
         }, 1600);
       }
     } catch {
@@ -1052,7 +1125,7 @@ export function SppSection({
         />
       </div>
 
-      <SppPersonalEnrichmentPanel data={data} />
+      <SppPersonalEnrichmentPanel data={data} onSessionExpired={onSessionExpired} />
 
       <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1118,12 +1191,20 @@ export function SppSection({
                   setSppStatusFilter(tab.key);
                   setSppVisibleCount(24);
                 }}
-                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap ${sppStatusFilter === tab.key
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 ${sppStatusFilter === tab.key
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
                   }`}
               >
-                {tab.label}
+                <span>{tab.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${sppStatusFilter === tab.key
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                    }`}
+                >
+                  {statusCounts[tab.key]}
+                </span>
               </button>
             ))}
           </div>
@@ -1157,6 +1238,8 @@ export function SppSection({
                 const paid = Number(b.paid_amount) || 0;
                 const remaining = Math.max(0, amount - paid);
                 const canDownloadSlip = paid > 0 || b.status === 'LUNAS';
+                const isOverdue = Boolean(b.due_date && b.due_date < todayIso && b.status !== 'LUNAS' && remaining > 0);
+                const hasPendingProof = pendingProofBillIds.has(b.id);
                 const periodLabel =
                   b.billing_month && b.billing_year
                     ? `${b.billing_month}/${b.billing_year}`
@@ -1164,7 +1247,7 @@ export function SppSection({
                 return (
                   <div
                     key={b.id}
-                    className="modular-card rounded-2xl p-4 space-y-2.5 text-xs min-w-0"
+                    className={`modular-card rounded-2xl p-4 space-y-2.5 text-xs min-w-0 ${isOverdue ? 'border-rose-200/90' : ''}`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -1175,6 +1258,20 @@ export function SppSection({
                           Periode: {periodLabel}
                           {b.due_date ? ` • Tempo: ${formatDateId(b.due_date)}` : ''}
                         </p>
+                        {(isOverdue || hasPendingProof) && (
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                            {isOverdue && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold">
+                                <AlertCircle className="w-3 h-3 shrink-0" /> Lewat Jatuh Tempo
+                              </span>
+                            )}
+                            {hasPendingProof && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                                <Clock className="w-3 h-3 shrink-0" /> Bukti Menunggu Verifikasi
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <span
                         className={`shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${b.status === 'LUNAS'
@@ -1242,7 +1339,7 @@ export function SppSection({
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500 font-semibold">
                     <th className="py-2.5 px-3">Jenis Biaya</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Periode</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Periode / Tempo</th>
                     <th className="py-2.5 px-3 text-right whitespace-nowrap">Nominal Tagihan</th>
                     <th className="py-2.5 px-3 text-right whitespace-nowrap">Sudah Dibayar</th>
                     <th className="py-2.5 px-3 text-right whitespace-nowrap">Sisa</th>
@@ -1256,15 +1353,32 @@ export function SppSection({
                     const paid = Number(b.paid_amount) || 0;
                     const remaining = Math.max(0, amount - paid);
                     const canDownloadSlip = paid > 0 || b.status === 'LUNAS';
+                    const isOverdue = Boolean(b.due_date && b.due_date < todayIso && b.status !== 'LUNAS' && remaining > 0);
+                    const hasPendingProof = pendingProofBillIds.has(b.id);
                     return (
                       <tr key={b.id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-3 font-semibold text-slate-900 break-words">
-                          {b.title || b.fee_type?.name || 'Tagihan'}
+                          <div>{b.title || b.fee_type?.name || 'Tagihan'}</div>
+                          {hasPendingProof && (
+                            <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                              <Clock className="w-3 h-3 shrink-0" /> Bukti Menunggu Verifikasi
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
-                          {b.billing_month && b.billing_year
-                            ? `${b.billing_month}/${b.billing_year}`
-                            : '-'}
+                          <div>
+                            {b.billing_month && b.billing_year
+                              ? `${b.billing_month}/${b.billing_year}`
+                              : '-'}
+                          </div>
+                          {b.due_date && (
+                            <div
+                              className={`text-[10px] mt-0.5 ${isOverdue ? 'text-rose-600 font-bold' : 'text-slate-400'}`}
+                            >
+                              Tempo: {formatDateId(b.due_date)}
+                              {isOverdue ? ' (Lewat)' : ''}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-bold whitespace-nowrap">
                           {formatRupiah(amount)}
@@ -1339,8 +1453,14 @@ export function SppSection({
           role="dialog"
           aria-modal="true"
           aria-labelledby="spp-proof-modal-title"
+          onMouseDown={(e) => {
+            proofBackdropMouseDownRef.current = e.target === e.currentTarget;
+          }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) closeProofModal();
+            if (proofBackdropMouseDownRef.current && e.target === e.currentTarget) {
+              closeProofModal();
+            }
+            proofBackdropMouseDownRef.current = false;
           }}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-xs p-0 sm:p-4 overflow-y-auto overscroll-contain"
         >
@@ -1391,15 +1511,28 @@ export function SppSection({
                   <input
                     id="proof-amount-input"
                     type="number"
+                    inputMode="numeric"
                     required
                     min={1000}
+                    step={1}
                     disabled={proofSubmitting || proofSubmittedOk}
                     value={proofForm.amount_claimed}
                     onChange={(e) =>
-                      setProofForm({ ...proofForm, amount_claimed: Number(e.target.value) || 0 })
+                      setProofForm({ ...proofForm, amount_claimed: e.target.value })
                     }
                     className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-sm sm:text-xs font-mono tabular-nums disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                   />
+                  <p className="text-[10px] text-slate-500 mt-1 tabular-nums">
+                    Sisa tagihan:{' '}
+                    <strong className="text-slate-700">
+                      {formatRupiah(
+                        Math.max(
+                          0,
+                          (Number(proofBill.amount) || 0) - (Number(proofBill.paid_amount) || 0)
+                        )
+                      )}
+                    </strong>
+                  </p>
                 </div>
                 <div>
                   <label htmlFor="proof-method-select" className="block font-semibold text-slate-700 mb-1">

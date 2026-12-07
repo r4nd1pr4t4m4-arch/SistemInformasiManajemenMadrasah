@@ -18,6 +18,7 @@ export function SppSlipModal({
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropMouseDownRef = useRef(false);
 
   useFocusTrap(dialogRef, true);
 
@@ -29,12 +30,13 @@ export function SppSlipModal({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !downloading) {
-        onClose();
+        e.preventDefault();
+        handleSafeClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [downloading, onClose]);
+  }, [downloading, handleSafeClose]);
 
   const isLunas = slip.status === 'LUNAS' || Boolean(slip.isSiblingExempt);
   const isKomite = (slip.feeCategory || slip.feeName || '').toUpperCase().includes('KOMITE');
@@ -59,14 +61,20 @@ export function SppSlipModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="spp-slip-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleSafeClose();
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
       }}
-      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
+      onClick={(e) => {
+        if (backdropMouseDownRef.current && e.target === e.currentTarget) {
+          handleSafeClose();
+        }
+        backdropMouseDownRef.current = false;
+      }}
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
       <div
         ref={dialogRef}
-        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
+        className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
       >
         {/* Header */}
         <div
@@ -143,6 +151,15 @@ export function SppSlipModal({
               </strong>
             </div>
 
+            {slip.discountAmount && Number(slip.discountAmount) > 0 && !slip.isSiblingExempt && (
+              <div className="flex flex-wrap justify-between gap-2 py-1.5 border-b border-slate-100">
+                <span className="text-slate-500">Potongan / Diskon</span>
+                <strong className="text-emerald-700 tabular-nums">
+                  - {formatRupiah(Number(slip.discountAmount))}
+                </strong>
+              </div>
+            )}
+
             <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 flex flex-wrap items-center justify-between gap-2">
               <span className="font-bold text-emerald-900">Total Sudah Dibayar</span>
               <span className="text-base font-black text-emerald-700 tabular-nums">
@@ -150,12 +167,34 @@ export function SppSlipModal({
               </span>
             </div>
 
-            <div className="flex flex-wrap justify-between gap-2 py-1.5">
+            <div className="flex flex-wrap justify-between gap-2 py-1.5 border-b border-slate-100">
               <span className="text-slate-500 font-medium">Sisa Tagihan</span>
               <strong className={`tabular-nums ${remaining > 0 ? 'text-amber-700' : 'text-slate-900'}`}>
                 {formatRupiah(remaining)}
               </strong>
             </div>
+
+            {slip.paymentMethod && (
+              <div className="flex flex-wrap justify-between gap-2 py-1 border-b border-slate-100">
+                <span className="text-slate-500">Metode Pembayaran</span>
+                <strong className="text-slate-800">{slip.paymentMethod}</strong>
+              </div>
+            )}
+
+            {slip.paymentDate && (
+              <div className="flex flex-wrap justify-between gap-2 py-1">
+                <span className="text-slate-500">Tanggal Bayar</span>
+                <strong className="text-slate-800 tabular-nums">
+                  {Number.isNaN(Date.parse(slip.paymentDate))
+                    ? slip.paymentDate
+                    : new Date(slip.paymentDate).toLocaleDateString('id-ID', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                </strong>
+              </div>
+            )}
 
             {slip.notes && (
               <p className="text-[11px] text-slate-500 bg-slate-50 rounded-xl px-3 py-2 border border-slate-100 break-words">

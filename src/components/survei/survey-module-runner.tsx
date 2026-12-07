@@ -177,11 +177,13 @@ export function SurveyModuleRunner({
       if (e.key !== 'Escape') return;
       if (confirmSubmitOpen) {
         if (!submittingRef.current) {
+          e.preventDefault();
           setConfirmSubmitOpen(false);
         }
         return;
       }
       if (mobileNavOpen) {
+        e.preventDefault();
         setMobileNavOpen(false);
       }
     };
@@ -987,6 +989,7 @@ export function SurveyModuleRunner({
                       <button
                         type="submit"
                         disabled={submitting}
+                        aria-busy={submitting || undefined}
                         className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                       >
                         {submitting ? (
@@ -1026,11 +1029,11 @@ export function SurveyModuleRunner({
             }
             confirmBackdropDownRef.current = false;
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={confirmModalRef}
-            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="space-y-1 min-w-0">
@@ -1050,13 +1053,13 @@ export function SurveyModuleRunner({
                 disabled={submitting}
                 onClick={() => setConfirmSubmitOpen(false)}
                 aria-label="Tutup modal konfirmasi kirim survei"
-                className="p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="overflow-y-auto px-5 py-4 space-y-3 text-xs sm:text-sm text-slate-600 flex-1">
+            <div className="overflow-y-auto px-5 py-4 space-y-3 text-xs sm:text-sm text-slate-600 flex-1 min-h-0">
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-1">
                 {activeTask.badge && (
                   <p className="text-[11px] font-semibold text-emerald-700">
@@ -1096,8 +1099,9 @@ export function SurveyModuleRunner({
               <button
                 type="button"
                 disabled={submitting}
+                aria-busy={submitting || undefined}
                 onClick={() => void executeConfirmedSubmit()}
-                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="inline-flex min-h-[44px] sm:min-h-[42px] items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               >
                 {submitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

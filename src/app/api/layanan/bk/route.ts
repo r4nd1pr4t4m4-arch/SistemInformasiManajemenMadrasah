@@ -695,7 +695,7 @@ export async function POST(request: Request) {
         categoryKey: 'LAYANAN_BK',
         title: `Catatan BK (${parsed.data.record_type})`,
         body: `Catatan baru untuk {studentName}: ${parsed.data.title}`,
-        url: '/portal/orang-tua',
+        url: '/portal/orang-tua/bk',
         dedupeKey: `bk-${data.id}`,
         createdBy: guard.session.userId,
       });

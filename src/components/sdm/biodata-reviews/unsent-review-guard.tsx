@@ -314,7 +314,10 @@ export function UnsentReviewLeaveModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -337,11 +340,11 @@ export function UnsentReviewLeaveModal({
         if (e.target === e.currentTarget && backdropDownRef.current && !busy) onClose();
         backdropDownRef.current = false;
       }}
-      className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
       <div
         ref={modalRef}
-        className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-hidden shadow-2xl border border-slate-200/90 flex flex-col"
+        className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-hidden shadow-2xl border border-slate-200/90 flex flex-col my-auto"
       >
         {/* Header */}
         <div className="px-5 sm:px-6 pt-5 pb-4 bg-gradient-to-br from-amber-50/90 via-white to-emerald-50/50 border-b border-slate-200/80 flex items-start justify-between gap-3">
@@ -375,14 +378,14 @@ export function UnsentReviewLeaveModal({
             onClick={onClose}
             disabled={Boolean(busy)}
             aria-label="Tutup dialog konfirmasi"
-            className="p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body: Daftar Komentar Belum Terkirim */}
-        <div className="px-5 sm:px-6 py-4 space-y-3 overflow-y-auto">
+        <div className="px-5 sm:px-6 py-4 space-y-3 overflow-y-auto flex-1 min-h-0">
           <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3 space-y-2">
             <p className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
               Ringkasan Catatan Sesi Ini ({unsentReviews.length})
@@ -438,8 +441,9 @@ export function UnsentReviewLeaveModal({
           <button
             type="button"
             disabled={Boolean(busy)}
+            aria-busy={busy === 'notify' || undefined}
             onClick={() => void onSendAndLeave()}
-            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition shadow-xs"
+            className="w-full min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition shadow-xs"
           >
             {busy === 'notify' ? (
               <Loader2 className="w-4 h-4 animate-spin" />

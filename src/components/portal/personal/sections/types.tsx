@@ -210,12 +210,23 @@ export interface PersonalPayload {
     reviewer_notes?: string | null;
     created_at: string;
   }>;
+  sppPaymentProofs?: Array<{
+    id: string;
+    bill_id: string;
+    amount_claimed: number;
+    payment_method: string;
+    transfer_date: string;
+    status: 'MENUNGGU_VERIFIKASI' | 'DISETUJUI' | 'DITOLAK';
+    reviewer_notes?: string | null;
+    created_at: string;
+  }>;
   honorariums: Array<Record<string, unknown>>;
   bkRecords: Array<{
     id: string;
     incident_date: string;
     record_type: string;
     title?: string | null;
+    points?: number | null;
     description: string;
     follow_up?: string | null;
     counselor?: { full_name?: string | null } | null;

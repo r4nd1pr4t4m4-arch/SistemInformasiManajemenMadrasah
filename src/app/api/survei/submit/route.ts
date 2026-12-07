@@ -49,12 +49,14 @@ const ALLOWED_MODULES_BY_GROUP: Record<
   ORANG_TUA: ['ORTU_UMUM', 'ORTU_REFLEKSI'],
 };
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+
 export async function POST(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
     return NextResponse.json(
       { error: 'Silakan login terlebih dahulu.' },
-      { status: 401 }
+      { status: 401, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -277,10 +279,19 @@ export async function POST(request: NextRequest) {
       session.userId,
       studentId
     );
+    if (
+      studentId &&
+      !parentCtx.children.some((c) => c.studentId === studentId)
+    ) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin mengirim survei untuk siswa tersebut.' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
+    }
     if (!parentCtx.selectedChild) {
       return NextResponse.json(
         { error: 'Data anak tidak ditemukan pada akun Orang Tua Anda.' },
-        { status: 404 }
+        { status: 404, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -304,11 +315,11 @@ export async function POST(request: NextRequest) {
     if (!outcome.ok) {
       return NextResponse.json(
         { error: outcome.error, fieldErrors: outcome.fieldErrors },
-        { status: outcome.status }
+        { status: outcome.status, headers: NO_STORE_HEADERS }
       );
     }
 
-    return NextResponse.json(outcome);
+    return NextResponse.json(outcome, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return apiErrorResponse(
       err,

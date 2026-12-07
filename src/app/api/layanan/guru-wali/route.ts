@@ -316,7 +316,7 @@ export async function POST(request: Request) {
           categoryKey: 'GURU_WALI_HAFALAN',
           title: 'Catatan Baru Guru Wali & Hafalan',
           body: `Guru Wali menambahkan catatan bimbingan/hafalan untuk {studentName}.`,
-          url: '/portal/orang-tua',
+          url: '/portal/orang-tua/guru-wali',
           dedupeKey: `gw-log-${data.id}`,
           createdBy: guard.session.userId,
         });

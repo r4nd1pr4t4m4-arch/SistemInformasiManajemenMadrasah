@@ -705,7 +705,7 @@ export async function POST(request: Request) {
         categoryKey: 'KEUANGAN_SPP',
         title: 'Pembayaran SPP dari Saldo Tabungan',
         body: `Tagihan ${feeObj?.name || 'SPP'} untuk {studentName} sebesar Rp${payAmt.toLocaleString('id-ID')} (${receiptNumber}) telah dibayar melalui saldo Tabungan. Sisa saldo tabungan: Rp${newBalance.toLocaleString('id-ID')}.`,
-        url: '/portal/orang-tua',
+        url: '/portal/orang-tua/spp',
         dedupeKey: `spp-from-tab-${receiptNumber}`,
         createdBy: session.userId,
       });
@@ -735,15 +735,38 @@ export async function POST(request: Request) {
           request_type: z
             .enum(['PENANGGUHAN_JATUH_TEMPO', 'RENCANA_CICILAN', 'PERMOHONAN_KERINGANAN'])
             .default('PENANGGUHAN_JATUH_TEMPO'),
-          requested_due_date: z.string().optional().nullable(),
+          requested_due_date: z
+            .string()
+            .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format usulan tanggal jatuh tempo harus YYYY-MM-DD.')
+            .refine((val) => {
+              const parsed = Date.parse(`${val}T00:00:00Z`);
+              return !Number.isNaN(parsed) && new Date(parsed).toISOString().slice(0, 10) === val;
+            }, 'Usulan tanggal jatuh tempo tidak valid.')
+            .optional()
+            .nullable(),
           proposed_installment_count: z.number().int().min(2).max(12).optional().nullable(),
-          reason: z.string().trim().min(10, 'Alasan permohonan minimal 10 karakter.'),
+          reason: z
+            .string()
+            .trim()
+            .min(10, 'Alasan permohonan minimal 10 karakter.')
+            .max(500, 'Alasan permohonan maksimal 500 karakter.'),
         })
         .safeParse(body);
       if (!p.success) {
         return NextResponse.json(
           { error: p.error.issues[0]?.message || 'Data pengajuan dispensasi tidak valid.' },
-          { status: 400 }
+          { status: 400, headers: { 'Cache-Control': 'private, no-store' } }
+        );
+      }
+
+      if (
+        p.data.request_type === 'PENANGGUHAN_JATUH_TEMPO' &&
+        p.data.requested_due_date &&
+        p.data.requested_due_date < todayIso
+      ) {
+        return NextResponse.json(
+          { error: 'Usulan tanggal jatuh tempo tidak boleh lebih awal dari hari ini.' },
+          { status: 400, headers: { 'Cache-Control': 'private, no-store' } }
         );
       }
 
@@ -785,8 +808,8 @@ export async function POST(request: Request) {
         .select('*')
         .single();
 
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-      return NextResponse.json({ dispensation: data });
+      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500, headers: { 'Cache-Control': 'private, no-store' } });
+      return NextResponse.json({ dispensation: data }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
     // 7. REVIEW DISPENSASI OLEH BENDAHARA / KEPALA LEMBAGA
@@ -879,7 +902,7 @@ export async function POST(request: Request) {
           p.data.decision === 'DISETUJUI'
             ? `Permohonan ${disp.request_type.replace(/_/g, ' ')} untuk {studentName} telah disetujui.${p.data.reviewer_notes ? ` Catatan: ${p.data.reviewer_notes}` : ''}`
             : `Permohonan dispensasi untuk {studentName} belum dapat disetujui.${p.data.reviewer_notes ? ` Catatan: ${p.data.reviewer_notes}` : ''}`,
-        url: '/portal/orang-tua',
+        url: '/portal/orang-tua/spp',
         createdBy: session.userId,
       });
 
@@ -981,7 +1004,7 @@ export async function POST(request: Request) {
               ? 'Pengingat Jatuh Tempo Pembayaran SPP'
               : 'Informasi Tagihan SPP Melewati Jatuh Tempo',
           body: `Yth. Orang Tua/Wali {studentName}, tagihan ${feeObj?.name || 'SPP'} sebesar Rp${rem.toLocaleString('id-ID')} memiliki tanggal jatuh tempo ${b.due_date}. Jika membutuhkan keringanan/penangguhan, silakan ajukan melalui menu Dispensasi di Portal Orang Tua.`,
-          url: '/portal/orang-tua',
+          url: '/portal/orang-tua/spp',
           dedupeKey: `spp-remind-${b.id}-${todayIso.slice(0, 7)}`,
           createdBy: session.userId,
         });
@@ -993,10 +1016,14 @@ export async function POST(request: Request) {
 
     // 10. TERBITKAN SURAT KETERANGAN BEBAS TUNGGAKAN (TERDAFTAR QR /verifikasi)
     if (body.action === 'ISSUE_FREE_ARREARS_CERTIFICATE') {
-      const studentId = String(body.student_id || '');
-      if (!studentId) {
-        return NextResponse.json({ error: 'student_id wajib diisi.' }, { status: 400 });
+      const parsedStudentId = z.string().uuid('student_id tidak valid.').safeParse(body.student_id);
+      if (!parsedStudentId.success) {
+        return NextResponse.json(
+          { error: parsedStudentId.error.issues[0]?.message || 'student_id wajib berupa UUID yang valid.' },
+          { status: 400, headers: { 'Cache-Control': 'private, no-store' } }
+        );
       }
+      const studentId = parsedStudentId.data;
       const canIssueCert = await canUserAccessStudentFinance(
         supabase,
         session,
@@ -1077,20 +1104,23 @@ export async function POST(request: Request) {
         // Non-blocking fallback
       }
 
-      return NextResponse.json({
-        certificate: {
-          verificationCode,
-          issuedDate: todayIso,
-          studentName: student.full_name,
-          nis: student.nis || '-',
-          nisn: student.nisn || '-',
-          classroomName: cls?.name || '-',
-          institutionName: inst?.name || 'Institusi Pendidikan',
-          institutionAddress: inst?.address || '',
-          headmasterName: inst?.headmaster_name || '',
-          headTitleLabel: inst?.head_title_label || 'Kepala Lembaga',
+      return NextResponse.json(
+        {
+          certificate: {
+            verificationCode,
+            issuedDate: todayIso,
+            studentName: student.full_name,
+            nis: student.nis || '-',
+            nisn: student.nisn || '-',
+            classroomName: cls?.name || '-',
+            institutionName: inst?.name || 'Institusi Pendidikan',
+            institutionAddress: inst?.address || '',
+            headmasterName: inst?.headmaster_name || '',
+            headTitleLabel: inst?.head_title_label || 'Kepala Lembaga',
+          },
         },
-      });
+        { headers: { 'Cache-Control': 'private, no-store' } }
+      );
     }
 
     return NextResponse.json({ error: 'Aksi tidak dikenal.' }, { status: 400 });

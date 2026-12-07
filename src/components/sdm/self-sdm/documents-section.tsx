@@ -22,6 +22,7 @@ interface SelfSdmDocumentsSectionProps {
   canReview?: boolean;
   onReviewSaved?: (reviewId?: string) => void;
   onNotifyToast?: (type: 'ok' | 'err', text: string) => void;
+  onAuthError?: (status: 401 | 403) => void;
 }
 
 export function SelfSdmDocumentsSection({
@@ -35,6 +36,7 @@ export function SelfSdmDocumentsSection({
   canReview = false,
   onReviewSaved,
   onNotifyToast,
+  onAuthError,
 }: SelfSdmDocumentsSectionProps) {
   if (roleScope === 'gtk') {
     if (!gtkData) return null;
@@ -47,6 +49,7 @@ export function SelfSdmDocumentsSection({
         onRefresh={onRefresh}
         allowSelfManage={!readOnly}
         readOnly={readOnly}
+        onAuthError={onAuthError}
         reviews={gtkReviews}
         canReview={canReview}
         onReviewSaved={onReviewSaved}
@@ -77,6 +80,7 @@ export function SelfSdmDocumentsSection({
             onRefresh={onRefresh}
             allowSelfManage={!readOnly}
             readOnly={readOnly}
+            onAuthError={onAuthError}
             reviews={guardianReviewsById[g.id] || []}
             canReview={canReview}
             onReviewSaved={onReviewSaved}
@@ -115,7 +119,7 @@ export function SelfSdmDocumentsSection({
                         href={`/api/sdm/documents/file?id=${encodeURIComponent(doc.id)}&entityType=SISWA`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[32px] inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100 transition"
+                        className="min-h-[40px] sm:min-h-[36px] inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100 transition"
                       >
                         Lihat
                       </a>

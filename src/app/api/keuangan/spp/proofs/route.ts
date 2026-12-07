@@ -12,11 +12,27 @@ import {
   mapPaymentMethodToChannel,
 } from '@/lib/domain/finance-posting-queue';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+
+function getTodayWibIso(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+}
+
 const SubmitProofSchema = z.object({
   bill_id: z.string().uuid(),
-  amount_claimed: z.number().finite().positive('Nominal transfer harus lebih dari 0.').max(999_999_999_999),
+  amount_claimed: z
+    .number()
+    .finite()
+    .min(1000, 'Nominal transfer minimal Rp 1.000.')
+    .max(999_999_999_999),
   payment_method: z.enum(['TRANSFER', 'QRIS']).default('TRANSFER'),
-  transfer_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal transfer harus YYYY-MM-DD.'),
+  transfer_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal transfer harus YYYY-MM-DD.')
+    .refine((val) => {
+      const parsed = Date.parse(`${val}T00:00:00Z`);
+      return !Number.isNaN(parsed) && new Date(parsed).toISOString().slice(0, 10) === val;
+    }, 'Tanggal transfer tidak valid.'),
   proof_file_url: z
     .string()
     .trim()
@@ -38,10 +54,10 @@ const ReviewProofSchema = z.object({
 export async function GET() {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE_HEADERS });
   }
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ proofs: [] });
+    return NextResponse.json({ proofs: [] }, { headers: NO_STORE_HEADERS });
   }
 
   const supabase = createSupabaseAdminClient();
@@ -57,10 +73,10 @@ export async function GET() {
       .limit(150);
 
     if (error) {
-      if (error.code === '42P01') return NextResponse.json({ proofs: [] });
-      return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (error.code === '42P01') return NextResponse.json({ proofs: [] }, { headers: NO_STORE_HEADERS });
+      return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500, headers: NO_STORE_HEADERS });
     }
-    return NextResponse.json({ proofs: data || [] });
+    return NextResponse.json({ proofs: data || [] }, { headers: NO_STORE_HEADERS });
   }
 
   // Siswa / Orang Tua: ambil bukti milik sendiri
@@ -74,19 +90,19 @@ export async function GET() {
     .limit(50);
 
   if (error) {
-    if (error.code === '42P01') return NextResponse.json({ proofs: [] });
-    return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+    if (error.code === '42P01') return NextResponse.json({ proofs: [] }, { headers: NO_STORE_HEADERS });
+    return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500, headers: NO_STORE_HEADERS });
   }
-  return NextResponse.json({ proofs: data || [] });
+  return NextResponse.json({ proofs: data || [] }, { headers: NO_STORE_HEADERS });
 }
 
 export async function POST(request: Request) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE_HEADERS });
   }
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
+    return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503, headers: NO_STORE_HEADERS });
   }
 
   try {
@@ -95,7 +111,14 @@ export async function POST(request: Request) {
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Data bukti transfer tidak valid.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    if (parsed.data.transfer_date > getTodayWibIso()) {
+      return NextResponse.json(
+        { error: 'Tanggal transfer tidak boleh melebihi hari ini.' },
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -141,10 +164,10 @@ export async function POST(request: Request) {
       .select('*')
       .single();
 
-    if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-    return NextResponse.json({ proof: data });
+    if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500, headers: NO_STORE_HEADERS });
+    return NextResponse.json({ proof: data }, { headers: NO_STORE_HEADERS });
   } catch {
-    return NextResponse.json({ error: 'Gagal mengirim bukti transfer.' }, { status: 500 });
+    return NextResponse.json({ error: 'Gagal mengirim bukti transfer.' }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 

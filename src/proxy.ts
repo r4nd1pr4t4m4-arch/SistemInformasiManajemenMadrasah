@@ -139,7 +139,7 @@ export async function proxy(request: NextRequest) {
     const [{ data: extraRoles }, { data: teacherRow }, { data: guardianRows }] = await Promise.all([
       db.from('user_roles').select('role').eq('user_id', user.id),
       db.from('teachers_staff').select('id').eq('profile_id', user.id).maybeSingle(),
-      db.from('student_guardians').select('id').eq('profile_id', user.id).limit(1),
+      db.from('student_guardians').select('id').eq('profile_id', user.id).eq('is_active', true).limit(1),
     ]);
 
     const primaryRole =

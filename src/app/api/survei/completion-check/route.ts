@@ -18,31 +18,39 @@ import {
  * - Portal Orang Tua: terbuka jika Siswa TUNTAS DAN Orang Tua anak tersebut TUNTAS.
  * Bersifat graceful (fail-open) apabila DB Survei belum dikonfigurasi atau tidak ada periode OPEN.
  */
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+
 export async function GET(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE_HEADERS });
   }
 
   // SUPERADMIN tidak diblokir saat melakukan pratinjau halaman nilai
   if (session.roles.includes('SUPERADMIN')) {
-    return NextResponse.json({
-      blocked: false,
-      missingStudentSurvey: false,
-      missingParentSurvey: false,
-      message: null,
-      periodTitle: null,
-    });
+    return NextResponse.json(
+      {
+        blocked: false,
+        missingStudentSurvey: false,
+        missingParentSurvey: false,
+        message: null,
+        periodTitle: null,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSurveySupabaseConfigured()) {
-    return NextResponse.json({
-      blocked: false,
-      missingStudentSurvey: false,
-      missingParentSurvey: false,
-      message: null,
-      periodTitle: null,
-    });
+    return NextResponse.json(
+      {
+        blocked: false,
+        missingStudentSurvey: false,
+        missingParentSurvey: false,
+        message: null,
+        periodTitle: null,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const rawScope = (
@@ -52,10 +60,10 @@ export async function GET(request: NextRequest) {
     rawScope === 'orang-tua' ? 'ORANG_TUA' : 'SISWA';
 
   if (viewerGroup === 'SISWA' && !hasAnyRole(session, ['SISWA'])) {
-    return NextResponse.json({ blocked: false, message: null });
+    return NextResponse.json({ blocked: false, message: null }, { headers: NO_STORE_HEADERS });
   }
   if (viewerGroup === 'ORANG_TUA' && !hasAnyRole(session, ['ORANG_TUA'])) {
-    return NextResponse.json({ blocked: false, message: null });
+    return NextResponse.json({ blocked: false, message: null }, { headers: NO_STORE_HEADERS });
   }
 
   try {
@@ -63,13 +71,16 @@ export async function GET(request: NextRequest) {
     const activePeriod = await getActiveOpenSurveyPeriod(surveyDb);
 
     if (!activePeriod || !activePeriod.require_student_completion_for_report) {
-      return NextResponse.json({
-        blocked: false,
-        missingStudentSurvey: false,
-        missingParentSurvey: false,
-        message: null,
-        periodTitle: activePeriod?.title ?? null,
-      });
+      return NextResponse.json(
+        {
+          blocked: false,
+          missingStudentSurvey: false,
+          missingParentSurvey: false,
+          message: null,
+          periodTitle: activePeriod?.title ?? null,
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     const mainDb = createSupabaseAdminClient();
@@ -99,13 +110,16 @@ export async function GET(request: NextRequest) {
     }
 
     if (!targetStudentId) {
-      return NextResponse.json({
-        blocked: false,
-        missingStudentSurvey: false,
-        missingParentSurvey: false,
-        message: null,
-        periodTitle: activePeriod.title,
-      });
+      return NextResponse.json(
+        {
+          blocked: false,
+          missingStudentSurvey: false,
+          missingParentSurvey: false,
+          message: null,
+          periodTitle: activePeriod.title,
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     const { data: statuses } = await surveyDb
@@ -130,38 +144,44 @@ export async function GET(request: NextRequest) {
       isParentCompleted: parentRow?.status === 'TUNTAS',
     });
 
-    return NextResponse.json({
-      ...gate,
-      periodTitle: activePeriod.title,
-      studentName: targetStudentName,
-      studentProgress: studentRow
-        ? {
-            completed: studentRow.completed_items_count,
-            total: studentRow.total_required_items,
-            status: studentRow.status,
-          }
-        : null,
-      parentProgress: parentRow
-        ? {
-            completed: parentRow.completed_items_count,
-            total: parentRow.total_required_items,
-            status: parentRow.status,
-          }
-        : null,
-      surveyPath:
-        viewerGroup === 'SISWA'
-          ? '/portal/siswa/survei'
-          : '/portal/orang-tua/survei',
-    });
+    return NextResponse.json(
+      {
+        ...gate,
+        periodTitle: activePeriod.title,
+        studentName: targetStudentName,
+        studentProgress: studentRow
+          ? {
+              completed: studentRow.completed_items_count,
+              total: studentRow.total_required_items,
+              status: studentRow.status,
+            }
+          : null,
+        parentProgress: parentRow
+          ? {
+              completed: parentRow.completed_items_count,
+              total: parentRow.total_required_items,
+              status: parentRow.status,
+            }
+          : null,
+        surveyPath:
+          viewerGroup === 'SISWA'
+            ? '/portal/siswa/survei'
+            : '/portal/orang-tua/survei',
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     // Graceful degradation: gangguan DB Survei tidak memblokir halaman nilai
     console.error('[SIMMS Survey Completion Check] fallback open:', err);
-    return NextResponse.json({
-      blocked: false,
-      missingStudentSurvey: false,
-      missingParentSurvey: false,
-      message: null,
-      periodTitle: null,
-    });
+    return NextResponse.json(
+      {
+        blocked: false,
+        missingStudentSurvey: false,
+        missingParentSurvey: false,
+        message: null,
+        periodTitle: null,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 }

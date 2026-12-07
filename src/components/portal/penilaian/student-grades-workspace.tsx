@@ -110,6 +110,7 @@ function SubjectGradesDetailModal({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropMouseDownRef = useRef(false);
   useFocusTrap(dialogRef, true);
 
   useEffect(() => {
@@ -132,8 +133,14 @@ function SubjectGradesDetailModal({
       aria-modal="true"
       aria-labelledby="subject-grades-modal-title"
       aria-describedby="subject-grades-modal-desc"
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (backdropMouseDownRef.current && e.target === e.currentTarget) {
+          onClose();
+        }
+        backdropMouseDownRef.current = false;
       }}
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
@@ -196,8 +203,8 @@ function SubjectGradesDetailModal({
               <p className="text-slate-400 italic">Belum ada data formatif.</p>
             ) : (
               <div className="space-y-2.5">
-                {sub.formatif.map((ch) => (
-                  <div key={ch.chapterLabel} className="space-y-1">
+                {sub.formatif.map((ch, chIdx) => (
+                  <div key={`${ch.chapterLabel}-${chIdx}`} className="space-y-1">
                     <div className="flex items-center justify-between gap-2 font-semibold text-slate-700">
                       <span className="break-words">{ch.chapterLabel}</span>
                       <span className="text-emerald-700 shrink-0 tabular-nums">
@@ -205,9 +212,9 @@ function SubjectGradesDetailModal({
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {ch.items.map((it) => (
+                      {ch.items.map((it, itIdx) => (
                         <span
-                          key={it.label}
+                          key={`${it.label}-${itIdx}`}
                           className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px]"
                         >
                           {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
@@ -233,9 +240,9 @@ function SubjectGradesDetailModal({
                 <p className="text-slate-400 italic">Belum ada data sumatif.</p>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
-                  {sub.sumatif.items.map((it) => (
+                  {sub.sumatif.items.map((it, idx) => (
                     <span
-                      key={it.label}
+                      key={`${it.label}-${idx}`}
                       className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px]"
                     >
                       {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
@@ -256,9 +263,9 @@ function SubjectGradesDetailModal({
                 <p className="text-slate-400 italic">Belum ada data praktik.</p>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
-                  {sub.praktik.items.map((it) => (
+                  {sub.praktik.items.map((it, idx) => (
                     <span
-                      key={it.label}
+                      key={`${it.label}-${idx}`}
                       className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px]"
                     >
                       {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
@@ -373,6 +380,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
     periodTitle: string | null;
     surveyPath?: string;
   } | null>(null);
+  const requestSeqRef = useRef(0);
 
   const applyGradesData = useCallback((data: Record<string, unknown>) => {
     setAcademicYear(data.academicYear as { name: string; semester: string } | null);
@@ -396,6 +404,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
     if (sessionLoading || !sessionUserId || !isClientScopeAuthorized) return;
 
     const controller = new AbortController();
+    const seq = ++requestSeqRef.current;
     const params = new URLSearchParams({ scope });
     if (requestedStudentId) params.set('studentId', requestedStudentId);
 
@@ -422,7 +431,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
         .catch(() => null),
     ])
       .then(([data, gateData]) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         setError(null);
         setErrorStatus(null);
         applyGradesData(data);
@@ -430,23 +439,24 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
       })
       .catch((err) => {
         if ((err as { name?: string })?.name === 'AbortError') return;
+        if (seq !== requestSeqRef.current) return;
         const status =
           typeof (err as { status?: unknown })?.status === 'number'
             ? (err as { status: number }).status
             : null;
-        if (status === 401) {
-          clearPortalSessionCache();
+        if (status === 401 || status === 403) {
+          if (status === 401) clearPortalSessionCache();
           setSubjects([]);
           setSelectedStudent(null);
-        } else if (status === 403) {
-          setSubjects([]);
-          setSelectedStudent(null);
+          setSelectedSubjectId(null);
         }
         setErrorStatus(status);
         setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted && seq === requestSeqRef.current) {
+          setLoading(false);
+        }
       });
 
     return () => {
@@ -491,6 +501,8 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
       (s) => s.raportScore !== null && s.raportScore !== undefined
     );
     const passedCount = withRaport.filter((s) => (s.raportScore ?? 0) >= s.kkm).length;
+    const belowCount = withRaport.length - passedCount;
+    const pendingCount = subjects.length - withRaport.length;
     const avgRaport =
       withRaport.length > 0
         ? Math.round(
@@ -503,8 +515,19 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
       raportReady: withRaport.length,
       passedCount,
       avgRaport,
+      filterCounts: {
+        ALL: subjects.length,
+        PASSED: passedCount,
+        BELOW: belowCount,
+        PENDING: pendingCount,
+      },
     };
   }, [subjects]);
+
+  function resetFilters() {
+    setSearchQuery('');
+    setKkmFilter('ALL');
+  }
 
   function buildExportPayload() {
     const headers = [
@@ -618,18 +641,20 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
               Masuk Kembali
             </Link>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setLoading(true);
-              setError(null);
-              setErrorStatus(null);
-              setReloadTick((t) => t + 1);
-            }}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-          </button>
+          {effectiveErrorStatus !== 401 && (
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setError(null);
+                setErrorStatus(null);
+                setReloadTick((t) => t + 1);
+              }}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+            </button>
+          )}
         </div>
       </div>
     );
@@ -678,6 +703,8 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                 onChange={(e) => {
                   setLoading(true);
                   setHasLoadedOnce(false);
+                  setExportError(null);
+                  setSurveyGate(null);
                   setSearchQuery('');
                   setKkmFilter('ALL');
                   setSelectedSubjectId(null);
@@ -891,56 +918,82 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
       )}
 
       {subjects.length > 0 && (
-        <div className="glass-card rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari mata pelajaran atau kode mapel..."
-              aria-label="Cari mata pelajaran"
-              className="w-full min-h-[42px] sm:min-h-[40px] pl-9 pr-10 py-2 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Hapus pencarian"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+        <div className="glass-card rounded-2xl p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari mata pelajaran atau kode mapel..."
+                aria-label="Cari mata pelajaran"
+                className="w-full min-h-[42px] sm:min-h-[40px] pl-9 pr-10 py-2 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Hapus pencarian"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Filter status KKM"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 sm:flex-wrap sm:overflow-visible shrink-0"
+            >
+              {(
+                [
+                  { key: 'ALL', label: 'Semua' },
+                  { key: 'PASSED', label: 'Tuntas KKM' },
+                  { key: 'BELOW', label: 'Di Bawah KKM' },
+                  { key: 'PENDING', label: 'Belum Raport' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  aria-pressed={kkmFilter === tab.key}
+                  onClick={() => setKkmFilter(tab.key)}
+                  className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 ${
+                    kkmFilter === tab.key
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                      kkmFilter === tab.key
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {summaryStats.filterCounts[tab.key]}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div
-            role="group"
-            aria-label="Filter status KKM"
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 sm:flex-wrap sm:overflow-visible shrink-0"
-          >
-            {(
-              [
-                { key: 'ALL', label: 'Semua' },
-                { key: 'PASSED', label: 'Tuntas KKM' },
-                { key: 'BELOW', label: 'Di Bawah KKM' },
-                { key: 'PENDING', label: 'Belum Raport' },
-              ] as const
-            ).map((tab) => (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-slate-500 tabular-nums">
+            <span>
+              Menampilkan {filteredSubjects.length} dari {subjects.length} mata pelajaran
+            </span>
+            {hasFilter && (
               <button
-                key={tab.key}
                 type="button"
-                aria-pressed={kkmFilter === tab.key}
-                onClick={() => setKkmFilter(tab.key)}
-                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap ${
-                  kkmFilter === tab.key
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
-                }`}
+                onClick={resetFilters}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 text-emerald-700 font-semibold hover:bg-emerald-50 transition"
               >
-                {tab.label}
+                <RotateCcw className="w-3 h-3" /> Reset Filter
               </button>
-            ))}
+            )}
           </div>
         </div>
       )}
@@ -969,10 +1022,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
           {hasFilter && (
             <button
               type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setKkmFilter('ALL');
-              }}
+              onClick={resetFilters}
               className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
@@ -1016,7 +1066,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                     <button
                       type="button"
                       onClick={() => setSelectedSubjectId(sub.subjectId)}
-                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-slate-700 text-[11px] font-semibold transition"
+                      className="min-h-[40px] sm:min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-slate-700 text-xs sm:text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition"
                     >
                       <span>Rincian</span>
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -1030,7 +1080,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                   <div className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-100 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <p className="font-bold text-slate-800">Formatif (Lingkup BAB)</p>
-                      <span className="text-[11px] font-semibold text-emerald-700">
+                      <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
                         Rata: {sub.formatifAverage ?? '-'}
                       </span>
                     </div>
@@ -1038,18 +1088,18 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                       <p className="text-slate-400 italic">Belum ada data.</p>
                     ) : (
                       <div className="space-y-2">
-                        {sub.formatif.map((ch) => (
-                          <div key={ch.chapterLabel} className="space-y-1">
+                        {sub.formatif.map((ch, chIdx) => (
+                          <div key={`${ch.chapterLabel}-${chIdx}`} className="space-y-1">
                             <div className="flex items-center justify-between gap-2 font-semibold text-slate-700">
                               <span className="break-words">{ch.chapterLabel}</span>
-                              <span className="text-emerald-700 shrink-0">
+                              <span className="text-emerald-700 shrink-0 tabular-nums">
                                 Rata: {ch.average ?? '-'}
                               </span>
                             </div>
                             <div className="flex flex-wrap gap-1.5">
-                              {ch.items.map((it) => (
+                              {ch.items.map((it, itIdx) => (
                                 <span
-                                  key={it.label}
+                                  key={`${it.label}-${itIdx}`}
                                   className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px]"
                                 >
                                   {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
@@ -1067,7 +1117,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                     <div>
                       <div className="flex items-center justify-between gap-2 font-bold text-slate-800 mb-1.5">
                         <span>Sumatif (Lingkup Materi)</span>
-                        <span className="text-emerald-700 shrink-0">
+                        <span className="text-emerald-700 shrink-0 tabular-nums">
                           Rata: {sub.sumatif.average ?? '-'}
                         </span>
                       </div>
@@ -1075,9 +1125,9 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                         <p className="text-slate-400 italic">Belum ada data.</p>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
-                          {sub.sumatif.items.map((it) => (
+                          {sub.sumatif.items.map((it, idx) => (
                             <span
-                              key={it.label}
+                              key={`${it.label}-${idx}`}
                               className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px]"
                             >
                               {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
@@ -1090,7 +1140,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                     <div className="pt-2.5 border-t border-slate-200/70">
                       <div className="flex items-center justify-between gap-2 font-bold text-slate-800 mb-1.5">
                         <span>Praktik</span>
-                        <span className="text-emerald-700 shrink-0">
+                        <span className="text-emerald-700 shrink-0 tabular-nums">
                           Rata: {sub.praktik.average ?? '-'}
                         </span>
                       </div>
@@ -1098,9 +1148,9 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
                         <p className="text-slate-400 italic">Belum ada data.</p>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
-                          {sub.praktik.items.map((it) => (
+                          {sub.praktik.items.map((it, idx) => (
                             <span
-                              key={it.label}
+                              key={`${it.label}-${idx}`}
                               className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px]"
                             >
                               {it.label}: <ScoreBadge score={it.score} kkm={sub.kkm} />
@@ -1192,7 +1242,7 @@ export function StudentGradesWorkspace({ scope }: StudentGradesWorkspaceProps) {
         </>
       )}
 
-      {selectedSubject && (
+      {!surveyGate?.blocked && selectedSubject && (
         <SubjectGradesDetailModal
           sub={selectedSubject}
           onClose={() => setSelectedSubjectId(null)}

@@ -14,6 +14,8 @@ import {
 } from '@/lib/domain/persuratan-agenda-pdf';
 import { LETTER_CATEGORIES } from '../route';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+
 const CreateLetterRequestSchema = z
   .object({
     category: z.enum(LETTER_CATEGORIES),
@@ -146,14 +148,23 @@ async function resolveUserContext(
           .in(
             'id',
             byEmail.map((g) => g.id as string)
-          );
+          )
+          .is('profile_id', null);
         guardianRows = byEmail;
       }
     }
 
-    children = guardianRows
-      .map((g) => (Array.isArray(g.student) ? g.student[0] : g.student) as Record<string, unknown> | null)
-      .filter((s): s is Record<string, unknown> => Boolean(s));
+    const childMap = new Map<string, Record<string, unknown>>();
+    for (const g of guardianRows) {
+      const st = (Array.isArray(g.student) ? g.student[0] : g.student) as
+        | Record<string, unknown>
+        | null
+        | undefined;
+      if (st?.id && !childMap.has(String(st.id))) {
+        childMap.set(String(st.id), st);
+      }
+    }
+    children = Array.from(childMap.values());
   }
 
   if (hasAnyRole(session, PERMISSIONS.GTK_PERSONAL_VIEW)) {
@@ -173,16 +184,22 @@ async function resolveUserContext(
 export async function GET(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({
-      requests: [],
-      myLetters: [],
-      identity: { student: null, children: [], teacher: null },
-      institution: null,
-    });
+    return NextResponse.json(
+      {
+        requests: [],
+        myLetters: [],
+        identity: { student: null, children: [], teacher: null },
+        institution: null,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const supabase = createSupabaseAdminClient();
@@ -260,27 +277,33 @@ export async function GET(request: NextRequest) {
     .order('letter_date', { ascending: false })
     .limit(100);
 
-  return NextResponse.json({
-    requests: requestsData,
-    myLetters: (myLetters || []).filter((l) => {
-      const validStatus = !l.status || l.status === 'TERBIT' || l.status === 'DIARSIPKAN';
-      if (!validStatus) return false;
-      const isDirectRecipient =
-        (l.student_id && studentIds.has(String(l.student_id))) ||
-        (teacherId && l.teacher_id === teacherId);
-      if (isDirectRecipient) return true;
-      // Surat Edaran umum hanya ditampilkan jika surat KELUAR resmi lembaga
-      return l.category === 'SURAT_EDARAN' && l.direction === 'KELUAR';
-    }),
-    identity,
-    institution: inst || null,
-  });
+  return NextResponse.json(
+    {
+      requests: requestsData,
+      myLetters: (myLetters || []).filter((l) => {
+        const validStatus = !l.status || l.status === 'TERBIT' || l.status === 'DIARSIPKAN';
+        if (!validStatus) return false;
+        const isDirectRecipient =
+          (l.student_id && studentIds.has(String(l.student_id))) ||
+          (teacherId && l.teacher_id === teacherId);
+        if (isDirectRecipient) return true;
+        // Surat Edaran umum hanya ditampilkan jika surat KELUAR resmi lembaga
+        return l.category === 'SURAT_EDARAN' && l.direction === 'KELUAR';
+      }),
+      identity,
+      institution: inst || null,
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(request: Request) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {

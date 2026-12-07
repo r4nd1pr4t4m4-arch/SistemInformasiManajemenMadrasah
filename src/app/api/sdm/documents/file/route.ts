@@ -12,6 +12,8 @@ import {
   isAlumniGraduationDocType,
 } from '@/lib/alumni/graduation-documents';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' };
+
 async function isSelfOwnerOfSdmEntity(
   supabase: ReturnType<typeof createSupabaseAdminClient>,
   userId: string,
@@ -33,6 +35,7 @@ async function isSelfOwnerOfSdmEntity(
       .select('id')
       .eq('id', entityId)
       .eq('profile_id', userId)
+      .eq('is_active', true)
       .maybeSingle();
     return Boolean(data);
   }
@@ -61,7 +64,10 @@ async function isSelfOwnerOfSdmEntity(
 export async function GET(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   const rateLimitResponse = await enforceProxyRateLimit(request, 'sdm-doc-file', {
@@ -75,11 +81,17 @@ export async function GET(request: NextRequest) {
   const entityTypeParam = request.nextUrl.searchParams.get('entityType')?.trim().toUpperCase() || '';
 
   if (!UUID_REGEX.test(docId)) {
-    return NextResponse.json({ error: 'ID dokumen tidak valid.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'ID dokumen tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Database belum dikonfigurasi.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Database belum dikonfigurasi.' },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
   }
 
   const supabase = createSupabaseAdminClient();
@@ -209,8 +221,14 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ error: 'Dokumen tidak ditemukan.' }, { status: 404 });
+    return NextResponse.json(
+      { error: 'Dokumen tidak ditemukan.' },
+      { status: 404, headers: NO_STORE_HEADERS }
+    );
   } catch {
-    return NextResponse.json({ error: 'Gagal memuat berkas dokumen SDM.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memuat berkas dokumen SDM.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }

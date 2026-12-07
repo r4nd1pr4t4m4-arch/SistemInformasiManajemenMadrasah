@@ -29,6 +29,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   extractLinkedStudent,
   formatLetterCategoryLabel,
@@ -310,6 +311,7 @@ export function SelfServicePersuratanWorkspace({
   const handleAuthResponseStatus = useCallback(
     (status: number, fallbackMessage?: string): boolean => {
       if (status === 401) {
+        clearPortalSessionCache();
         setAuthError('UNAUTHENTICATED');
         setCompleteDispModal(null);
         setDetailModal(null);
@@ -346,11 +348,13 @@ export function SelfServicePersuratanWorkspace({
       if (e.key !== 'Escape') return;
       if (completeDispModal) {
         if (!updatingDispRef.current) {
+          e.preventDefault();
           setCompleteDispModal(null);
         }
         return;
       }
       if (detailModal) {
+        e.preventDefault();
         setDetailModal(null);
       }
     };
@@ -415,8 +419,12 @@ export function SelfServicePersuratanWorkspace({
       if (childList.length > 0) {
         setForm((prev) => ({
           ...prev,
-          student_id: prev.student_id || childList[0].id,
+          student_id: childList.some((c) => c.id === prev.student_id)
+            ? prev.student_id
+            : childList[0].id,
         }));
+      } else {
+        setForm((prev) => (prev.student_id ? { ...prev, student_id: '' } : prev));
       }
       setAuthError(null);
       setLoadError(null);
@@ -433,6 +441,7 @@ export function SelfServicePersuratanWorkspace({
       } catch (err) {
         if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
         if (err instanceof ApiAuthError) {
+          if (err.status === 401) clearPortalSessionCache();
           setAuthError(err.status === 401 ? 'UNAUTHENTICATED' : 'FORBIDDEN');
           setLoadError(err.message);
           return;
@@ -719,7 +728,14 @@ export function SelfServicePersuratanWorkspace({
       (r) => r.status === 'DIAJUKAN' || r.status === 'DIVERIFIKASI_TU'
     ).length;
     const approved = requests.filter((r) => r.status === 'DISETUJUI').length;
-    return { totalReq: requests.length, pending, approved, inboxCount: myLetters.length };
+    const rejected = requests.filter((r) => r.status === 'DITOLAK').length;
+    return {
+      totalReq: requests.length,
+      pending,
+      approved,
+      rejected,
+      inboxCount: myLetters.length,
+    };
   }, [myLetters.length, requests]);
 
   const filteredRequests = useMemo(() => {
@@ -739,6 +755,7 @@ export function SelfServicePersuratanWorkspace({
         r.subject,
         r.purpose,
         r.counterparty || '',
+        r.student?.full_name || '',
         formatLetterCategoryLabel(r.category),
         issued?.letter_number || '',
       ]
@@ -1082,7 +1099,7 @@ export function SelfServicePersuratanWorkspace({
                   disabled={submitting}
                   value={form.student_id}
                   onChange={(e) => setForm({ ...form, student_id: e.target.value })}
-                  className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 >
                   {children.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -1105,7 +1122,7 @@ export function SelfServicePersuratanWorkspace({
                 disabled={submitting}
                 value={form.category}
                 onChange={(e) => handleCategoryChange(e.target.value as LetterCategory)}
-                className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
               >
                 {categoryOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -1138,7 +1155,7 @@ export function SelfServicePersuratanWorkspace({
                           leave_type: e.target.value as 'SAKIT' | 'IZIN' | 'DISPENSASI',
                         }))
                       }
-                      className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                      className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                     >
                       <option value="SAKIT">Sakit</option>
                       <option value="IZIN">Izin Keperluan</option>
@@ -1169,7 +1186,7 @@ export function SelfServicePersuratanWorkspace({
                               : prev.leave_end_date,
                         }));
                       }}
-                      className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                      className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm sm:text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                     />
                   </div>
                   <div className="min-w-0">
@@ -1188,7 +1205,7 @@ export function SelfServicePersuratanWorkspace({
                       onChange={(e) =>
                         setForm((prev) => ({ ...prev, leave_end_date: e.target.value }))
                       }
-                      className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                      className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm sm:text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                     />
                   </div>
                 </div>
@@ -1212,7 +1229,7 @@ export function SelfServicePersuratanWorkspace({
                 value={form.subject}
                 onChange={(e) => setForm((prev) => ({ ...prev, subject: e.target.value }))}
                 placeholder="Perihal surat yang diajukan"
-                className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
               />
             </div>
 
@@ -1231,17 +1248,26 @@ export function SelfServicePersuratanWorkspace({
                 value={form.counterparty}
                 onChange={(e) => setForm((prev) => ({ ...prev, counterparty: e.target.value }))}
                 placeholder="cth: Panitia Beasiswa PIP / Wali Kelas / Kemenag"
-                className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
               />
             </div>
 
             <div className="space-y-1">
-              <label
-                htmlFor="ss-purpose"
-                className="block text-[11px] font-semibold text-slate-700"
-              >
-                Alasan / Keperluan Lengkap
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="ss-purpose"
+                  className="block text-[11px] font-semibold text-slate-700"
+                >
+                  Alasan / Keperluan Lengkap (min. 5 karakter)
+                </label>
+                <span
+                  className={`text-[10px] tabular-nums ${
+                    form.purpose.trim().length < 5 ? 'text-slate-400' : 'text-emerald-700 font-semibold'
+                  }`}
+                >
+                  {form.purpose.trim().length}/2000
+                </span>
+              </div>
               <textarea
                 id="ss-purpose"
                 rows={3}
@@ -1252,7 +1278,7 @@ export function SelfServicePersuratanWorkspace({
                 value={form.purpose}
                 onChange={(e) => setForm((prev) => ({ ...prev, purpose: e.target.value }))}
                 placeholder="Jelaskan keperluan surat atau alasan izin secara ringkas dan jelas..."
-                className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
               />
             </div>
 
@@ -1269,8 +1295,9 @@ export function SelfServicePersuratanWorkspace({
                 {form.attachment_url && (
                   <button
                     type="button"
+                    disabled={uploading || submitting}
                     onClick={handleClearAttachment}
-                    className="text-[11px] font-semibold text-rose-600 hover:underline shrink-0"
+                    className="min-h-[32px] px-2 rounded-lg text-[11px] font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50 shrink-0 transition"
                   >
                     Hapus
                   </button>
@@ -1575,10 +1602,10 @@ export function SelfServicePersuratanWorkspace({
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {(
                     [
-                      { key: 'ALL', label: 'Semua' },
-                      { key: 'PENDING', label: 'Diproses' },
-                      { key: 'DISETUJUI', label: 'Terbit' },
-                      { key: 'DITOLAK', label: 'Ditolak' },
+                      { key: 'ALL', label: 'Semua', count: stats.totalReq },
+                      { key: 'PENDING', label: 'Diproses', count: stats.pending },
+                      { key: 'DISETUJUI', label: 'Terbit', count: stats.approved },
+                      { key: 'DITOLAK', label: 'Ditolak', count: stats.rejected },
                     ] as const
                   ).map((tab) => (
                     <button
@@ -1589,13 +1616,22 @@ export function SelfServicePersuratanWorkspace({
                         setReqStatusFilter(tab.key);
                         setReqPage(1);
                       }}
-                      className={`px-3 py-1.5 min-h-[34px] rounded-xl text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                      className={`px-3 py-1.5 min-h-[38px] sm:min-h-[34px] rounded-xl text-[11px] font-semibold transition inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                         reqStatusFilter === tab.key
                           ? 'bg-slate-900 text-white'
                           : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                       }`}
                     >
-                      {tab.label}
+                      <span>{tab.label}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                          reqStatusFilter === tab.key
+                            ? 'bg-white/20 text-white'
+                            : 'bg-white/80 text-slate-600'
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -1607,18 +1643,31 @@ export function SelfServicePersuratanWorkspace({
                 <label htmlFor="ss-req-search" className="sr-only">
                   Cari riwayat pengajuan surat
                 </label>
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="ss-req-search"
-                  type="search"
+                  type="text"
                   value={reqSearch}
                   onChange={(e) => {
                     setReqSearch(e.target.value);
                     setReqPage(1);
                   }}
-                  placeholder="Cari nomor pengajuan, perihal, nomor surat, atau keperluan..."
-                  className="w-full min-w-0 rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  placeholder="Cari nomor pengajuan, perihal, nama anak, nomor surat, atau keperluan..."
+                  className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
+                {reqSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReqSearch('');
+                      setReqPage(1);
+                    }}
+                    aria-label="Hapus pencarian pengajuan surat"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             )}
 
@@ -1637,7 +1686,7 @@ export function SelfServicePersuratanWorkspace({
                       setReqSearch('');
                       setReqPage(1);
                     }}
-                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
                   >
                     Reset filter &amp; pencarian
                   </button>
@@ -1843,18 +1892,31 @@ export function SelfServicePersuratanWorkspace({
                 <label htmlFor="ss-inbox-search" className="sr-only">
                   Cari kotak masuk surat resmi
                 </label>
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="ss-inbox-search"
-                  type="search"
+                  type="text"
                   value={inboxSearch}
                   onChange={(e) => {
                     setInboxSearch(e.target.value);
                     setInboxPage(1);
                   }}
-                  placeholder="Cari nomor surat, perihal, atau kategori..."
-                  className="w-full min-w-0 rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  placeholder="Cari nomor surat, perihal, nama anak, atau kategori..."
+                  className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
+                {inboxSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInboxSearch('');
+                      setInboxPage(1);
+                    }}
+                    aria-label="Hapus pencarian kotak masuk"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             )}
 
@@ -1872,7 +1934,7 @@ export function SelfServicePersuratanWorkspace({
                       setInboxSearch('');
                       setInboxPage(1);
                     }}
-                    className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
                   >
                     Reset pencarian
                   </button>
@@ -2015,11 +2077,11 @@ export function SelfServicePersuratanWorkspace({
             }
             detailBackdropDownRef.current = false;
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={detailModalRef}
-            className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="space-y-1 min-w-0">
@@ -2041,14 +2103,14 @@ export function SelfServicePersuratanWorkspace({
               <button
                 type="button"
                 onClick={() => setDetailModal(null)}
-                className="p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 aria-label="Tutup modal detail surat"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="overflow-y-auto px-5 py-4 space-y-3 text-xs flex-1">
+            <div className="overflow-y-auto px-5 py-4 space-y-3 text-xs flex-1 min-h-0">
               {detailModal.type === 'request' ? (
                 (() => {
                   const req = detailModal.item;
@@ -2088,6 +2150,17 @@ export function SelfServicePersuratanWorkspace({
                             {formatReadableDate(req.created_at)}
                           </p>
                         </div>
+                        {scope === 'orang-tua' && req.student?.full_name && (
+                          <div className="sm:col-span-2 min-w-0">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                              Nama Putra / Putri
+                            </p>
+                            <p className="font-semibold text-indigo-900 break-words">
+                              {req.student.full_name}
+                              {req.student.nis ? ` (NIS: ${req.student.nis})` : ''}
+                            </p>
+                          </div>
+                        )}
                         {req.counterparty && (
                           <div className="sm:col-span-2 min-w-0">
                             <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
@@ -2144,6 +2217,7 @@ export function SelfServicePersuratanWorkspace({
               ) : (
                 (() => {
                   const letter = detailModal.item;
+                  const linkedStudent = extractLinkedStudent(letter);
                   return (
                     <>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5">
@@ -2171,6 +2245,16 @@ export function SelfServicePersuratanWorkspace({
                             {formatLetterCategoryLabel(letter.category)}
                           </p>
                         </div>
+                        {scope === 'orang-tua' && linkedStudent?.full_name && (
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                              Nama Putra / Putri
+                            </p>
+                            <p className="font-semibold text-indigo-900 break-words">
+                              {linkedStudent.full_name}
+                            </p>
+                          </div>
+                        )}
                         {letter.counterparty && (
                           <div className="min-w-0">
                             <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">

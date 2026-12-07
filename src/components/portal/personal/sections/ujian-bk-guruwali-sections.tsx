@@ -369,6 +369,20 @@ function getBkBadgeClass(recType: string): string {
   return 'bg-sky-50 text-sky-700 border-sky-200';
 }
 
+function extractBkCounselorName(counselor: BkRecordRow['counselor']): string {
+  if (!counselor) return '';
+  const obj = Array.isArray(counselor) ? counselor[0] : counselor;
+  return typeof obj?.full_name === 'string' ? obj.full_name.trim() : '';
+}
+
+function formatBkPointsBadge(recType: string, points?: number | null): string | null {
+  const numeric = Math.abs(Number(points) || 0);
+  if (numeric <= 0) return null;
+  if (recType === 'PRESTASI') return `+${numeric} Poin`;
+  if (recType === 'PELANGGARAN') return `${numeric} Poin`;
+  return `${numeric} Poin`;
+}
+
 function BkRecordDetailModal({
   rec,
   onClose,
@@ -377,6 +391,7 @@ function BkRecordDetailModal({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropMouseDownRef = useRef(false);
   useFocusTrap(dialogRef, true);
 
   useEffect(() => {
@@ -391,6 +406,8 @@ function BkRecordDetailModal({
   }, [onClose]);
 
   const recType = String(rec.record_type || '').trim().toUpperCase() || 'CATATAN';
+  const counselorName = extractBkCounselorName(rec.counselor);
+  const pointsLabel = formatBkPointsBadge(recType, rec.points);
 
   return (
     <div
@@ -398,8 +415,14 @@ function BkRecordDetailModal({
       aria-modal="true"
       aria-labelledby="bk-detail-modal-title"
       aria-describedby="bk-detail-modal-desc"
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (backdropMouseDownRef.current && e.target === e.currentTarget) {
+          onClose();
+        }
+        backdropMouseDownRef.current = false;
       }}
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
@@ -417,6 +440,17 @@ function BkRecordDetailModal({
               >
                 {recType}
               </span>
+              {pointsLabel && (
+                <span
+                  className={`px-2 py-0.5 rounded-full border text-[10px] font-bold tabular-nums ${
+                    recType === 'PELANGGARAN'
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }`}
+                >
+                  {pointsLabel}
+                </span>
+              )}
               <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500">
                 <CalendarDays className="w-3 h-3 shrink-0" />
                 {formatDateId(rec.incident_date)}
@@ -463,7 +497,7 @@ function BkRecordDetailModal({
             </div>
           )}
 
-          {rec.counselor?.full_name && (
+          {counselorName && (
             <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 flex items-center gap-3">
               <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
                 <User className="w-4 h-4" />
@@ -471,7 +505,7 @@ function BkRecordDetailModal({
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold text-slate-500">Guru BK / Konselor</p>
                 <p className="text-xs sm:text-sm font-bold text-slate-900 break-words">
-                  {rec.counselor.full_name}
+                  {counselorName}
                 </p>
               </div>
             </div>
@@ -521,22 +555,28 @@ export function BkSection({
       else if (t === 'PRESTASI') prestasi += 1;
       else if (t === 'PELANGGARAN') pelanggaran += 1;
     }
-    return { konsultasi, prestasi, pelanggaran };
+    return {
+      ALL: bkRecords.length,
+      KONSULTASI: konsultasi,
+      PRESTASI: prestasi,
+      PELANGGARAN: pelanggaran,
+    };
   }, [bkRecords]);
 
   const q = bkSearch.trim().toLowerCase();
 
   const filteredBk = useMemo(() => {
     const sorted = [...bkRecords].sort((a, b) =>
-      (b.incident_date || '').localeCompare(a.incident_date || '')
+      String(b.incident_date || '').localeCompare(String(a.incident_date || ''))
     );
     return sorted.filter((rec) => {
       const recType = String(rec.record_type || '').trim().toUpperCase();
       if (bkTypeFilter !== 'ALL' && recType !== bkTypeFilter) return false;
       if (q) {
+        const counselorName = extractBkCounselorName(rec.counselor);
         const haystack = `${recType} ${rec.title || ''} ${rec.description || ''} ${
           rec.follow_up || ''
-        } ${rec.counselor?.full_name || ''} ${rec.incident_date || ''} ${formatDateId(
+        } ${counselorName} ${rec.incident_date || ''} ${formatDateId(
           rec.incident_date
         )}`.toLowerCase();
         if (!haystack.includes(q)) return false;
@@ -568,6 +608,12 @@ export function BkSection({
   const hasMoreBk = bkVisibleCount < filteredBk.length;
   const hasBkFilter = bkSearch.trim().length > 0 || bkTypeFilter !== 'ALL';
 
+  function resetBkFilters() {
+    setBkSearch('');
+    setBkTypeFilter('ALL');
+    setBkVisibleCount(15);
+  }
+
   return (
     <div className="space-y-4 min-w-0">
       {bkRecords.length === 0 ? (
@@ -585,19 +631,19 @@ export function BkSection({
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <PersonalStatCard
               label="Konsultasi"
-              value={String(bkCounts.konsultasi)}
+              value={String(bkCounts.KONSULTASI)}
               tone="slate"
             />
             <PersonalStatCard
               label="Prestasi"
-              value={String(bkCounts.prestasi)}
+              value={String(bkCounts.PRESTASI)}
               tone="emerald"
             />
             <div className="col-span-2 sm:col-span-1">
               <PersonalStatCard
                 label="Pelanggaran"
-                value={String(bkCounts.pelanggaran)}
-                tone={bkCounts.pelanggaran > 0 ? 'rose' : 'slate'}
+                value={String(bkCounts.PELANGGARAN)}
+                tone={bkCounts.PELANGGARAN > 0 ? 'rose' : 'slate'}
               />
             </div>
           </div>
@@ -656,13 +702,22 @@ export function BkSection({
                       setBkTypeFilter(tab.key);
                       setBkVisibleCount(15);
                     }}
-                    className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap ${
+                    className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 ${
                       bkTypeFilter === tab.key
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
                     }`}
                   >
-                    {tab.label}
+                    <span>{tab.label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                        bkTypeFilter === tab.key
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {bkCounts[tab.key]}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -675,12 +730,8 @@ export function BkSection({
               {hasBkFilter && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setBkSearch('');
-                    setBkTypeFilter('ALL');
-                    setBkVisibleCount(15);
-                  }}
-                  className="inline-flex items-center gap-1 text-emerald-700 font-semibold hover:underline"
+                  onClick={resetBkFilters}
+                  className="min-h-[36px] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 text-emerald-700 font-semibold hover:bg-emerald-50 transition"
                 >
                   <RotateCcw className="w-3 h-3" /> Reset Filter
                 </button>
@@ -696,11 +747,7 @@ export function BkSection({
               {hasBkFilter && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setBkSearch('');
-                    setBkTypeFilter('ALL');
-                    setBkVisibleCount(15);
-                  }}
+                  onClick={resetBkFilters}
                   className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
@@ -710,27 +757,48 @@ export function BkSection({
           ) : (
             <div className="space-y-3">
               {displayedBk.map((rec) => {
-                const recType = String(rec.record_type || '').trim().toUpperCase();
+                const recType = String(rec.record_type || '').trim().toUpperCase() || 'CATATAN';
                 const badgeClass = getBkBadgeClass(recType);
+                const counselorName = extractBkCounselorName(rec.counselor);
+                const pointsLabel = formatBkPointsBadge(recType, rec.points);
                 return (
                   <button
                     key={rec.id}
                     type="button"
                     onClick={() => setSelectedBkId(rec.id)}
-                    className="w-full text-left glass-card rounded-3xl p-4 sm:p-5 space-y-2.5 min-w-0 border border-slate-200/70 hover:border-emerald-300 transition group"
+                    className="w-full text-left glass-card rounded-3xl p-4 sm:p-5 space-y-2.5 min-w-0 border border-slate-200/70 hover:border-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition group"
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold max-w-full break-words ${badgeClass}`}
-                      >
-                        {recType || 'CATATAN'} {rec.title ? `• ${rec.title}` : ''}
-                      </span>
-                      <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold shrink-0 ${badgeClass}`}
+                        >
+                          {recType}
+                        </span>
+                        {pointsLabel && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[10px] font-bold tabular-nums shrink-0 ${
+                              recType === 'PELANGGARAN'
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {pointsLabel}
+                          </span>
+                        )}
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 shrink-0">
+                        <CalendarDays className="w-3 h-3 shrink-0" />
                         {formatDateId(rec.incident_date)}
                       </span>
                     </div>
-                    <p className="text-xs sm:text-[13px] text-slate-800 font-medium break-words leading-relaxed line-clamp-3">
-                      {rec.description}
+                    {rec.title && (
+                      <h3 className="text-xs sm:text-sm font-bold text-slate-900 break-words leading-snug">
+                        {rec.title}
+                      </h3>
+                    )}
+                    <p className="text-xs sm:text-[13px] text-slate-700 break-words leading-relaxed line-clamp-3">
+                      {rec.description || '-'}
                     </p>
                     {rec.follow_up && (
                       <p className="text-[11px] text-emerald-800 bg-emerald-50/70 border border-emerald-100 rounded-xl px-3 py-2 break-words line-clamp-2">
@@ -739,8 +807,8 @@ export function BkSection({
                     )}
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <p className="text-[11px] text-slate-500 break-words min-w-0">
-                        {rec.counselor?.full_name
-                          ? `Guru BK: ${rec.counselor.full_name}`
+                        {counselorName
+                          ? `Guru BK: ${counselorName}`
                           : 'Klik untuk lihat rincian lengkap'}
                       </p>
                       <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-emerald-600 shrink-0 transition" />
@@ -790,6 +858,10 @@ const GW_ASPECT_BADGE_CLASS: Record<string, string> = {
   LAINNYA: 'bg-slate-100 text-slate-700 border-slate-200',
 };
 
+function normalizeGwAspect(aspect?: string | null): string {
+  return String(aspect || 'AKADEMIK').trim().toUpperCase() || 'AKADEMIK';
+}
+
 function extractGuruWaliTeacherName(assignment: unknown): string {
   if (!assignment || typeof assignment !== 'object') return '';
   const assignObj = Array.isArray(assignment) ? assignment[0] : assignment;
@@ -813,6 +885,7 @@ function GuruWaliLogDetailModal({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropMouseDownRef = useRef(false);
   useFocusTrap(dialogRef, true);
 
   useEffect(() => {
@@ -826,7 +899,7 @@ function GuruWaliLogDetailModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const aspKey = String(log.aspect || 'AKADEMIK').trim().toUpperCase();
+  const aspKey = normalizeGwAspect(log.aspect);
   const aspLabel = GW_ASPECT_LABELS[aspKey] || aspKey;
   const isHafalan = aspKey === 'SETORAN_HAFALAN';
   const badgeClass =
@@ -839,8 +912,14 @@ function GuruWaliLogDetailModal({
       aria-modal="true"
       aria-labelledby="gw-detail-modal-title"
       aria-describedby="gw-detail-modal-desc"
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (backdropMouseDownRef.current && e.target === e.currentTarget) {
+          onClose();
+        }
+        backdropMouseDownRef.current = false;
       }}
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
@@ -946,19 +1025,30 @@ export function GuruWaliSection({
   const allLogs = useMemo(() => {
     const raw = Array.isArray(data.guruWaliLogs) ? data.guruWaliLogs : [];
     return [...raw].sort((a, b) =>
-      (b.mentoring_date || '').localeCompare(a.mentoring_date || '')
+      String(b.mentoring_date || '').localeCompare(String(a.mentoring_date || ''))
     );
   }, [data.guruWaliLogs]);
 
-  const { hafalanCount, akademikCount } = useMemo(() => {
-    let hafalan = 0;
-    let akademik = 0;
+  const aspectCounts = useMemo(() => {
+    const counts: Record<
+      'ALL' | 'AKADEMIK' | 'IBADAH_KARAKTER' | 'SETORAN_HAFALAN' | 'SOSIAL' | 'KESEHATAN' | 'LAINNYA',
+      number
+    > = {
+      ALL: allLogs.length,
+      AKADEMIK: 0,
+      IBADAH_KARAKTER: 0,
+      SETORAN_HAFALAN: 0,
+      SOSIAL: 0,
+      KESEHATAN: 0,
+      LAINNYA: 0,
+    };
     for (const l of allLogs) {
-      const asp = String(l.aspect || '').trim().toUpperCase();
-      if (asp === 'SETORAN_HAFALAN') hafalan += 1;
-      else if (asp === 'AKADEMIK') akademik += 1;
+      const asp = normalizeGwAspect(l.aspect);
+      if (asp in counts && asp !== 'ALL') {
+        counts[asp as keyof typeof counts] += 1;
+      }
     }
-    return { hafalanCount: hafalan, akademikCount: akademik };
+    return counts;
   }, [allLogs]);
 
   const q = gwSearch.trim().toLowerCase();
@@ -966,7 +1056,7 @@ export function GuruWaliSection({
   const filteredLogs = useMemo(
     () =>
       allLogs.filter((log) => {
-        const asp = String(log.aspect || 'AKADEMIK').trim().toUpperCase();
+        const asp = normalizeGwAspect(log.aspect);
         if (gwAspectFilter !== 'ALL' && asp !== gwAspectFilter) return false;
         if (q) {
           const teacherName = extractGuruWaliTeacherName(log.assignment);
@@ -1013,6 +1103,12 @@ export function GuruWaliSection({
     safePage * GW_PAGE_SIZE
   );
 
+  function resetGwFilters() {
+    setGwSearch('');
+    setGwAspectFilter('ALL');
+    setGwPage(1);
+  }
+
   return (
     <div className="space-y-4 min-w-0">
       {data.guruWaliTeacher?.full_name && (
@@ -1053,13 +1149,13 @@ export function GuruWaliSection({
                 setGwAspectFilter('ALL');
                 setGwPage(1);
               }}
-              className={`col-span-2 sm:col-span-1 text-left rounded-2xl transition hover:opacity-95 ${
+              className={`col-span-2 sm:col-span-1 text-left rounded-2xl transition hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                 gwAspectFilter === 'ALL' ? 'ring-2 ring-slate-900/20' : ''
               }`}
             >
               <PersonalStatCard
                 label="Total Bimbingan"
-                value={String(allLogs.length)}
+                value={String(aspectCounts.ALL)}
                 tone="slate"
               />
             </button>
@@ -1070,13 +1166,13 @@ export function GuruWaliSection({
                 setGwAspectFilter('SETORAN_HAFALAN');
                 setGwPage(1);
               }}
-              className={`text-left rounded-2xl transition hover:opacity-95 ${
+              className={`text-left rounded-2xl transition hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                 gwAspectFilter === 'SETORAN_HAFALAN' ? 'ring-2 ring-emerald-500/40' : ''
               }`}
             >
               <PersonalStatCard
                 label="Setoran Hafalan"
-                value={String(hafalanCount)}
+                value={String(aspectCounts.SETORAN_HAFALAN)}
                 tone="emerald"
               />
             </button>
@@ -1087,11 +1183,15 @@ export function GuruWaliSection({
                 setGwAspectFilter('AKADEMIK');
                 setGwPage(1);
               }}
-              className={`text-left rounded-2xl transition hover:opacity-95 ${
+              className={`text-left rounded-2xl transition hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                 gwAspectFilter === 'AKADEMIK' ? 'ring-2 ring-amber-500/40' : ''
               }`}
             >
-              <PersonalStatCard label="Akademik" value={String(akademikCount)} tone="amber" />
+              <PersonalStatCard
+                label="Akademik"
+                value={String(aspectCounts.AKADEMIK)}
+                tone="amber"
+              />
             </button>
           </div>
 
@@ -1152,13 +1252,22 @@ export function GuruWaliSection({
                       setGwAspectFilter(tab.key);
                       setGwPage(1);
                     }}
-                    className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs sm:text-[11px] font-semibold border transition shrink-0 whitespace-nowrap ${
+                    className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs sm:text-[11px] font-semibold border transition shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 ${
                       gwAspectFilter === tab.key
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300'
                     }`}
                   >
-                    {tab.label}
+                    <span>{tab.label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                        gwAspectFilter === tab.key
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {aspectCounts[tab.key]}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1172,12 +1281,8 @@ export function GuruWaliSection({
               {hasFilter && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setGwSearch('');
-                    setGwAspectFilter('ALL');
-                    setGwPage(1);
-                  }}
-                  className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
+                  onClick={resetGwFilters}
+                  className="min-h-[36px] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 font-semibold text-emerald-700 hover:bg-emerald-50 transition"
                 >
                   <RotateCcw className="w-3 h-3" /> Reset Filter
                 </button>
@@ -1193,11 +1298,7 @@ export function GuruWaliSection({
               {hasFilter && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setGwSearch('');
-                    setGwAspectFilter('ALL');
-                    setGwPage(1);
-                  }}
+                  onClick={resetGwFilters}
                   className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
@@ -1208,7 +1309,7 @@ export function GuruWaliSection({
             <>
               <div className="space-y-3">
                 {paginatedLogs.map((log) => {
-                  const aspKey = String(log.aspect || 'AKADEMIK').trim().toUpperCase();
+                  const aspKey = normalizeGwAspect(log.aspect);
                   const aspLabel = GW_ASPECT_LABELS[aspKey] || aspKey;
                   const isHafalan = aspKey === 'SETORAN_HAFALAN';
                   const badgeClass =
@@ -1219,7 +1320,7 @@ export function GuruWaliSection({
                       key={log.id}
                       type="button"
                       onClick={() => setSelectedLogId(log.id)}
-                      className="w-full text-left glass-card rounded-2xl p-4 sm:p-5 space-y-2.5 border border-slate-200/80 hover:border-emerald-300 transition min-w-0 group"
+                      className="w-full text-left glass-card rounded-2xl p-4 sm:p-5 space-y-2.5 border border-slate-200/80 hover:border-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition min-w-0 group"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span
@@ -1227,13 +1328,14 @@ export function GuruWaliSection({
                         >
                           {aspLabel}
                         </span>
-                        <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 shrink-0">
+                          <CalendarDays className="w-3 h-3 shrink-0" />
                           {formatDateId(log.mentoring_date)}
                         </span>
                       </div>
-                      <p className="text-sm font-bold text-slate-900 break-words">
+                      <h3 className="text-sm font-bold text-slate-900 break-words leading-snug">
                         {isHafalan ? `Hafalan: ${log.topic || '-'}` : log.topic || 'Bimbingan Umum'}
-                      </p>
+                      </h3>
                       {log.notes && (
                         <p className="text-xs sm:text-[13px] text-slate-700 break-words leading-relaxed whitespace-pre-line line-clamp-3">
                           {log.notes}

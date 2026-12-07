@@ -1,16 +1,21 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
   ClipboardCheck,
   Loader2,
+  LogIn,
   RefreshCw,
   Settings2,
   Users,
 } from 'lucide-react';
+import { PermissionDeniedState } from '@/components/ui/state-views';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   SurveyModuleRunner,
   type SurveyTaskDescriptor,
@@ -47,31 +52,25 @@ interface ParentSurveyResponse {
 }
 
 export default function PortalOrangTuaSurveiPage() {
+  const pathname = usePathname() || '/portal/orang-tua/survei';
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [switchingChildId, setSwitchingChildId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(
     null
   );
   const [data, setData] = useState<ParentSurveyResponse | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
 
-  const loadSurvey = useCallback(
+  const fetchSurveyPayload = useCallback(
     async (
-      studentId?: string | null,
-      mode: 'initial' | 'refresh' | 'switch' = 'initial'
+      studentId: string | null | undefined,
+      controller: AbortController,
+      seq: number
     ) => {
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      if (mode === 'refresh') {
-        setRefreshing(true);
-      } else if (mode === 'switch' && studentId) {
-        setSwitchingChildId(studentId);
-      }
-
       try {
         const qs = studentId
           ? `&studentId=${encodeURIComponent(studentId)}`
@@ -82,22 +81,40 @@ export default function PortalOrangTuaSurveiPage() {
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) {
-          throw new Error(json?.error || 'Gagal memuat survei orang tua.');
+          const err = new Error(
+            json?.error || 'Gagal memuat survei orang tua.'
+          ) as Error & { status?: number };
+          err.status = res.status;
+          throw err;
         }
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && seq === loadSeqRef.current) {
           setData(json as ParentSurveyResponse);
           setError(null);
+          setErrorStatus(null);
         }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && seq === loadSeqRef.current) {
+          const status =
+            typeof (err as { status?: unknown })?.status === 'number'
+              ? (err as { status: number }).status
+              : null;
+          if (status === 401) {
+            clearPortalSessionCache();
+            setData(null);
+          } else if (status === 403) {
+            setData(null);
+          }
+          setErrorStatus(status);
           setError(
-            (err as Error)?.message ||
-              'Gagal terhubung ke server. Periksa koneksi internet Anda.'
+            status === 401
+              ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+              : (err as Error)?.message ||
+                  'Gagal terhubung ke server. Periksa koneksi internet Anda.'
           );
         }
       } finally {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && seq === loadSeqRef.current) {
           setLoading(false);
           setRefreshing(false);
           setSwitchingChildId(null);
@@ -107,15 +124,38 @@ export default function PortalOrangTuaSurveiPage() {
     []
   );
 
-  useEffect(() => {
-    const t = setTimeout(() => {
-      void loadSurvey(null, 'initial');
-    }, 0);
-    return () => {
-      clearTimeout(t);
+  const loadSurvey = useCallback(
+    async (
+      studentId?: string | null,
+      mode: 'initial' | 'refresh' | 'switch' = 'initial'
+    ) => {
       abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++loadSeqRef.current;
+
+      if (mode === 'refresh') {
+        setRefreshing(true);
+      } else if (mode === 'switch' && studentId) {
+        setSwitchingChildId(studentId);
+      }
+
+      await fetchSurveyPayload(studentId, controller, seq);
+    },
+    [fetchSurveyPayload]
+  );
+
+  useEffect(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
+    void fetchSurveyPayload(null, controller, seq);
+    return () => {
+      controller.abort();
     };
-  }, [loadSurvey]);
+  }, [fetchSurveyPayload]);
 
   function handleSelectChild(studentId: string) {
     if (studentId === data?.selectedChild?.studentId) return;
@@ -152,8 +192,12 @@ export default function PortalOrangTuaSurveiPage() {
 
   if (loading) {
     return (
-      <div className="min-w-0 max-w-full overflow-x-hidden">
-        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white px-6 py-16 text-center text-sm text-slate-500 shadow-sm">
+      <div className="min-w-0 max-w-full overflow-x-clip">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-white px-6 py-16 text-center text-sm text-slate-500 shadow-sm"
+        >
           <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
           <p className="font-medium text-slate-700">
             Memuat formulir survei evaluasi orang tua/wali...
@@ -163,9 +207,18 @@ export default function PortalOrangTuaSurveiPage() {
     );
   }
 
-  if (error) {
+  if (error && errorStatus === 403) {
     return (
-      <div className="min-w-0 max-w-full overflow-x-hidden">
+      <div className="min-w-0 max-w-full overflow-x-clip py-2">
+        <PermissionDeniedState description={error} />
+      </div>
+    );
+  }
+
+  if (error) {
+    const loginHref = `/login?next=${encodeURIComponent(pathname)}`;
+    return (
+      <div className="min-w-0 max-w-full overflow-x-clip">
         <div
           role="alert"
           className="flex flex-col gap-4 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-800 sm:flex-row sm:items-center sm:justify-between"
@@ -174,27 +227,41 @@ export default function PortalOrangTuaSurveiPage() {
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
             <div className="min-w-0">
               <p className="font-bold text-rose-900">
-                Tidak Dapat Memuat Survei
+                {errorStatus === 401
+                  ? 'Sesi Login Berakhir'
+                  : 'Tidak Dapat Memuat Survei'}
               </p>
               <p className="mt-0.5 break-words">{error}</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              void loadSurvey(
-                selectedStudentId ?? data?.selectedChild?.studentId ?? null,
-                'refresh'
-              )
-            }
-            disabled={refreshing}
-            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl border border-rose-300 bg-white px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100/70 disabled:opacity-50 transition"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
-            />
-            {refreshing ? 'Memuat...' : 'Coba Lagi'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {errorStatus === 401 ? (
+              <Link
+                href={loginHref}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 transition"
+              >
+                <LogIn className="h-4 w-4" />
+                Masuk Kembali
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  void loadSurvey(
+                    selectedStudentId ?? data?.selectedChild?.studentId ?? null,
+                    'refresh'
+                  )
+                }
+                disabled={refreshing}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl border border-rose-300 bg-white px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100/70 disabled:opacity-50 transition"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
+                />
+                {refreshing ? 'Memuat...' : 'Coba Lagi'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -273,7 +340,7 @@ export default function PortalOrangTuaSurveiPage() {
   );
 
   return (
-    <div className="min-w-0 max-w-full overflow-x-hidden space-y-4">
+    <div className="min-w-0 max-w-full overflow-x-clip space-y-4">
       {/* Pemilih Anak (jika Orang Tua memiliki > 1 anak aktif) */}
       {children.length > 1 && (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
@@ -282,7 +349,7 @@ export default function PortalOrangTuaSurveiPage() {
               <Users className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>Pilih Putra/Putri Anda (Survei Diisi per Anak)</span>
             </div>
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums">
               {totalTuntasChildren}/{children.length} Anak Tuntas
             </span>
           </div>
@@ -322,7 +389,7 @@ export default function PortalOrangTuaSurveiPage() {
                     </span>
                   ) : (
                     <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${
                         active
                           ? 'bg-white/20 text-white'
                           : 'bg-amber-100 text-amber-800'
@@ -347,7 +414,7 @@ export default function PortalOrangTuaSurveiPage() {
                 type="button"
                 disabled={Boolean(switchingChildId)}
                 onClick={() => handleSelectChild(nextPendingChild.studentId)}
-                className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 transition"
+                className="inline-flex min-h-[42px] sm:min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 transition"
               >
                 Lanjut ke {nextPendingChild.fullName}
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -385,9 +452,18 @@ export default function PortalOrangTuaSurveiPage() {
               });
               const json = await res.json().catch(() => ({}));
               if (!res.ok) {
+                if (res.status === 401) {
+                  clearPortalSessionCache();
+                  setData(null);
+                  setErrorStatus(401);
+                  setError('Sesi login Anda telah berakhir. Silakan masuk kembali.');
+                }
                 return {
                   ok: false,
-                  error: json?.error || 'Gagal menyimpan jawaban survei.',
+                  error:
+                    res.status === 401
+                      ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+                      : json?.error || 'Gagal menyimpan jawaban survei.',
                   fieldErrors: json?.fieldErrors,
                 };
               }

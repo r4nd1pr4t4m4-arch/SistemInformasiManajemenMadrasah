@@ -16,6 +16,44 @@ import {
   ALUMNI_DOC_MANAGER_ROLES,
   isAlumniGraduationDocType,
 } from '@/lib/alumni/graduation-documents';
+import { UUID_REGEX, enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' };
+const VALID_ENTITY_TYPES = new Set(['GTK', 'ORANG_TUA', 'SISWA', 'ALUMNI']);
+const DOC_TYPE_REGEX = /^[A-Z0-9_]{1,64}$/;
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+};
+
+function matchesExpectedMagicBytes(buffer: Buffer, mimeType: string): boolean {
+  if (buffer.byteLength < 12) return false;
+  switch (mimeType) {
+    case 'application/pdf':
+      return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+    case 'image/jpeg':
+    case 'image/jpg':
+      return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    case 'image/png':
+      return (
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47
+      );
+    case 'image/webp':
+      return (
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    default:
+      return false;
+  }
+}
 
 async function resolveOwnerProfileIdOfSdmEntity(
   supabase: ReturnType<typeof createSupabaseAdminClient>,
@@ -62,6 +100,7 @@ async function isSelfOwnerOfSdmEntity(
       .select('id')
       .eq('id', entityId)
       .eq('profile_id', userId)
+      .eq('is_active', true)
       .maybeSingle();
     return Boolean(data);
   }
@@ -80,19 +119,18 @@ const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 
 async function uploadFileToStorage(
   supabase: ReturnType<typeof createSupabaseAdminClient>,
-  file: File,
+  buffer: Buffer,
+  contentType: string,
   keyPrefix: string
 ): Promise<{ fileUrl: string; objectKey: string | null }> {
-  const arrayBuffer = await file.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
-  const safeExt = file.name.split('.').pop() || 'bin';
+  const safeExt = MIME_TO_EXT[contentType] || 'bin';
   const fileName = `${keyPrefix}-${Date.now()}.${safeExt}`;
 
   if (isR2Configured()) {
     const uploaded = await uploadBufferToR2({
       folder: 'student-documents',
       fileName,
-      contentType: file.type,
+      contentType,
       body: buffer,
     });
     return { fileUrl: uploaded.publicUrl, objectKey: uploaded.objectKey };
@@ -107,16 +145,16 @@ async function uploadFileToStorage(
   const objectKey = `sdm/${fileName}`;
   const { error: uploadErr } = await supabase.storage
     .from(bucketName)
-    .upload(objectKey, buffer, { contentType: file.type, upsert: true });
+    .upload(objectKey, buffer, { contentType, upsert: true });
 
   if (!uploadErr) {
     const { data: pub } = supabase.storage.from(bucketName).getPublicUrl(objectKey);
     return { fileUrl: pub.publicUrl, objectKey };
   }
 
-  if (file.size <= 1.5 * 1024 * 1024) {
+  if (buffer.byteLength <= 1.5 * 1024 * 1024) {
     const base64 = buffer.toString('base64');
-    return { fileUrl: `data:${file.type};base64,${base64}`, objectKey: null };
+    return { fileUrl: `data:${contentType};base64,${base64}`, objectKey: null };
   }
 
   throw new Error('Gagal mengunggah file ke penyimpanan.');
@@ -125,24 +163,49 @@ async function uploadFileToStorage(
 export async function POST(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
+  const rateLimitResponse = await enforceProxyRateLimit(request, 'sdm-doc-upload', {
+    ttlSeconds: 60,
+    maxRequests: 25,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitResponse) return rateLimitResponse;
+
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Supabase belum dikonfigurasi.' },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
   }
 
   try {
     const formData = await request.formData();
     const file = formData.get('file');
-    const entityType = String(formData.get('entity_type') || '');
-    const entityId = String(formData.get('entity_id') || '');
-    const documentType = String(formData.get('document_type') || 'LAINNYA');
-    const documentTitle = String(formData.get('document_title') || '').trim() || null;
-    const documentNumber = String(formData.get('document_number') || '').trim() || null;
+    const entityType = String(formData.get('entity_type') || '').trim().toUpperCase();
+    const entityId = String(formData.get('entity_id') || '').trim();
+    const documentType = String(formData.get('document_type') || 'LAINNYA').trim().toUpperCase();
+    const rawTitle = String(formData.get('document_title') || '').trim();
+    const rawNumber = String(formData.get('document_number') || '').trim();
+    const documentTitle = rawTitle ? rawTitle.slice(0, 160) : null;
+    const documentNumber = rawNumber ? rawNumber.slice(0, 100) : null;
 
-    if (!['GTK', 'ORANG_TUA', 'SISWA', 'ALUMNI'].includes(entityType) || !entityId) {
-      return NextResponse.json({ error: 'Target entitas dokumen tidak valid.' }, { status: 400 });
+    if (!VALID_ENTITY_TYPES.has(entityType) || !UUID_REGEX.test(entityId)) {
+      return NextResponse.json(
+        { error: 'Target entitas dokumen tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    if (!DOC_TYPE_REGEX.test(documentType)) {
+      return NextResponse.json(
+        { error: 'Jenis dokumen tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
     }
 
     if (isAlumniGraduationDocType(documentType)) {
@@ -152,7 +215,7 @@ export async function POST(request: NextRequest) {
             error:
               'Hanya Superadmin, Operator, Kepala TU, dan Staf TU yang berwenang mengunggah dokumen kelulusan alumni.',
           },
-          { status: 403 }
+          { status: 403, headers: NO_STORE_HEADERS }
         );
       }
     }
@@ -164,29 +227,52 @@ export async function POST(request: NextRequest) {
       if (!isOwner) {
         return NextResponse.json(
           { error: 'Anda tidak memiliki izin untuk mengunggah dokumen ini.' },
-          { status: 403 }
+          { status: 403, headers: NO_STORE_HEADERS }
         );
       }
     }
 
     if (!(file instanceof File)) {
-      return NextResponse.json({ error: 'File dokumen wajib dipilih.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'File dokumen wajib dipilih.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
     }
 
     if (!ALLOWED_MIME_TYPES.has(file.type)) {
       return NextResponse.json(
         { error: 'Format file harus JPG, PNG, WEBP, atau PDF.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    if (file.size <= 0) {
+      return NextResponse.json(
+        { error: 'File dokumen tidak boleh kosong.' },
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
     if (file.size > MAX_FILE_SIZE_BYTES) {
-      return NextResponse.json({ error: 'Ukuran file maksimal 5 MB.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Ukuran file maksimal 5 MB.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const arrayBuffer = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+    if (!matchesExpectedMagicBytes(buffer, file.type)) {
+      return NextResponse.json(
+        { error: 'Isi file tidak sesuai dengan format JPG, PNG, WEBP, atau PDF yang dipilih.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
     }
 
     const { fileUrl, objectKey } = await uploadFileToStorage(
       supabase,
-      file,
+      buffer,
+      file.type,
       `${entityType.toLowerCase()}-${documentType.toLowerCase()}-${entityId.slice(0, 8)}`
     );
 
@@ -365,11 +451,11 @@ export async function POST(request: NextRequest) {
         });
       }
     }
-    return NextResponse.json({ document: savedDoc }, { status: 201 });
+    return NextResponse.json({ document: savedDoc }, { status: 201, headers: NO_STORE_HEADERS });
   } catch (err) {
     return NextResponse.json(
-      { error: (err as Error).message || 'Gagal mengunggah dokumen SDM.' },
-      { status: 500 }
+      { error: sanitizeApiError(err, 'Gagal mengunggah dokumen SDM.') },
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
 }
@@ -407,27 +493,44 @@ export async function PATCH(request: NextRequest) {
       .select('*')
       .single();
 
-    if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-    return NextResponse.json({ document: data });
+    if (error) {
+      return NextResponse.json(
+        { error: sanitizeApiError(error) },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
+    return NextResponse.json({ document: data }, { headers: NO_STORE_HEADERS });
   } catch {
-    return NextResponse.json({ error: 'Gagal memperbarui verifikasi dokumen.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memperbarui verifikasi dokumen.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }
 
 export async function DELETE(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Supabase belum dikonfigurasi.' },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
   }
 
-  const entityType = request.nextUrl.searchParams.get('entity_type');
-  const id = request.nextUrl.searchParams.get('id');
-  if (!entityType || !id) {
-    return NextResponse.json({ error: 'Parameter entity_type dan id wajib diisi.' }, { status: 400 });
+  const entityType = (request.nextUrl.searchParams.get('entity_type') || '').trim().toUpperCase();
+  const id = (request.nextUrl.searchParams.get('id') || '').trim();
+  if (!VALID_ENTITY_TYPES.has(entityType) || !UUID_REGEX.test(id)) {
+    return NextResponse.json(
+      { error: 'Parameter entity_type atau id dokumen tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const table =
@@ -544,5 +647,5 @@ export async function DELETE(request: NextRequest) {
       await supabase.storage.from('student-documents').remove([objectKey]);
     }
   }
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
 }

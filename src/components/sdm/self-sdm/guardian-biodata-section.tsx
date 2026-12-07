@@ -43,9 +43,11 @@ export function GuardianBiodataSection({
 }: GuardianBiodataSectionProps) {
   return (
     <>
-      {guardians.map((g) => {
+      {guardians.map((g, gIdx) => {
         const gForm = guardianForms[g.id];
         if (!gForm) return null;
+        const isFirst = gIdx === 0;
+        const anchorId = (base: string) => (isFirst ? base : `${base}-${g.id}`);
         const nikInvalid = gForm.nik.length > 0 && gForm.nik.length !== NIK_MAX;
         const reviewMap = buildReviewMap(reviewsById[g.id] || []);
         const getFieldReview = (key: string) =>
@@ -91,7 +93,7 @@ export function GuardianBiodataSection({
 
             <form onSubmit={(e) => onSubmit(e, g.id)} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                <div id="guardian-name" className="min-w-0 scroll-mt-24">
+                <div id={anchorId('guardian-name')} className="min-w-0 scroll-mt-24">
                   <label
                     htmlFor={`guardian-name-${g.id}`}
                     className="block text-[11px] font-semibold text-slate-600 mb-1"
@@ -134,7 +136,7 @@ export function GuardianBiodataSection({
                     <option value="WALI">WALI</option>
                   </select>
                 </div>
-                <div id="guardian-nik" className="min-w-0 scroll-mt-24">
+                <div id={anchorId('guardian-nik')} className="min-w-0 scroll-mt-24">
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label
                       htmlFor={`guardian-nik-${g.id}`}
@@ -143,7 +145,7 @@ export function GuardianBiodataSection({
                       NIK
                     </label>
                     <span
-                      className={`text-[10px] font-mono ${
+                      className={`text-[10px] font-mono tabular-nums ${
                         nikInvalid
                           ? 'text-rose-600 font-semibold'
                           : gForm.nik.length === NIK_MAX
@@ -183,7 +185,7 @@ export function GuardianBiodataSection({
                   />
                   {renderReview('nik', gForm.nik)}
                 </div>
-                <div id="guardian-job" className="min-w-0 scroll-mt-24">
+                <div id={anchorId('guardian-job')} className="min-w-0 scroll-mt-24">
                   <label
                     htmlFor={`guardian-job-${g.id}`}
                     className="block text-[11px] font-semibold text-slate-600 mb-1"
@@ -193,6 +195,7 @@ export function GuardianBiodataSection({
                   <input
                     id={`guardian-job-${g.id}`}
                     disabled={readOnly}
+                    maxLength={120}
                     value={gForm.occupation}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -209,7 +212,7 @@ export function GuardianBiodataSection({
                   />
                   {renderReview('occupation', gForm.occupation)}
                 </div>
-                <div id="guardian-phone" className="min-w-0 scroll-mt-24">
+                <div id={anchorId('guardian-phone')} className="min-w-0 scroll-mt-24">
                   <label
                     htmlFor={`guardian-phone-${g.id}`}
                     className="block text-[11px] font-semibold text-slate-600 mb-1"
@@ -234,7 +237,7 @@ export function GuardianBiodataSection({
                   />
                   {renderReview('phone', gForm.phone)}
                 </div>
-                <div id="guardian-email" className="min-w-0 scroll-mt-24">
+                <div id={anchorId('guardian-email')} className="min-w-0 scroll-mt-24">
                   <label
                     htmlFor={`guardian-email-${g.id}`}
                     className="block text-[11px] font-semibold text-slate-600 mb-1"
@@ -260,7 +263,7 @@ export function GuardianBiodataSection({
                   />
                   {renderReview('email', gForm.email)}
                 </div>
-                <div id="guardian-address-group" className="sm:col-span-2 lg:col-span-3 min-w-0 scroll-mt-24">
+                <div id={anchorId('guardian-address-group')} className="sm:col-span-2 lg:col-span-3 min-w-0 scroll-mt-24">
                   <fieldset disabled={readOnly}>
                     <StructuredAddressFields
                       key={g.id}
@@ -303,6 +306,7 @@ export function GuardianBiodataSection({
                   <button
                     type="submit"
                     disabled={savingGuardianId === g.id || nikInvalid}
+                    aria-busy={savingGuardianId === g.id || undefined}
                     className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition shadow-xs"
                   >
                     {savingGuardianId === g.id ? (

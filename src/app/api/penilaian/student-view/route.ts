@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles } from '@/lib/auth/api-guard';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
 import {
   computeAverageScore,
   computeExamEffectiveScore,
@@ -26,8 +27,15 @@ export async function GET(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
-  const requestedStudentId = searchParams.get('studentId');
+  const requestedStudentId = searchParams.get('studentId')?.trim() || null;
   const requestedScope = searchParams.get('scope');
+
+  if (requestedStudentId && !UUID_REGEX.test(requestedStudentId)) {
+    return NextResponse.json(
+      { error: 'Parameter studentId tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
 
   if (requestedScope && !ALLOWED_SCOPES.has(requestedScope)) {
     return NextResponse.json(
@@ -109,9 +117,17 @@ export async function GET(request: Request) {
     );
   }
 
-  const selectedStudent =
-    (requestedStudentId && linkedStudents.find((s) => s.id === requestedStudentId)) ||
-    linkedStudents[0];
+  let selectedStudent = linkedStudents[0];
+  if (requestedStudentId) {
+    const matchedStudent = linkedStudents.find((s) => s.id === requestedStudentId);
+    if (!matchedStudent) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin mengakses data nilai siswa tersebut.' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
+    }
+    selectedStudent = matchedStudent;
+  }
 
   const { data: enrollment } = await db
     .from('student_enrollments')
@@ -209,9 +225,17 @@ export async function GET(request: Request) {
     );
   }
 
+  const sortedSubjects = Array.from(subjectMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+  const resolvedKkms = await Promise.all(
+    sortedSubjects.map((sub) => resolveEffectiveKkm(db, activeYear.id, gradeLevel, sub.id))
+  );
+
   const subjectsPayload = [];
-  for (const sub of Array.from(subjectMap.values()).sort((a, b) => a.name.localeCompare(b.name))) {
-    const kkm = await resolveEffectiveKkm(db, activeYear.id, gradeLevel, sub.id);
+  for (let subIdx = 0; subIdx < sortedSubjects.length; subIdx += 1) {
+    const sub = sortedSubjects[subIdx];
+    const kkm = resolvedKkms[subIdx];
     const subChapters = (chapters || []).filter((c) => c.subject_id === sub.id);
     const subCols = (columns || []).filter((c) => c.subject_id === sub.id);
 

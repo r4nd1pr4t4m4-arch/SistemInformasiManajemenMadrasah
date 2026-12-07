@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { apiErrorResponse } from '@/lib/security/api-error';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
 import {
   calculateRequiredSurveyItemCount,
   filterSurveyQuestionsForRespondent,
@@ -25,6 +26,8 @@ import {
 } from '@/lib/survei/server-service';
 import { buildSurveyRespondentToken } from '@/lib/domain/survei';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+
 const VALID_GROUPS = new Set<SurveyRespondentGroup>([
   'SISWA',
   'GTK',
@@ -40,16 +43,19 @@ export async function GET(request: NextRequest) {
   if (!session) {
     return NextResponse.json(
       { error: 'Silakan login terlebih dahulu untuk mengakses survei.' },
-      { status: 401 }
+      { status: 401, headers: NO_STORE_HEADERS }
     );
   }
 
   if (!isSurveySupabaseConfigured()) {
-    return NextResponse.json({
-      configured: false,
-      activePeriod: null,
-      message: 'Modul survei belum dikonfigurasi oleh operator sekolah.',
-    });
+    return NextResponse.json(
+      {
+        configured: false,
+        activePeriod: null,
+        message: 'Modul survei belum dikonfigurasi oleh operator sekolah.',
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const rawGroup = (
@@ -251,7 +257,15 @@ export async function GET(request: NextRequest) {
     // ------------------------------------------------------------------------
     // 3. KONTEKS ORANG TUA (Mendukung > 1 Anak)
     // ------------------------------------------------------------------------
-    const requestedStudentId = request.nextUrl.searchParams.get('studentId');
+    const requestedStudentId =
+      request.nextUrl.searchParams.get('studentId')?.trim() || null;
+    if (requestedStudentId && !UUID_REGEX.test(requestedStudentId)) {
+      return NextResponse.json(
+        { error: 'Parameter studentId tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const parentCtx = await resolveParentSurveyContext(
       mainDb,
       activePeriod,
@@ -259,18 +273,28 @@ export async function GET(request: NextRequest) {
       requestedStudentId
     );
 
+    if (
+      requestedStudentId &&
+      !parentCtx.children.some((c) => c.studentId === requestedStudentId)
+    ) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin mengakses survei untuk siswa tersebut.' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
+    }
+
     if (!parentCtx.selectedChild) {
       return NextResponse.json(
         {
           error:
             'Belum ada data siswa aktif yang terhubung dengan akun Orang Tua Anda. Hubungi Operator/TU.',
         },
-        { status: 404 }
+        { status: 404, headers: NO_STORE_HEADERS }
       );
     }
 
-    // Hitung status per anak agar pemilih anak langsung menampilkan badge Tuntas/Belum
-    const childrenWithStatus = await Promise.all(
+    // Hitung status per anak sekaligus simpan completedSet agar tidak query ganda untuk anak terpilih
+    const childResults = await Promise.all(
       parentCtx.children.map(async (child) => {
         const token = buildSurveyRespondentToken(
           activePeriod.id,
@@ -284,44 +308,43 @@ export async function GET(request: NextRequest) {
           token
         );
         return {
-          ...child,
-          completedCount: Math.min(set.size, 2),
-          status: set.size >= 2 ? ('TUNTAS' as const) : ('PROGRES' as const),
+          child: {
+            ...child,
+            completedCount: Math.min(set.size, 2),
+            status: set.size >= 2 ? ('TUNTAS' as const) : ('PROGRES' as const),
+          },
+          completedSet: set,
         };
       })
     );
 
+    const childrenWithStatus = childResults.map((r) => r.child);
     const selected = parentCtx.selectedChild;
-    const selectedToken = buildSurveyRespondentToken(
-      activePeriod.id,
-      'ORANG_TUA',
-      selected.studentId,
-      pepper
-    );
-    const completedSet = await getCompletedItemKeySet(
-      surveyDb,
-      activePeriod.id,
-      selectedToken
-    );
+    const completedSet =
+      childResults.find((r) => r.child.studentId === selected.studentId)
+        ?.completedSet ?? new Set<string>();
 
-    return NextResponse.json({
-      configured: true,
-      activePeriod,
-      respondentGroup: 'ORANG_TUA',
-      children: childrenWithStatus,
-      selectedChild: selected,
-      questions: filterSurveyQuestionsForRespondent(allQuestions, {
+    return NextResponse.json(
+      {
+        configured: true,
+        activePeriod,
         respondentGroup: 'ORANG_TUA',
-      }),
-      completedKeys: Array.from(completedSet),
-      totalRequiredItems: 2,
-      completedItemsCount: Math.min(completedSet.size, 2),
-      status: completedSet.size >= 2 ? 'TUNTAS' : 'PROGRES',
-      startTokens: buildStartTokenMap(activePeriod.id, [
-        { moduleCode: 'ORTU_UMUM', targetKey: 'GENERAL' },
-        { moduleCode: 'ORTU_REFLEKSI', targetKey: 'GENERAL' },
-      ]),
-    });
+        children: childrenWithStatus,
+        selectedChild: selected,
+        questions: filterSurveyQuestionsForRespondent(allQuestions, {
+          respondentGroup: 'ORANG_TUA',
+        }),
+        completedKeys: Array.from(completedSet),
+        totalRequiredItems: 2,
+        completedItemsCount: Math.min(completedSet.size, 2),
+        status: completedSet.size >= 2 ? 'TUNTAS' : 'PROGRES',
+        startTokens: buildStartTokenMap(activePeriod.id, [
+          { moduleCode: 'ORTU_UMUM', targetKey: 'GENERAL' },
+          { moduleCode: 'ORTU_REFLEKSI', targetKey: 'GENERAL' },
+        ]),
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     return apiErrorResponse(
       err,

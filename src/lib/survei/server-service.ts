@@ -523,7 +523,8 @@ export async function resolveParentSurveyContext(
   const { data: guardianLinks } = await mainDb
     .from('student_guardians')
     .select('student_id')
-    .eq('profile_id', userId);
+    .eq('profile_id', userId)
+    .eq('is_active', true);
 
   const studentIds = Array.from(
     new Set((guardianLinks ?? []).map((g) => g.student_id as string))

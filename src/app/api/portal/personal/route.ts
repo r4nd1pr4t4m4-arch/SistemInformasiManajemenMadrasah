@@ -107,6 +107,7 @@ export async function GET(request: NextRequest) {
         payments: [],
         financePaymentChannels: [],
         sppDispensations: [],
+        sppPaymentProofs: [],
         honorariums: [],
         bkRecords: [],
         examRooms: [],
@@ -193,19 +194,17 @@ export async function GET(request: NextRequest) {
     }
     children = Array.from(childMap.values());
 
-    if (scope === 'orang-tua') {
-      if (requestedStudentId) {
-        const matchedChild = children.find((c) => c.id === requestedStudentId);
-        if (!matchedChild) {
-          return NextResponse.json(
-            { error: 'Anda tidak memiliki izin mengakses data siswa tersebut.' },
-            { status: 403, headers: { 'Cache-Control': 'private, no-store' } }
-          );
-        }
-        activeStudent = matchedChild;
-      } else if (children.length > 0) {
-        activeStudent = children[0];
+    if (requestedStudentId) {
+      const matchedChild = children.find((c) => c.id === requestedStudentId);
+      if (!matchedChild) {
+        return NextResponse.json(
+          { error: 'Anda tidak memiliki izin mengakses data siswa tersebut.' },
+          { status: 403, headers: { 'Cache-Control': 'private, no-store' } }
+        );
       }
+      activeStudent = matchedChild;
+    } else if (children.length > 0) {
+      activeStudent = children[0];
     }
   }
 
@@ -534,12 +533,12 @@ export async function GET(request: NextRequest) {
   if (wants('bk') && (scope === 'siswa' || scope === 'orang-tua') && activeStudent?.id) {
     const { data, error: bkErr } = await supabase
       .from('bk_records')
-      .select('id, incident_date, record_type, title, description, follow_up, counselor:teachers_staff(full_name)')
+      .select('id, incident_date, record_type, title, points, description, follow_up, counselor:teachers_staff(full_name)')
       .eq('student_id', activeStudent.id as string)
       .eq('is_confidential', false)
       .order('incident_date', { ascending: false })
       .order('created_at', { ascending: false })
-      .limit(50);
+      .limit(100);
     if (bkErr) {
       console.error('[api/portal/personal] bk_records error:', bkErr.message);
       return NextResponse.json(
@@ -547,7 +546,17 @@ export async function GET(request: NextRequest) {
         { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
       );
     }
-    bkRecords = data || [];
+    bkRecords = (data || []).map((row) => {
+      const rawCounselor = row.counselor as unknown as
+        | { full_name?: string | null }
+        | Array<{ full_name?: string | null }>
+        | null
+        | undefined;
+      return {
+        ...row,
+        counselor: Array.isArray(rawCounselor) ? rawCounselor[0] || null : rawCounselor || null,
+      };
+    });
   }
 
   // 9. Exam Rooms / Periods (siswa / orang-tua) + Kartu Ujian CBT (khusus siswa)
@@ -640,16 +649,25 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // Kanal pembayaran resmi (HANYA dikirim ke Portal Personal terautentikasi untuk section SPP, bukan publik) & dispensasi siswa
+  // Kanal pembayaran resmi (HANYA dikirim ke Portal Personal terautentikasi untuk section SPP, bukan publik), dispensasi & bukti transfer siswa
   let financePaymentChannels: unknown[] = [];
   let sppDispensations: unknown[] = [];
+  let sppPaymentProofs: unknown[] = [];
   if (wants('spp') && (scope === 'siswa' || scope === 'orang-tua')) {
-    const [instPayRes, dispRes] = await Promise.all([
+    const [instPayRes, dispRes, proofsRes] = await Promise.all([
       supabase.from('institution_settings').select('finance_payment_channels').limit(1).maybeSingle(),
       activeStudent?.id
         ? supabase
             .from('spp_dispensation_requests')
             .select('id, bill_id, request_type, requested_due_date, proposed_installment_count, reason, status, reviewer_notes, created_at')
+            .eq('student_id', activeStudent.id)
+            .order('created_at', { ascending: false })
+            .limit(30)
+        : Promise.resolve({ data: [], error: null }),
+      activeStudent?.id
+        ? supabase
+            .from('spp_payment_proofs')
+            .select('id, bill_id, amount_claimed, payment_method, transfer_date, status, reviewer_notes, created_at')
             .eq('student_id', activeStudent.id)
             .order('created_at', { ascending: false })
             .limit(30)
@@ -660,6 +678,9 @@ export async function GET(request: NextRequest) {
     }
     if (!dispRes.error && Array.isArray(dispRes.data)) {
       sppDispensations = dispRes.data;
+    }
+    if (!proofsRes.error && Array.isArray(proofsRes.data)) {
+      sppPaymentProofs = proofsRes.data;
     }
   }
 
@@ -685,6 +706,7 @@ export async function GET(request: NextRequest) {
       payments,
       financePaymentChannels,
       sppDispensations,
+      sppPaymentProofs,
       honorariums,
       bkRecords,
       examRooms,

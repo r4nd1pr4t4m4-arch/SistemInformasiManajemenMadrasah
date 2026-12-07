@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -96,7 +96,22 @@ export function PersonalWorkspace({
   const isClientScopeAuthorized =
     sessionLoading || !sessionUser || canAccessPersonalScope(scope, sessionRoles);
 
+  const needsLiveClock = section === 'jadwal-pelajaran' || section === 'jadwal-piket';
+
+  const handleSessionExpired = useCallback(() => {
+    clearPortalSessionCache();
+    setActiveSlip(null);
+    setActiveSppSlip(null);
+    setActiveHonorSlip(null);
+    setData(null);
+    setCachedChildren([]);
+    setLoading(false);
+    setErrorStatus(401);
+    setError('Sesi login Anda telah berakhir. Silakan masuk kembali.');
+  }, []);
+
   useEffect(() => {
+    if (!needsLiveClock) return;
     const syncTime = () => {
       setTodayDay(getTodayIsoDay());
       setNowMinutes(getCurrentMinutesOfDay());
@@ -113,7 +128,7 @@ export function PersonalWorkspace({
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, []);
+  }, [needsLiveClock]);
 
   useEffect(() => {
     if (sessionLoading) return;
@@ -199,8 +214,9 @@ export function PersonalWorkspace({
     ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
     : error;
   const effectiveErrorStatus = isUnauthenticated ? 401 : errorStatus;
-  const isInitialLoading = (loading || sessionLoading) && !data && !effectiveError;
-  const isRefreshing = loading && Boolean(data);
+  const isFetching = loading && !sessionLoading && Boolean(sessionUserId) && isClientScopeAuthorized;
+  const isInitialLoading = (isFetching || sessionLoading) && !data && !effectiveError;
+  const isRefreshing = isFetching && Boolean(data);
   const loginHref = pathname ? `/login?next=${encodeURIComponent(pathname)}` : '/login';
 
   if (!sessionLoading && !isClientScopeAuthorized) {
@@ -268,7 +284,7 @@ export function PersonalWorkspace({
               </label>
               <select
                 id="personal-child-select"
-                disabled={loading}
+                disabled={isFetching || isUnauthenticated}
                 value={selectedChildId || data?.student?.id || ''}
                 onChange={(e) => {
                   setLoading(true);
@@ -292,17 +308,18 @@ export function PersonalWorkspace({
           )}
           <button
             type="button"
-            aria-busy={loading || undefined}
+            aria-busy={isFetching || undefined}
             onClick={() => {
+              if (isUnauthenticated) return;
               setLoading(true);
               setError(null);
               setErrorStatus(null);
               setReloadTick((t) => t + 1);
             }}
-            disabled={loading}
+            disabled={isFetching || sessionLoading || isUnauthenticated}
             className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xs font-semibold text-slate-700 transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
             <span>{isRefreshing ? 'Menyegarkan...' : 'Segarkan'}</span>
           </button>
         </div>
@@ -312,7 +329,7 @@ export function PersonalWorkspace({
         <LoadingState
           variant="skeleton"
           rows={6}
-          title="Memuat data jadwal & informasi..."
+          title={`Memuat ${title.toLowerCase()}...`}
         />
       )}
 
@@ -341,18 +358,20 @@ export function PersonalWorkspace({
                 Masuk Kembali
               </Link>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                setLoading(true);
-                setError(null);
-                setErrorStatus(null);
-                setReloadTick((t) => t + 1);
-              }}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
-            </button>
+            {effectiveErrorStatus !== 401 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  setError(null);
+                  setErrorStatus(null);
+                  setReloadTick((t) => t + 1);
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Coba Lagi
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -401,6 +420,7 @@ export function PersonalWorkspace({
               data={data}
               scope={scope}
               onSelectSppSlip={setActiveSppSlip}
+              onSessionExpired={handleSessionExpired}
             />
           )}
 

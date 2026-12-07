@@ -16,12 +16,15 @@ import {
   thesisArticleUrlSchema,
 } from '@/lib/validation/identity';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
 import {
   fetchActiveBiodataReviews,
   fetchActiveBiodataReviewsForEntities,
   markChangedFieldsAsRevised,
   type BiodataReviewRecord,
 } from '@/lib/sdm/biodata-reviews';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
 
 const UpdateSelfGtkSchema = z.object({
   scope: z.literal('gtk'),
@@ -76,18 +79,34 @@ function cleanStr(val: string | null | undefined): string | null {
 export async function GET(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ gtk: null, guardians: [] });
+    return NextResponse.json({ gtk: null, guardians: [] }, { headers: NO_STORE_HEADERS });
   }
 
   const supabase = createSupabaseAdminClient();
   const canReview = hasAnyRole(session, PERMISSIONS.BIODATA_REVIEW_MANAGE);
   const requestedScope = request.nextUrl.searchParams.get('scope');
-  const requestedTeacherId = request.nextUrl.searchParams.get('teacherId');
-  const requestedGuardianId = request.nextUrl.searchParams.get('guardianId');
+  const requestedTeacherId = request.nextUrl.searchParams.get('teacherId')?.trim() || null;
+  const requestedGuardianId = request.nextUrl.searchParams.get('guardianId')?.trim() || null;
+
+  if (requestedTeacherId && !UUID_REGEX.test(requestedTeacherId)) {
+    return NextResponse.json(
+      { error: 'Parameter teacherId tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+  if (requestedGuardianId && !UUID_REGEX.test(requestedGuardianId)) {
+    return NextResponse.json(
+      { error: 'Parameter guardianId tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
 
   // Mode Admin/TU meninjau GTK lain secara spesifik
   if (canReview && requestedScope === 'gtk' && requestedTeacherId) {
@@ -214,18 +233,21 @@ export async function GET(request: NextRequest) {
       ];
     }
 
-    return NextResponse.json({
-      gtk: null,
-      guardians: guardiansPayload,
-      gtkReviews: [],
-      guardianReviewsById,
-      hasDualRole: false,
-      canManageSdm: hasAnyRole(session, PERMISSIONS.SDM_MANAGE),
-      canReview: true,
-      isInspectingOther: Boolean(gRow && gRow.profile_id !== session.userId),
-      teachersList: [],
-      guardiansList: guardiansListRes.data || [],
-    });
+    return NextResponse.json(
+      {
+        gtk: null,
+        guardians: guardiansPayload,
+        gtkReviews: [],
+        guardianReviewsById,
+        hasDualRole: false,
+        canManageSdm: hasAnyRole(session, PERMISSIONS.SDM_MANAGE),
+        canReview: true,
+        isInspectingOther: Boolean(gRow && gRow.profile_id !== session.userId),
+        teachersList: [],
+        guardiansList: guardiansListRes.data || [],
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const [profileRes, teacherRes, guardiansRes, teachersListRes, guardiansListRes] = await Promise.all([
@@ -433,24 +455,30 @@ export async function GET(request: NextRequest) {
       : Promise.resolve({} as Record<string, BiodataReviewRecord[]>),
   ]);
 
-  return NextResponse.json({
-    gtk: gtkPayload,
-    guardians: guardiansPayload,
-    gtkReviews,
-    guardianReviewsById,
-    hasDualRole: Boolean(gtkPayload && guardiansPayload.length > 0),
-    canManageSdm: hasAnyRole(session, PERMISSIONS.SDM_MANAGE),
-    canReview,
-    isInspectingOther: false,
-    teachersList: teachersListRes.data || [],
-    guardiansList: guardiansListRes.data || [],
-  });
+  return NextResponse.json(
+    {
+      gtk: gtkPayload,
+      guardians: guardiansPayload,
+      gtkReviews,
+      guardianReviewsById,
+      hasDualRole: Boolean(gtkPayload && guardiansPayload.length > 0),
+      canManageSdm: hasAnyRole(session, PERMISSIONS.SDM_MANAGE),
+      canReview,
+      isInspectingOther: false,
+      teachersList: teachersListRes.data || [],
+      guardiansList: guardiansListRes.data || [],
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function PATCH(request: Request) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {
@@ -557,10 +585,15 @@ export async function PATCH(request: Request) {
         .eq('id', parsed.data.id)
         .maybeSingle();
 
-      if (findErr || !existing || existing.profile_id !== session.userId) {
+      if (
+        findErr ||
+        !existing ||
+        existing.profile_id !== session.userId ||
+        existing.is_active === false
+      ) {
         return NextResponse.json(
           { error: 'Anda tidak memiliki akses untuk mengubah data orang tua/wali ini.' },
-          { status: 403 }
+          { status: 403, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -579,10 +612,16 @@ export async function PATCH(request: Request) {
         })
         .eq('id', parsed.data.id)
         .eq('profile_id', session.userId)
+        .eq('is_active', true)
         .select('*')
         .single();
 
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (error) {
+        return NextResponse.json(
+          { error: sanitizeApiError(error) },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
+      }
 
       await Promise.all([
         syncGuardianToStudent(supabase, {
@@ -616,7 +655,7 @@ export async function PATCH(request: Request) {
         ),
       ]);
 
-      return NextResponse.json({ guardian: data });
+      return NextResponse.json({ guardian: data }, { headers: NO_STORE_HEADERS });
     }
 
     return NextResponse.json({ error: 'Scope pembaruan tidak dikenal.' }, { status: 400 });

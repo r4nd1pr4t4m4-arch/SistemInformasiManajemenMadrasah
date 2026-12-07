@@ -6,7 +6,9 @@ import QRCode from 'qrcode';
 import {
   AlertCircle,
   Building2,
+  Check,
   CheckCircle2,
+  Copy,
   FileCheck2,
   HeartHandshake,
   Loader2,
@@ -19,9 +21,36 @@ import { buildVerificationUrl } from '@/lib/verification/document-verify';
 import type { PersonalPayload } from './types';
 
 type DispensationRow = NonNullable<PersonalPayload['sppDispensations']>[number];
+type DispRequestType =
+  | 'PENANGGUHAN_JATUH_TEMPO'
+  | 'RENCANA_CICILAN'
+  | 'PERMOHONAN_KERINGANAN';
 
-export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) {
-  const todayIso = useMemo(() => getTodayWibIsoDate(), []);
+interface DispFormState {
+  bill_id: string;
+  request_type: DispRequestType;
+  requested_due_date: string;
+  proposed_installment_count: string;
+  reason: string;
+}
+
+function createDefaultDispForm(firstBillId: string): DispFormState {
+  return {
+    bill_id: firstBillId,
+    request_type: 'PENANGGUHAN_JATUH_TEMPO',
+    requested_due_date: '',
+    proposed_installment_count: '2',
+    reason: '',
+  };
+}
+
+export function SppPersonalEnrichmentPanel({
+  data,
+  onSessionExpired,
+}: {
+  data: PersonalPayload;
+  onSessionExpired?: () => void;
+}) {
   const channels = useMemo(
     () => (Array.isArray(data.financePaymentChannels) ? data.financePaymentChannels : []),
     [data.financePaymentChannels]
@@ -30,10 +59,21 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
     () => (Array.isArray(data.sppDispensations) ? data.sppDispensations : []),
     [data.sppDispensations]
   );
+  const allBills = useMemo(() => (Array.isArray(data.bills) ? data.bills : []), [data.bills]);
   const unpaidBills = useMemo(
-    () => (Array.isArray(data.bills) ? data.bills.filter((b) => b.status !== 'LUNAS') : []),
-    [data.bills]
+    () => allBills.filter((b) => b.status !== 'LUNAS'),
+    [allBills]
   );
+  const billLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of allBills) {
+      const name = b.title || b.fee_type?.name || 'SPP';
+      const period =
+        b.billing_month && b.billing_year ? ` (${b.billing_month}/${b.billing_year})` : '';
+      map.set(b.id, `${name}${period}`);
+    }
+    return map;
+  }, [allBills]);
 
   const [addedDispensations, setAddedDispensations] = useState<DispensationRow[]>([]);
   const dispensations = useMemo(() => {
@@ -48,76 +88,110 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
     return merged;
   }, [addedDispensations, serverDispensations]);
 
+  const [showAllDispensations, setShowAllDispensations] = useState(false);
+  const [copiedChannelId, setCopiedChannelId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
   const [dispModalOpen, setDispModalOpen] = useState(false);
-  const [dispForm, setDispForm] = useState({
-    bill_id: unpaidBills[0]?.id || '',
-    request_type: 'PENANGGUHAN_JATUH_TEMPO' as
-      | 'PENANGGUHAN_JATUH_TEMPO'
-      | 'RENCANA_CICILAN'
-      | 'PERMOHONAN_KERINGANAN',
-    requested_due_date: '',
-    proposed_installment_count: 2,
-    reason: '',
-  });
+  const [dispTodayIso, setDispTodayIso] = useState(() => getTodayWibIsoDate());
+  const [dispForm, setDispForm] = useState<DispFormState>(() =>
+    createDefaultDispForm(unpaidBills[0]?.id || '')
+  );
   const [submittingDisp, setSubmittingDisp] = useState(false);
   const [dispModalErr, setDispModalErr] = useState<string | null>(null);
   const [issuingCert, setIssuingCert] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const dispDialogRef = useRef<HTMLFormElement>(null);
+  const backdropMouseDownRef = useRef(false);
   useFocusTrap(dispDialogRef, dispModalOpen);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const closeDispModal = useCallback(() => {
     if (submittingDisp) return;
     setDispModalOpen(false);
     setDispModalErr(null);
-  }, [submittingDisp]);
+    setDispForm(createDefaultDispForm(unpaidBills[0]?.id || ''));
+  }, [submittingDisp, unpaidBills]);
 
   useEffect(() => {
     if (!dispModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !submittingDisp) {
         e.preventDefault();
-        setDispModalOpen(false);
-        setDispModalErr(null);
+        closeDispModal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dispModalOpen, submittingDisp]);
+  }, [dispModalOpen, submittingDisp, closeDispModal]);
 
   function openDispModal() {
-    setDispForm({
-      bill_id: unpaidBills[0]?.id || '',
-      request_type: 'PENANGGUHAN_JATUH_TEMPO',
-      requested_due_date: '',
-      proposed_installment_count: 2,
-      reason: '',
-    });
+    if (unpaidBills.length === 0) return;
+    setDispTodayIso(getTodayWibIsoDate());
+    setDispForm(createDefaultDispForm(unpaidBills[0]?.id || ''));
     setDispModalErr(null);
     setDispModalOpen(true);
+  }
+
+  async function handleCopyAccountNumber(channelId: string, accountNumber: string) {
+    if (!accountNumber) return;
+    try {
+      await navigator.clipboard.writeText(accountNumber);
+      setCopiedChannelId(channelId);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedChannelId(null);
+      }, 2000);
+    } catch {
+      // Clipboard API unavailable; ignore gracefully
+    }
   }
 
   async function handleSubmitDispensation(e: FormEvent) {
     e.preventDefault();
     if (!dispForm.bill_id || submittingDisp) return;
+    const currentTodayIso = getTodayWibIsoDate();
+    setDispTodayIso(currentTodayIso);
+
     const trimmedReason = dispForm.reason.trim();
     if (trimmedReason.length < 10) {
       setDispModalErr('Alasan permohonan minimal 10 karakter.');
       return;
     }
+    if (trimmedReason.length > 500) {
+      setDispModalErr('Alasan permohonan maksimal 500 karakter.');
+      return;
+    }
     if (
       dispForm.request_type === 'PENANGGUHAN_JATUH_TEMPO' &&
       dispForm.requested_due_date &&
-      dispForm.requested_due_date < todayIso
+      dispForm.requested_due_date < currentTodayIso
     ) {
       setDispModalErr('Usulan tanggal jatuh tempo tidak boleh lebih awal dari hari ini.');
       return;
     }
-    const installmentCount = Math.min(
-      12,
-      Math.max(2, Math.round(Number(dispForm.proposed_installment_count) || 2))
-    );
+    const parsedInstallments = Number.parseInt(dispForm.proposed_installment_count, 10);
+    if (
+      dispForm.request_type === 'RENCANA_CICILAN' &&
+      (!Number.isFinite(parsedInstallments) || parsedInstallments < 2 || parsedInstallments > 12)
+    ) {
+      setDispModalErr('Usulan jumlah cicilan harus antara 2 sampai 12 kali.');
+      return;
+    }
+    const installmentCount = Number.isFinite(parsedInstallments)
+      ? Math.min(12, Math.max(2, parsedInstallments))
+      : 2;
 
     setSubmittingDisp(true);
     setDispModalErr(null);
@@ -141,12 +215,13 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401) clearPortalSessionCache();
-        setDispModalErr(
-          res.status === 401
-            ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
-            : json.error || 'Gagal mengajukan dispensasi.'
-        );
+        if (res.status === 401) {
+          clearPortalSessionCache();
+          setDispModalOpen(false);
+          onSessionExpired?.();
+          return;
+        }
+        setDispModalErr(json.error || 'Gagal mengajukan dispensasi.');
         return;
       }
       if (json.dispensation && typeof json.dispensation === 'object') {
@@ -173,6 +248,7 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
         text: 'Permohonan dispensasi/cicilan berhasil dikirim dan akan ditinjau oleh Bendahara/Kepala Lembaga.',
       });
       setDispModalOpen(false);
+      setDispForm(createDefaultDispForm(unpaidBills[0]?.id || ''));
     } catch {
       setDispModalErr('Terjadi kesalahan jaringan. Periksa koneksi internet lalu coba lagi.');
     } finally {
@@ -195,13 +271,14 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.certificate) {
-        if (res.status === 401) clearPortalSessionCache();
+        if (res.status === 401) {
+          clearPortalSessionCache();
+          onSessionExpired?.();
+          return;
+        }
         setMsg({
           type: 'err',
-          text:
-            res.status === 401
-              ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
-              : json.error || 'Surat Bebas Tunggakan belum dapat diterbitkan.',
+          text: json.error || 'Surat Bebas Tunggakan belum dapat diterbitkan.',
         });
         return;
       }
@@ -292,7 +369,10 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
       doc.setFont('helvetica', 'bold');
       doc.text(cert.headmasterName || '________________________', 128, y + 56);
 
-      doc.save(`Surat-Bebas-Tunggakan-${cert.studentName.replace(/\s+/g, '-')}.pdf`);
+      const safeStudentSlug = cert.studentName
+        .replace(/[^a-zA-Z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
+      doc.save(`Surat-Bebas-Tunggakan-${safeStudentSlug || 'Siswa'}.pdf`);
       setMsg({
         type: 'ok',
         text: `Surat Keterangan Bebas Tunggakan (${cert.verificationCode}) berhasil diunduh & terdaftar di /verifikasi.`,
@@ -386,63 +466,115 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
             <span>Kanal Pembayaran Resmi Lembaga (Khusus Portal Terautentikasi)</span>
           </h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            {channels.map((ch) => (
-              <div key={ch.id} className="rounded-xl bg-white border border-emerald-100 p-3 text-xs min-w-0">
-                <p className="font-bold text-slate-900 break-words">
-                  {ch.bank_name} —{' '}
-                  <span className="font-mono text-emerald-700 break-all">{ch.account_number}</span>
-                </p>
-                <p className="text-[11px] text-slate-600 break-words">
-                  a.n. {ch.account_holder} • Peruntukan: <strong>{ch.purpose}</strong>
-                </p>
-                {ch.notes && (
-                  <p className="text-[10px] text-slate-500 mt-0.5 break-words">{ch.notes}</p>
-                )}
-              </div>
-            ))}
+            {channels.map((ch) => {
+              const isCopied = copiedChannelId === ch.id;
+              return (
+                <div
+                  key={ch.id}
+                  className="rounded-xl bg-white border border-emerald-100 p-3 text-xs min-w-0 flex items-start justify-between gap-2.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="font-bold text-slate-900 break-words">
+                      {ch.bank_name} —{' '}
+                      <span className="font-mono text-emerald-700 break-all">
+                        {ch.account_number}
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-slate-600 break-words">
+                      a.n. {ch.account_holder} • Peruntukan: <strong>{ch.purpose}</strong>
+                    </p>
+                    {ch.notes && (
+                      <p className="text-[10px] text-slate-500 mt-0.5 break-words">{ch.notes}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAccountNumber(ch.id, ch.account_number)}
+                    aria-label={`Salin nomor rekening ${ch.bank_name}`}
+                    className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition ${
+                      isCopied
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                        : 'bg-slate-50 hover:bg-emerald-50 border-slate-200 hover:border-emerald-300 text-slate-700'
+                    }`}
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>Tersalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Salin</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
       {/* Riwayat Dispensasi */}
       {dispensations.length > 0 && (
-        <div className="glass-card rounded-2xl p-4 space-y-2">
-          <h4 className="text-xs font-bold text-slate-800 tabular-nums">
-            Status Permohonan Dispensasi ({dispensations.length})
-          </h4>
-          <div className="space-y-1.5">
-            {dispensations.slice(0, 5).map((d) => (
-              <div
-                key={d.id}
-                className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-2 text-[11px] flex flex-wrap items-start justify-between gap-2 min-w-0"
+        <div className="glass-card rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-slate-800 tabular-nums">
+              Status Permohonan Dispensasi ({dispensations.length})
+            </h4>
+            {dispensations.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllDispensations((prev) => !prev)}
+                className="min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 transition"
               >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="font-bold text-slate-800 break-words">
-                    {d.request_type.replace(/_/g, ' ')}
-                    {d.proposed_installment_count
-                      ? ` (${d.proposed_installment_count}× cicilan)`
-                      : ''}
-                  </p>
-                  <p className="text-slate-600 break-words">{d.reason}</p>
-                  {d.reviewer_notes && (
-                    <p className="text-[10px] text-slate-500 break-words">
-                      Catatan: {d.reviewer_notes}
-                    </p>
-                  )}
-                </div>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                    d.status === 'DISETUJUI'
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : d.status === 'DITOLAK'
-                        ? 'bg-rose-100 text-rose-800'
-                        : 'bg-amber-100 text-amber-800'
-                  }`}
+                {showAllDispensations ? 'Tampilkan Ringkas' : `Lihat Semua (${dispensations.length})`}
+              </button>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            {(showAllDispensations ? dispensations : dispensations.slice(0, 5)).map((d) => {
+              const billLabel = billLabelMap.get(d.bill_id);
+              return (
+                <div
+                  key={d.id}
+                  className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-2 text-[11px] flex flex-wrap items-start justify-between gap-2 min-w-0"
                 >
-                  {d.status}
-                </span>
-              </div>
-            ))}
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="font-bold text-slate-800 break-words">
+                      {d.request_type.replace(/_/g, ' ')}
+                      {d.proposed_installment_count
+                        ? ` (${d.proposed_installment_count}× cicilan)`
+                        : ''}
+                    </p>
+                    {billLabel && (
+                      <p className="text-[10px] font-semibold text-slate-500 break-words">
+                        Tagihan: {billLabel}
+                        {d.requested_due_date ? ` • Usulan Tempo: ${d.requested_due_date}` : ''}
+                      </p>
+                    )}
+                    <p className="text-slate-600 break-words">{d.reason}</p>
+                    {d.reviewer_notes && (
+                      <p className="text-[10px] text-slate-500 break-words">
+                        Catatan Bendahara: {d.reviewer_notes}
+                      </p>
+                    )}
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                      d.status === 'DISETUJUI'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : d.status === 'DITOLAK'
+                          ? 'bg-rose-100 text-rose-800'
+                          : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {d.status}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -453,8 +585,14 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
           role="dialog"
           aria-modal="true"
           aria-labelledby="spp-disp-modal-title"
+          onMouseDown={(e) => {
+            backdropMouseDownRef.current = e.target === e.currentTarget;
+          }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) closeDispModal();
+            if (backdropMouseDownRef.current && e.target === e.currentTarget) {
+              closeDispModal();
+            }
+            backdropMouseDownRef.current = false;
           }}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-xs p-0 sm:p-4 overflow-y-auto overscroll-contain"
         >
@@ -554,7 +692,7 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
                   <input
                     id="disp-due-date"
                     type="date"
-                    min={todayIso}
+                    min={dispTodayIso}
                     disabled={submittingDisp}
                     value={dispForm.requested_due_date}
                     onChange={(e) =>
@@ -575,6 +713,7 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
                   <input
                     id="disp-installment-count"
                     type="number"
+                    inputMode="numeric"
                     min={2}
                     max={12}
                     step={1}
@@ -584,7 +723,7 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
                     onChange={(e) =>
                       setDispForm({
                         ...dispForm,
-                        proposed_installment_count: Number(e.target.value) || 2,
+                        proposed_installment_count: e.target.value,
                       })
                     }
                     className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs tabular-nums disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
@@ -592,12 +731,21 @@ export function SppPersonalEnrichmentPanel({ data }: { data: PersonalPayload }) 
                 </div>
               )}
               <div>
-                <label
-                  htmlFor="disp-reason-textarea"
-                  className="block text-[11px] font-semibold text-slate-700 mb-1"
-                >
-                  Alasan Permohonan (min. 10 karakter)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label
+                    htmlFor="disp-reason-textarea"
+                    className="block text-[11px] font-semibold text-slate-700"
+                  >
+                    Alasan Permohonan (min. 10 karakter)
+                  </label>
+                  <span
+                    className={`text-[10px] tabular-nums ${
+                      dispForm.reason.trim().length < 10 ? 'text-slate-400' : 'text-emerald-700 font-semibold'
+                    }`}
+                  >
+                    {dispForm.reason.trim().length}/500
+                  </span>
+                </div>
                 <textarea
                   id="disp-reason-textarea"
                   rows={3}
