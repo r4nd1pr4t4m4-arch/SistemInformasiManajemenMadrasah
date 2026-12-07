@@ -39,7 +39,7 @@ export async function GET(request: NextRequest) {
     if (type === 'request') {
       const { data: reqRow } = await supabase
         .from('letter_requests')
-        .select('id, requester_profile_id, attachment_url, attachment_name')
+        .select('id, requester_id, student_id, teacher_id, attachment_url, attachment_name')
         .eq('id', id)
         .maybeSingle();
 
@@ -47,8 +47,39 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: 'Lampiran permohonan tidak ditemukan.' }, { status: 404 });
       }
 
-      const isOwner = reqRow.requester_profile_id === session.userId;
-      if (!canViewAllPersuratan && !isOwner) {
+      let allowed = canViewAllPersuratan || reqRow.requester_id === session.userId;
+
+      if (!allowed && reqRow.student_id) {
+        const [{ data: ownStudent }, { data: ownChild }] = await Promise.all([
+          supabase
+            .from('students')
+            .select('id')
+            .eq('id', reqRow.student_id)
+            .eq('profile_id', session.userId)
+            .maybeSingle(),
+          supabase
+            .from('student_guardians')
+            .select('id')
+            .eq('student_id', reqRow.student_id)
+            .eq('profile_id', session.userId)
+            .eq('is_active', true)
+            .limit(1)
+            .maybeSingle(),
+        ]);
+        if (ownStudent || ownChild) allowed = true;
+      }
+
+      if (!allowed && reqRow.teacher_id) {
+        const { data: ownTeacher } = await supabase
+          .from('teachers_staff')
+          .select('id')
+          .eq('id', reqRow.teacher_id)
+          .eq('profile_id', session.userId)
+          .maybeSingle();
+        if (ownTeacher) allowed = true;
+      }
+
+      if (!allowed) {
         return NextResponse.json(
           { error: 'Anda tidak memiliki izin mengakses lampiran ini.' },
           { status: 403 }
@@ -110,15 +141,22 @@ export async function GET(request: NextRequest) {
       let allowed = isPublicEdaran;
 
       if (!allowed) {
-        // Cek apakah pengguna penerima disposisi surat ini
-        const { data: disp } = await supabase
-          .from('letter_dispositions')
+        // Cek apakah pengguna penerima disposisi surat ini (via teachers_staff.profile_id)
+        const { data: teacherRow } = await supabase
+          .from('teachers_staff')
           .select('id')
-          .eq('letter_id', id)
-          .eq('to_profile_id', session.userId)
-          .limit(1)
+          .eq('profile_id', session.userId)
           .maybeSingle();
-        if (disp) allowed = true;
+        if (teacherRow?.id) {
+          const { data: disp } = await supabase
+            .from('letter_dispositions')
+            .select('id')
+            .eq('letter_id', id)
+            .eq('assigned_to_teacher_id', teacherRow.id)
+            .limit(1)
+            .maybeSingle();
+          if (disp) allowed = true;
+        }
       }
 
       if (!allowed) {
@@ -127,7 +165,7 @@ export async function GET(request: NextRequest) {
           .from('letter_requests')
           .select('id')
           .eq('issued_letter_id', id)
-          .eq('requester_profile_id', session.userId)
+          .eq('requester_id', session.userId)
           .limit(1)
           .maybeSingle();
         if (ownReq) allowed = true;

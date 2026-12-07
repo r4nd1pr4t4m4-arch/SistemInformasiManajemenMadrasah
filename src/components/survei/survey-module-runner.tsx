@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import type {
   SurveyModuleCode,
   SurveyQuestionItem,
@@ -162,6 +163,31 @@ export function SurveyModuleRunner({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+
+  const submittingRef = useRef(false);
+  const confirmModalRef = useRef<HTMLDivElement | null>(null);
+  const confirmBackdropDownRef = useRef(false);
+
+  useFocusTrap(confirmModalRef, confirmSubmitOpen);
+
+  useEffect(() => {
+    if (!confirmSubmitOpen && !mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmSubmitOpen) {
+        if (!submittingRef.current) {
+          setConfirmSubmitOpen(false);
+        }
+        return;
+      }
+      if (mobileNavOpen) {
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmSubmitOpen, mobileNavOpen]);
 
   const currentAnswers = useMemo(
     () => (activeTask ? answersByTask[activeTask.key] ?? {} : {}),
@@ -206,14 +232,16 @@ export function SurveyModuleRunner({
   }, [activeTask]);
 
   function selectTask(taskKey: string) {
+    if (submittingRef.current) return;
     setSelectedTaskKey(taskKey);
     setFieldErrors({});
     setSubmitError(null);
+    setConfirmSubmitOpen(false);
     setMobileNavOpen(false);
   }
 
   function setAnswer(code: string, value: number | string) {
-    if (!activeTask) return;
+    if (!activeTask || submittingRef.current) return;
     setAnswersByTask((prev) => ({
       ...prev,
       [activeTask.key]: {
@@ -233,9 +261,16 @@ export function SurveyModuleRunner({
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
+  function handleRequestSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeTask || isCurrentCompleted || submitting) return;
+    if (
+      !activeTask ||
+      isCurrentCompleted ||
+      submittingRef.current ||
+      activeTask.questions.length === 0
+    ) {
+      return;
+    }
 
     // Validasi client-side: kelengkapan skala + Lapis 4 teks aktif (TIDAK memblokir straight-lining/speeding!)
     const localErrors: Record<string, string> = {};
@@ -265,6 +300,16 @@ export function SurveyModuleRunner({
       return;
     }
 
+    setFieldErrors({});
+    setSubmitError(null);
+    setConfirmSubmitOpen(true);
+  }
+
+  async function executeConfirmedSubmit() {
+    if (!activeTask || isCurrentCompleted || submittingRef.current) return;
+
+    const targetTask = activeTask;
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
     setFieldErrors({});
@@ -272,13 +317,14 @@ export function SurveyModuleRunner({
 
     try {
       const result = await onSubmitTask({
-        moduleCode: activeTask.moduleCode,
-        targetKey: activeTask.targetKey,
-        qcStartToken: startTokens[activeTask.key] ?? null,
+        moduleCode: targetTask.moduleCode,
+        targetKey: targetTask.targetKey,
+        qcStartToken: startTokens[targetTask.key] ?? null,
         answers: currentAnswers,
       });
 
       if (!result.ok) {
+        setConfirmSubmitOpen(false);
         if (result.fieldErrors) {
           setFieldErrors(result.fieldErrors);
           const firstServerErr = Object.keys(result.fieldErrors)[0];
@@ -288,11 +334,18 @@ export function SurveyModuleRunner({
         return;
       }
 
-      setJustSavedTitle(activeTask.title);
+      setConfirmSubmitOpen(false);
+      setJustSavedTitle(targetTask.title);
+      setAnswersByTask((prev) => {
+        if (!(targetTask.key in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetTask.key];
+        return next;
+      });
 
       // Pindah otomatis ke item berikutnya yang belum selesai
       const nextPending = tasks.find(
-        (t) => t.key !== activeTask.key && !completedSet.has(t.key)
+        (t) => t.key !== targetTask.key && !completedSet.has(t.key)
       );
       if (nextPending) {
         setSelectedTaskKey(nextPending.key);
@@ -302,11 +355,13 @@ export function SurveyModuleRunner({
         }
       }
     } catch (err) {
+      setConfirmSubmitOpen(false);
       setSubmitError(
         (err as Error)?.message ||
           'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.'
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -353,6 +408,7 @@ export function SurveyModuleRunner({
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
+                aria-label="Cari bagian survei"
                 value={taskSearch}
                 onChange={(e) => setTaskSearch(e.target.value)}
                 placeholder="Cari bagian, mapel, atau nama rekan..."
@@ -373,8 +429,9 @@ export function SurveyModuleRunner({
                 <button
                   key={tab.id}
                   type="button"
+                  aria-pressed={taskStatusFilter === tab.id}
                   onClick={() => setTaskStatusFilter(tab.id)}
-                  className={`rounded-lg px-2 py-1.5 transition ${
+                  className={`min-h-[34px] rounded-lg px-2 py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                     taskStatusFilter === tab.id
                       ? 'bg-white text-emerald-700 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -390,7 +447,7 @@ export function SurveyModuleRunner({
         <div
           className={
             isMobile
-              ? 'space-y-1.5 pt-1'
+              ? 'space-y-1.5 pt-1 max-h-[55dvh] overflow-y-auto pr-0.5'
               : 'space-y-1.5 max-h-[calc(100vh-19rem)] overflow-y-auto pr-1'
           }
         >
@@ -639,7 +696,7 @@ export function SurveyModuleRunner({
         <div className="lg:col-span-8 min-w-0">
           {activeTask ? (
             <form
-              onSubmit={handleSubmit}
+              onSubmit={handleRequestSubmit}
               noValidate
               className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm space-y-6"
             >
@@ -702,6 +759,15 @@ export function SurveyModuleRunner({
                     </div>
                   )}
                 </div>
+              ) : activeTask.questions.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-6 text-center space-y-2">
+                  <p className="text-sm font-semibold text-slate-700">
+                    Butir pertanyaan untuk bagian ini belum tersedia.
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Silakan hubungi Operator/TU atau pilih bagian survei lainnya.
+                  </p>
+                </div>
               ) : (
                 <>
                   {/* Panduan Skala (hanya tampil jika modul memiliki butir Likert 1-4) */}
@@ -750,9 +816,9 @@ export function SurveyModuleRunner({
                             const textStr = typeof val === 'string' ? val : '';
                             const trimmedLen = textStr.trim().length;
                             const wordsCount = countWords(textStr);
-                            const effectiveMin = Math.max(10, q.min_chars);
+                            const requiredMinChars = q.min_chars > 0 ? q.min_chars : 0;
                             const textMeetsBasic =
-                              trimmedLen >= effectiveMin && wordsCount >= 3;
+                              trimmedLen >= requiredMinChars && wordsCount >= 3;
 
                             return (
                               <div
@@ -793,10 +859,30 @@ export function SurveyModuleRunner({
                                           type="button"
                                           role="radio"
                                           aria-checked={active}
+                                          disabled={submitting}
                                           onClick={() =>
                                             setAnswer(q.code, opt.value)
                                           }
-                                          className={`flex min-h-[56px] flex-col items-center justify-center rounded-xl border px-2.5 py-2.5 text-center transition focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+                                          onKeyDown={(e) => {
+                                            if (
+                                              e.key === 'ArrowRight' ||
+                                              e.key === 'ArrowDown'
+                                            ) {
+                                              e.preventDefault();
+                                              const nextVal =
+                                                opt.value < 4 ? opt.value + 1 : 1;
+                                              setAnswer(q.code, nextVal);
+                                            } else if (
+                                              e.key === 'ArrowLeft' ||
+                                              e.key === 'ArrowUp'
+                                            ) {
+                                              e.preventDefault();
+                                              const prevVal =
+                                                opt.value > 1 ? opt.value - 1 : 4;
+                                              setAnswer(q.code, prevVal);
+                                            }
+                                          }}
+                                          className={`flex min-h-[56px] flex-col items-center justify-center rounded-xl border px-2.5 py-2.5 text-center transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                                             active
                                               ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
                                               : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/50'
@@ -823,18 +909,21 @@ export function SurveyModuleRunner({
                                     <textarea
                                       rows={3}
                                       maxLength={MAX_TEXT_CHARS}
+                                      disabled={submitting}
+                                      aria-label={q.prompt}
                                       aria-invalid={Boolean(err)}
                                       value={textStr}
                                       onChange={(e) =>
                                         setAnswer(q.code, e.target.value)
                                       }
                                       placeholder="Tuliskan masukan yang jelas, jujur, dan membangun..."
-                                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:bg-slate-50 disabled:opacity-60"
                                     />
                                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-slate-500">
                                       <span>
-                                        Minimal {effectiveMin} karakter &amp; 3
-                                        kata bermakna
+                                        {requiredMinChars > 0
+                                          ? `Minimal ${requiredMinChars} karakter & 3 kata bermakna`
+                                          : 'Minimal 3 kata bermakna'}
                                       </span>
                                       <span
                                         className={
@@ -870,7 +959,7 @@ export function SurveyModuleRunner({
                   {/* Footer & Tombol Submit Bagian */}
                   <div className="border-t border-slate-100 pt-4 space-y-3">
                     {errorCount > 0 && (
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
                         <span className="flex items-center gap-1.5">
                           <AlertCircle className="h-4 w-4 shrink-0" />
                           {errorCount} butir belum lengkap atau perlu diperbaiki.
@@ -880,7 +969,7 @@ export function SurveyModuleRunner({
                           onClick={() =>
                             scrollToQuestion(Object.keys(fieldErrors)[0])
                           }
-                          className="shrink-0 font-bold underline hover:text-rose-950"
+                          className="min-h-[34px] shrink-0 rounded-lg px-2.5 py-1 font-bold underline hover:bg-rose-100/70 hover:text-rose-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
                         >
                           Lihat Butir
                         </button>
@@ -898,7 +987,7 @@ export function SurveyModuleRunner({
                       <button
                         type="submit"
                         disabled={submitting}
-                        className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition"
+                        className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                       >
                         {submitting ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
@@ -917,6 +1006,110 @@ export function SurveyModuleRunner({
           ) : null}
         </div>
       </div>
+
+      {/* Modal Konfirmasi Pengiriman Jawaban Anonim */}
+      {confirmSubmitOpen && activeTask && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-confirm-survey-title"
+          onMouseDown={(e) => {
+            confirmBackdropDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (
+              e.target === e.currentTarget &&
+              confirmBackdropDownRef.current &&
+              !submittingRef.current
+            ) {
+              setConfirmSubmitOpen(false);
+            }
+            confirmBackdropDownRef.current = false;
+          }}
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
+          <div
+            ref={confirmModalRef}
+            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 shrink-0">
+              <div className="space-y-1 min-w-0">
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                  <ShieldCheck className="h-3 w-3 shrink-0" />
+                  <span>KONFIRMASI PENGIRIMAN ANONIM</span>
+                </span>
+                <h3
+                  id="modal-confirm-survey-title"
+                  className="text-base font-bold text-slate-900 break-words"
+                >
+                  Kirim Jawaban Bagian Ini?
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setConfirmSubmitOpen(false)}
+                aria-label="Tutup modal konfirmasi kirim survei"
+                className="p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto px-5 py-4 space-y-3 text-xs sm:text-sm text-slate-600 flex-1">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-1">
+                {activeTask.badge && (
+                  <p className="text-[11px] font-semibold text-emerald-700">
+                    {activeTask.badge}
+                  </p>
+                )}
+                <p className="font-bold text-slate-900 break-words">
+                  {activeTask.title}
+                </p>
+                {activeTask.subtitle && (
+                  <p className="text-xs text-slate-500 break-words">
+                    {activeTask.subtitle}
+                  </p>
+                )}
+                <p className="pt-1 text-xs font-semibold text-slate-700">
+                  Butir terjawab: {answeredCount}/{totalQuestionsCount}
+                </p>
+              </div>
+
+              <p className="text-xs leading-relaxed text-slate-600">
+                Setelah dikirim, jawaban akan disimpan secara{' '}
+                <strong className="text-slate-900">100% anonim</strong> dan
+                tidak dapat diubah kembali. Pastikan seluruh penilaian sudah
+                sesuai dengan kondisi sebenarnya.
+              </p>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3.5 shrink-0">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setConfirmSubmitOpen(false)}
+                className="min-h-[42px] rounded-xl bg-slate-200/80 hover:bg-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+              >
+                Periksa Kembali
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void executeConfirmedSubmit()}
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+              >
+                {submitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                <span>{submitting ? 'Mengirim...' : 'Ya, Kirim Anonim'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

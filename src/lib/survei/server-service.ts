@@ -269,7 +269,7 @@ export async function resolveStudentSurveyContext(
     .select('id, full_name, nisn')
     .eq('profile_id', userId)
     .limit(1)
-    .single();
+    .maybeSingle();
 
   if (!studentRow) return null;
 

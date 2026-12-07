@@ -5,7 +5,9 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import type { AuthenticatedSession } from '@/lib/auth/session';
 import type { AppRole } from '@/types/database';
 import { isR2Configured } from '@/lib/storage/r2-config';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
 import {
+  escapeLikePattern,
   syncBasicProfileFields,
   syncStudentDocToGuardians,
   syncStudentToGuardians,
@@ -75,59 +77,131 @@ const DOCUMENT_TYPES = [
   'LAINNYA',
 ] as const;
 
-const BiodataSchema = z.object({
-  student_id: z.string().uuid().optional().nullable(),
-  full_name: z.string().min(2),
-  nis: z.string().optional().nullable(),
-  nisn: z.string().optional().nullable(),
-  nik: nikSchema,
-  kk_number: kkSchema,
-  birth_certificate_number: z.string().optional().nullable(),
-  gender: z.enum(['L', 'P']).optional().nullable(),
-  birth_place: z.string().optional().nullable(),
-  birth_date: z.string().optional().nullable(),
-  religion: z.string().optional().nullable(),
-  child_order: z.coerce.number().int().min(1).max(99).optional().nullable(),
-  siblings_count: z.coerce.number().int().min(0).max(99).optional().nullable(),
-  phone: phoneSchema,
-  email: z.string().optional().nullable(),
-  address: z.string().optional().nullable(),
-  rt_rw: z.string().optional().nullable(),
-  village: z.string().optional().nullable(),
-  district: z.string().optional().nullable(),
-  city: z.string().optional().nullable(),
-  province: z.string().optional().nullable(),
-  postal_code: z.string().optional().nullable(),
-  previous_school: z.string().optional().nullable(),
-  previous_school_npsn: z.string().optional().nullable(),
-  kip_number: z.string().optional().nullable(),
-  kis_number: z.string().optional().nullable(),
-  kks_number: z.string().optional().nullable(),
-  pkh_number: z.string().optional().nullable(),
-  father_name: z.string().optional().nullable(),
-  father_nik: nikSchema,
-  father_job: z.string().optional().nullable(),
-  father_phone: phoneSchema,
-  mother_name: z.string().optional().nullable(),
-  mother_nik: nikSchema,
-  mother_job: z.string().optional().nullable(),
-  mother_phone: phoneSchema,
-  guardian_name: z.string().optional().nullable(),
-  guardian_nik: nikSchema,
-  guardian_job: z.string().optional().nullable(),
-  guardian_phone: phoneSchema,
-});
+const BiodataSchema = z
+  .object({
+    student_id: z.string().uuid().optional().nullable(),
+    full_name: z.string().trim().min(2, 'Nama lengkap siswa minimal 2 karakter.').max(150),
+    nis: z.string().trim().max(40).optional().nullable(),
+    nisn: z.string().trim().max(20).optional().nullable(),
+    nik: nikSchema,
+    kk_number: kkSchema,
+    birth_certificate_number: z.string().trim().max(80).optional().nullable(),
+    gender: z.enum(['L', 'P']).optional().nullable(),
+    birth_place: z.string().trim().max(100).optional().nullable(),
+    birth_date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal lahir tidak valid (YYYY-MM-DD).')
+      .optional()
+      .nullable(),
+    religion: z.string().trim().max(40).optional().nullable(),
+    child_order: z.coerce
+      .number()
+      .int('Urutan anak harus berupa angka bulat.')
+      .min(1, 'Urutan anak minimal 1.')
+      .max(99, 'Urutan anak maksimal 99.')
+      .optional()
+      .nullable(),
+    siblings_count: z.coerce
+      .number()
+      .int('Jumlah saudara harus berupa angka bulat.')
+      .min(1, 'Jumlah saudara minimal 1 (termasuk diri sendiri).')
+      .max(99, 'Jumlah saudara maksimal 99.')
+      .optional()
+      .nullable(),
+    phone: phoneSchema,
+    email: z.string().trim().max(150).optional().nullable(),
+    address: z.string().trim().max(500).optional().nullable(),
+    rt_rw: z.string().trim().max(20).optional().nullable(),
+    village: z.string().trim().max(100).optional().nullable(),
+    district: z.string().trim().max(100).optional().nullable(),
+    city: z.string().trim().max(100).optional().nullable(),
+    province: z.string().trim().max(100).optional().nullable(),
+    postal_code: z
+      .string()
+      .regex(/^\d{5}$/, 'Kode pos harus terdiri dari tepat 5 digit angka.')
+      .optional()
+      .nullable(),
+    previous_school: z.string().trim().max(150).optional().nullable(),
+    previous_school_npsn: z
+      .string()
+      .regex(/^\d{8}$/, 'NPSN asal sekolah harus terdiri dari tepat 8 digit angka.')
+      .optional()
+      .nullable(),
+    kip_number: z.string().trim().max(60).optional().nullable(),
+    kis_number: z.string().trim().max(60).optional().nullable(),
+    kks_number: z.string().trim().max(60).optional().nullable(),
+    pkh_number: z.string().trim().max(60).optional().nullable(),
+    father_name: z.string().trim().max(150).optional().nullable(),
+    father_nik: nikSchema,
+    father_job: z.string().trim().max(100).optional().nullable(),
+    father_phone: phoneSchema,
+    mother_name: z.string().trim().max(150).optional().nullable(),
+    mother_nik: nikSchema,
+    mother_job: z.string().trim().max(100).optional().nullable(),
+    mother_phone: phoneSchema,
+    guardian_name: z.string().trim().max(150).optional().nullable(),
+    guardian_nik: nikSchema,
+    guardian_job: z.string().trim().max(100).optional().nullable(),
+    guardian_phone: phoneSchema,
+  })
+  .superRefine((val, ctx) => {
+    const exact16Checks: Array<[keyof typeof val, string]> = [
+      ['nik', 'NIK Siswa'],
+      ['kk_number', 'Nomor Kartu Keluarga (KK)'],
+      ['father_nik', 'NIK Ayah'],
+      ['mother_nik', 'NIK Ibu'],
+      ['guardian_nik', 'NIK Wali'],
+    ];
+    for (const [key, label] of exact16Checks) {
+      const v = val[key];
+      if (typeof v === 'string' && v.length > 0 && v.length !== 16) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `${label} harus terdiri dari tepat 16 digit angka.`,
+        });
+      }
+    }
+    if (val.birth_date) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      if (val.birth_date > todayIso) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['birth_date'],
+          message: 'Tanggal lahir tidak boleh melebihi tanggal hari ini.',
+        });
+      }
+    }
+    if (
+      typeof val.child_order === 'number' &&
+      typeof val.siblings_count === 'number' &&
+      val.child_order > val.siblings_count
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['child_order'],
+        message: 'Urutan "Anak Ke-" tidak boleh lebih besar dari Jumlah Saudara.',
+      });
+    }
+  });
 
 const DocumentSaveSchema = z.object({
   student_id: z.string().uuid().optional().nullable(),
   document_type: z.enum(DOCUMENT_TYPES),
-  document_title: z.string().optional().nullable(),
-  document_number: z.string().optional().nullable(),
-  file_name: z.string().min(1),
-  file_url: z.string().min(1),
-  object_key: z.string().optional().nullable(),
-  mime_type: z.string().optional().nullable(),
-  file_size: z.number().optional().nullable(),
+  document_title: z.string().trim().max(150, 'Judul dokumen maksimal 150 karakter.').optional().nullable(),
+  document_number: z.string().trim().max(100, 'Nomor dokumen maksimal 100 karakter.').optional().nullable(),
+  file_name: z.string().trim().min(1, 'Nama berkas wajib diisi.').max(255),
+  file_url: z
+    .string()
+    .trim()
+    .min(1, 'Tautan berkas wajib diisi.')
+    .refine(
+      (val) => /^https?:\/\//i.test(val) || val.startsWith('/') || val.startsWith('data:'),
+      'Tautan berkas tidak valid.'
+    ),
+  object_key: z.string().trim().max(500).optional().nullable(),
+  mime_type: z.string().trim().max(100).optional().nullable(),
+  file_size: z.number().int().nonnegative().max(10 * 1024 * 1024).optional().nullable(),
 });
 
 function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
@@ -191,7 +265,7 @@ async function resolveTargetStudent(
     const { data: byEmail } = await supabase
       .from('students')
       .select('*, profile:profiles(avatar_url)')
-      .ilike('email', session.email)
+      .ilike('email', escapeLikePattern(session.email.trim()))
       .is('profile_id', null)
       .maybeSingle();
     if (byEmail) {
@@ -302,6 +376,12 @@ export async function PATCH(request: NextRequest) {
     const session = guard.session;
     const isStaff = session.roles.some((r) => STAFF_ROLES.includes(r));
     const existing = await resolveTargetStudent(supabase, session, student_id);
+    if (!isStaff && student_id && existing && existing.id !== student_id) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin mengubah biodata siswa lain.' },
+        { status: 403 }
+      );
+    }
 
     const fields = isStaff
       ? rawFields
@@ -397,7 +477,15 @@ export async function POST(request: NextRequest) {
 
     const supabase = createSupabaseAdminClient();
     const session = guard.session;
+    const isStaff = session.roles.some((r) => STAFF_ROLES.includes(r));
     const student = await resolveTargetStudent(supabase, session, parsed.data.student_id);
+
+    if (!isStaff && parsed.data.student_id && student && student.id !== parsed.data.student_id) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin mengunggah dokumen untuk siswa lain.' },
+        { status: 403 }
+      );
+    }
 
     if (!student) {
       return NextResponse.json(
@@ -491,9 +579,9 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
   }
 
-  const id = request.nextUrl.searchParams.get('id');
-  if (!id) {
-    return NextResponse.json({ error: 'ID dokumen wajib diisi.' }, { status: 400 });
+  const id = request.nextUrl.searchParams.get('id')?.trim() || '';
+  if (!UUID_REGEX.test(id)) {
+    return NextResponse.json({ error: 'ID dokumen tidak valid.' }, { status: 400 });
   }
 
   const supabase = createSupabaseAdminClient();

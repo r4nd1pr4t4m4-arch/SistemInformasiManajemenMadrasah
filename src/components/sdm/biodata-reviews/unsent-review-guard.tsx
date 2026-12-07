@@ -308,6 +308,7 @@ export function UnsentReviewLeaveModal({
   onCancelCommentsAndLeave,
 }: UnsentReviewLeaveModalProps) {
   const modalRef = useRef<HTMLDivElement | null>(null);
+  const backdropDownRef = useRef(false);
   useFocusTrap(modalRef, open);
 
   useEffect(() => {
@@ -329,10 +330,14 @@ export function UnsentReviewLeaveModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="unsent-review-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose();
+      onMouseDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
       }}
-      className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && backdropDownRef.current && !busy) onClose();
+        backdropDownRef.current = false;
+      }}
+      className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
     >
       <div
         ref={modalRef}
@@ -370,7 +375,7 @@ export function UnsentReviewLeaveModal({
             onClick={onClose}
             disabled={Boolean(busy)}
             aria-label="Tutup dialog konfirmasi"
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition shrink-0"
+            className="p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             <X className="w-4 h-4" />
           </button>

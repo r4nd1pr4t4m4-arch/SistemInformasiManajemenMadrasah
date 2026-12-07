@@ -55,6 +55,7 @@ function ScheduleDetailModal({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropDownRef = useRef(false);
   useFocusTrap(dialogRef, true);
 
   useEffect(() => {
@@ -93,8 +94,12 @@ function ScheduleDetailModal({
       aria-modal="true"
       aria-labelledby="schedule-detail-modal-title"
       aria-describedby="schedule-detail-modal-desc"
+      onMouseDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && backdropDownRef.current) onClose();
+        backdropDownRef.current = false;
       }}
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
@@ -145,7 +150,7 @@ function ScheduleDetailModal({
             type="button"
             onClick={onClose}
             aria-label="Tutup detail jadwal"
-            className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -234,7 +239,7 @@ function ScheduleDetailModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition"
+            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             Tutup
           </button>
@@ -503,7 +508,7 @@ export function JadwalPelajaranSection({
                 type="button"
                 aria-pressed={effectiveDayFilter === 'ALL'}
                 onClick={() => setScheduleDayFilter('ALL')}
-                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                   effectiveDayFilter === 'ALL'
                     ? 'bg-slate-900 text-white shadow-xs'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -516,7 +521,7 @@ export function JadwalPelajaranSection({
                   type="button"
                   aria-pressed={effectiveDayFilter === 'TODAY'}
                   onClick={() => setScheduleDayFilter('TODAY')}
-                  className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                  className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                     effectiveDayFilter === 'TODAY'
                       ? 'bg-emerald-600 text-white shadow-xs'
                       : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/70'
@@ -531,7 +536,7 @@ export function JadwalPelajaranSection({
                   type="button"
                   aria-pressed={effectiveDayFilter === d}
                   onClick={() => setScheduleDayFilter(d)}
-                  className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                  className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                     effectiveDayFilter === d
                       ? 'bg-slate-900 text-white shadow-xs'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -685,7 +690,7 @@ export function JadwalPelajaranSection({
                               key={item.id}
                               type="button"
                               onClick={() => setSelectedScheduleId(item.id)}
-                              className={`w-full text-left rounded-2xl border p-3.5 space-y-1.5 min-w-0 transition group ${
+                              className={`w-full text-left rounded-2xl border p-3.5 space-y-1.5 min-w-0 transition group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                                 isOngoing
                                   ? 'border-emerald-400 bg-emerald-50/80 ring-1 ring-emerald-300'
                                   : isNext
@@ -782,6 +787,7 @@ function PicketDayDetailModal({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropDownRef = useRef(false);
   useFocusTrap(dialogRef, true);
 
   useEffect(() => {
@@ -801,8 +807,12 @@ function PicketDayDetailModal({
       aria-modal="true"
       aria-labelledby="picket-detail-modal-title"
       aria-describedby="picket-detail-modal-desc"
+      onMouseDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && backdropDownRef.current) onClose();
+        backdropDownRef.current = false;
       }}
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
@@ -850,7 +860,7 @@ function PicketDayDetailModal({
             type="button"
             onClick={onClose}
             aria-label="Tutup detail piket"
-            className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -913,7 +923,7 @@ function PicketDayDetailModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition"
+            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             Tutup
           </button>
@@ -1124,8 +1134,9 @@ export function JadwalPiketSection({
             </p>
             {isMyPicketToday && (
               <p className="text-xs font-semibold text-amber-800 mt-1 leading-relaxed">
-                Hari ini ({DAY_NAMES[todayDay]}) adalah jadwal piket! Pastikan
-                melaksanakan tugas piket tepat waktu.
+                {scope === 'orang-tua'
+                  ? `Hari ini (${DAY_NAMES[todayDay]}) adalah jadwal piket putra/putri Anda! Ingatkan ananda untuk melaksanakan tugas piket tepat waktu.`
+                  : `Hari ini (${DAY_NAMES[todayDay]}) adalah jadwal piket! Pastikan melaksanakan tugas piket tepat waktu.`}
               </p>
             )}
           </div>
@@ -1141,7 +1152,7 @@ export function JadwalPiketSection({
               type="button"
               aria-pressed={effectivePicketFilter === 'ALL'}
               onClick={() => setPicketFilter('ALL')}
-              className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+              className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                 effectivePicketFilter === 'ALL'
                   ? 'bg-slate-900 text-white shadow-xs'
                   : 'bg-white/85 hover:bg-white text-slate-700 border border-slate-200'
@@ -1154,7 +1165,7 @@ export function JadwalPiketSection({
                 type="button"
                 aria-pressed={effectivePicketFilter === 'MY_DAYS'}
                 onClick={() => setPicketFilter('MY_DAYS')}
-                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 ${
                   effectivePicketFilter === 'MY_DAYS'
                     ? 'bg-amber-500 text-white shadow-xs'
                     : 'bg-white/85 hover:bg-white text-amber-800 border border-amber-200'
@@ -1168,7 +1179,7 @@ export function JadwalPiketSection({
                 type="button"
                 aria-pressed={effectivePicketFilter === 'TODAY'}
                 onClick={() => setPicketFilter('TODAY')}
-                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap ${
+                className={`min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                   effectivePicketFilter === 'TODAY'
                     ? 'bg-emerald-600 text-white shadow-xs'
                     : 'bg-white/85 hover:bg-white text-emerald-800 border border-emerald-200'
@@ -1387,7 +1398,7 @@ export function JadwalPiketSection({
                     <button
                       type="button"
                       onClick={() => setSelectedPicketDay(day)}
-                      className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/90 hover:bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-slate-700 transition"
+                      className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/90 hover:bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-slate-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     >
                       <span>Lihat Detail Tim ({fullDayCount})</span>
                       <ChevronRight className="w-3.5 h-3.5 text-slate-400" />

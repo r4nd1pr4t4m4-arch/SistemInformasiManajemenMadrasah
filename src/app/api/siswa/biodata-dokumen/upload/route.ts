@@ -1,7 +1,8 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { isR2Configured, uploadBufferToR2 } from '@/lib/storage/r2';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -13,9 +14,41 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
-export async function POST(request: Request) {
+function matchesExpectedMagicBytes(buffer: Buffer, mimeType: string): boolean {
+  if (buffer.byteLength < 12) return false;
+  switch (mimeType) {
+    case 'application/pdf':
+      return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+    case 'image/jpeg':
+    case 'image/jpg':
+      return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    case 'image/png':
+      return (
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47
+      );
+    case 'image/webp':
+      return (
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    default:
+      return false;
+  }
+}
+
+export async function POST(request: NextRequest) {
   const guard = await requireApiRoles(PERMISSIONS.SISWA_BIODATA_MANAGE);
   if (guard.errorResponse) return guard.errorResponse;
+
+  const rateLimitResponse = await enforceProxyRateLimit(request, 'siswa-doc-upload', {
+    ttlSeconds: 60,
+    maxRequests: 25,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitResponse) return rateLimitResponse;
 
   try {
     const formData = await request.formData();
@@ -42,6 +75,13 @@ export async function POST(request: Request) {
 
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
+
+    if (!matchesExpectedMagicBytes(buffer, file.type)) {
+      return NextResponse.json(
+        { error: 'Isi berkas tidak sesuai dengan format JPG, PNG, WEBP, atau PDF yang valid.' },
+        { status: 400 }
+      );
+    }
     const mimeToExt: Record<string, string> = {
       'image/jpeg': 'jpg',
       'image/jpg': 'jpg',

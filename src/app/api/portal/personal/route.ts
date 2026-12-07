@@ -3,6 +3,7 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { escapeLikePattern, resolveTeacherForProfile } from '@/lib/sdm/sync';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
 import {
   resolveStudentExamCardForTerm,
   type ResolveStudentExamCardResult,
@@ -33,7 +34,14 @@ export async function GET(request: NextRequest) {
 
   const scopeParam = request.nextUrl.searchParams.get('scope');
   const section = request.nextUrl.searchParams.get('section') || 'all';
-  const requestedStudentId = request.nextUrl.searchParams.get('student_id');
+  const requestedStudentId = request.nextUrl.searchParams.get('student_id')?.trim() || null;
+
+  if (requestedStudentId && !UUID_REGEX.test(requestedStudentId)) {
+    return NextResponse.json(
+      { error: 'Parameter student_id tidak valid.' },
+      { status: 400, headers: { 'Cache-Control': 'private, no-store' } }
+    );
+  }
 
   if (scopeParam && !ALLOWED_SCOPES.has(scopeParam)) {
     return NextResponse.json(
@@ -185,10 +193,19 @@ export async function GET(request: NextRequest) {
     }
     children = Array.from(childMap.values());
 
-    if (scope === 'orang-tua' && children.length > 0) {
-      activeStudent =
-        (requestedStudentId ? children.find((c) => c.id === requestedStudentId) : null) ||
-        children[0];
+    if (scope === 'orang-tua') {
+      if (requestedStudentId) {
+        const matchedChild = children.find((c) => c.id === requestedStudentId);
+        if (!matchedChild) {
+          return NextResponse.json(
+            { error: 'Anda tidak memiliki izin mengakses data siswa tersebut.' },
+            { status: 403, headers: { 'Cache-Control': 'private, no-store' } }
+          );
+        }
+        activeStudent = matchedChild;
+      } else if (children.length > 0) {
+        activeStudent = children[0];
+      }
     }
   }
 
@@ -219,12 +236,30 @@ export async function GET(request: NextRequest) {
 
     const activeEnrollment =
       (enrollments || []).find((e) => {
-        const ay = e.academic_year as unknown as { is_active?: boolean } | null;
+        const rawAy = e.academic_year as unknown as
+          | { is_active?: boolean }
+          | Array<{ is_active?: boolean }>
+          | null;
+        const ay = Array.isArray(rawAy) ? rawAy[0] : rawAy;
         return Boolean(ay?.is_active);
       }) || enrollments?.[0];
 
     if (activeEnrollment?.classroom) {
-      activeClassroom = activeEnrollment.classroom as unknown as Record<string, unknown>;
+      const rawClassroom = activeEnrollment.classroom as unknown as
+        | Record<string, unknown>
+        | Array<Record<string, unknown>>;
+      const cls = Array.isArray(rawClassroom) ? rawClassroom[0] : rawClassroom;
+      if (cls) {
+        const rawHomeroom = cls.homeroom_teacher as unknown as
+          | { full_name?: string | null }
+          | Array<{ full_name?: string | null }>
+          | null
+          | undefined;
+        activeClassroom = {
+          ...cls,
+          homeroom_teacher: Array.isArray(rawHomeroom) ? rawHomeroom[0] || null : rawHomeroom || null,
+        };
+      }
     }
     if (activeEnrollment?.academic_year_id) {
       activeEnrollmentAcademicYearId = String(activeEnrollment.academic_year_id);

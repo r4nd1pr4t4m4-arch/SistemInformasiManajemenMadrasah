@@ -40,17 +40,19 @@ export function SavingsSlipModal({
   const downloadError =
     downloadErrorState?.ref === slip.referenceNumber ? downloadErrorState.message : null;
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropDownRef = useRef(false);
+  const downloadingRef = useRef(false);
   useFocusTrap(dialogRef, true);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !downloading) onClose();
+      if (e.key === 'Escape' && !downloadingRef.current) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [onClose, downloading]);
+  }, [onClose]);
 
   const isTarik = slip.transactionType === 'TARIK';
   const feeAmt = Number(slip.feeAmount) || 0;
@@ -58,7 +60,8 @@ export function SavingsSlipModal({
   const netAmt = Number(slip.netAmount ?? slip.amount - feeAmt);
 
   async function handleDownload() {
-    if (downloading) return;
+    if (downloadingRef.current) return;
+    downloadingRef.current = true;
     setDownloading(true);
     setDownloadErrorState(null);
     try {
@@ -69,6 +72,7 @@ export function SavingsSlipModal({
         message: 'Gagal membuat file PNG slip. Silakan coba lagi.',
       });
     } finally {
+      downloadingRef.current = false;
       setDownloading(false);
     }
   }
@@ -78,8 +82,14 @@ export function SavingsSlipModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="savings-slip-modal-title"
+      onMouseDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !downloading) onClose();
+        if (e.target === e.currentTarget && backdropDownRef.current && !downloadingRef.current) {
+          onClose();
+        }
+        backdropDownRef.current = false;
       }}
       className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
     >
@@ -100,7 +110,7 @@ export function SavingsSlipModal({
             disabled={downloading}
             onClick={onClose}
             aria-label="Tutup modal slip"
-            className="absolute top-3.5 right-3.5 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white transition"
+            className="absolute top-3.5 right-3.5 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             title="Tutup"
           >
             <X className="w-4 h-4" />
@@ -217,7 +227,7 @@ export function SavingsSlipModal({
             type="button"
             disabled={downloading}
             onClick={onClose}
-            className="min-h-[44px] sm:min-h-[40px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold text-xs transition"
+            className="min-h-[44px] sm:min-h-[40px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-semibold text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
           >
             Tutup
           </button>
@@ -226,7 +236,7 @@ export function SavingsSlipModal({
             onClick={handleDownload}
             disabled={downloading}
             aria-busy={downloading || undefined}
-            className="flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition shadow-sm"
+            className="flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             {downloading ? (
               <>

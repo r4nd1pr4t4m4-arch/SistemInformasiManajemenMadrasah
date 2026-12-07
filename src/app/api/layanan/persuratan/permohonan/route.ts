@@ -14,38 +14,77 @@ import {
 } from '@/lib/domain/persuratan-agenda-pdf';
 import { LETTER_CATEGORIES } from '../route';
 
-const CreateLetterRequestSchema = z.object({
-  category: z.enum(LETTER_CATEGORIES),
-  subject: z.string().trim().min(3, 'Perihal permohonan minimal 3 karakter.'),
-  purpose: z.string().trim().min(5, 'Keperluan / alasan pengajuan minimal 5 karakter.'),
-  counterparty: z.string().trim().optional().nullable(),
-  student_id: z.string().uuid().optional().nullable().or(z.literal('')),
-  teacher_id: z.string().uuid().optional().nullable().or(z.literal('')),
-  leave_type: z.enum(['SAKIT', 'IZIN', 'DISPENSASI']).optional().nullable(),
-  leave_start_date: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .optional()
-    .nullable()
-    .or(z.literal('')),
-  leave_end_date: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .optional()
-    .nullable()
-    .or(z.literal('')),
-  attachment_url: z
-    .string()
-    .trim()
-    .max(2000)
-    .refine(
-      (val) => !val || /^https?:\/\//i.test(val) || val.startsWith('/'),
-      'Tautan lampiran permohonan tidak valid.'
-    )
-    .optional()
-    .nullable(),
-  attachment_name: z.string().trim().max(200).optional().nullable(),
-});
+const CreateLetterRequestSchema = z
+  .object({
+    category: z.enum(LETTER_CATEGORIES),
+    subject: z
+      .string()
+      .trim()
+      .min(3, 'Perihal permohonan minimal 3 karakter.')
+      .max(200, 'Perihal permohonan maksimal 200 karakter.'),
+    purpose: z
+      .string()
+      .trim()
+      .min(5, 'Keperluan / alasan pengajuan minimal 5 karakter.')
+      .max(2000, 'Keperluan / alasan pengajuan maksimal 2000 karakter.'),
+    counterparty: z
+      .string()
+      .trim()
+      .max(200, 'Instansi tujuan maksimal 200 karakter.')
+      .optional()
+      .nullable(),
+    student_id: z.string().uuid().optional().nullable().or(z.literal('')),
+    teacher_id: z.string().uuid().optional().nullable().or(z.literal('')),
+    leave_type: z.enum(['SAKIT', 'IZIN', 'DISPENSASI']).optional().nullable(),
+    leave_start_date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal mulai izin tidak valid.')
+      .optional()
+      .nullable()
+      .or(z.literal('')),
+    leave_end_date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal selesai izin tidak valid.')
+      .optional()
+      .nullable()
+      .or(z.literal('')),
+    attachment_url: z
+      .string()
+      .trim()
+      .max(2000)
+      .refine(
+        (val) => !val || /^https?:\/\//i.test(val) || val.startsWith('/'),
+        'Tautan lampiran permohonan tidak valid.'
+      )
+      .optional()
+      .nullable(),
+    attachment_name: z.string().trim().max(200).optional().nullable(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.category === 'SURAT_IZIN') {
+      const start = val.leave_start_date?.trim() || '';
+      const end = val.leave_end_date?.trim() || '';
+      if (!start) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['leave_start_date'],
+          message: 'Tanggal mulai izin wajib diisi untuk pengajuan Surat Izin.',
+        });
+      } else if (end && end < start) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['leave_end_date'],
+          message: 'Tanggal selesai izin tidak boleh lebih awal dari tanggal mulai.',
+        });
+      }
+    }
+  });
+
+const SELF_SERVICE_ALLOWED_CATEGORIES = {
+  SISWA: ['SURAT_KETERANGAN_AKTIF', 'SURAT_REKOMENDASI', 'SURAT_IZIN', 'SURAT_PENGANTAR'],
+  ORANG_TUA: ['SURAT_IZIN', 'SURAT_KETERANGAN_AKTIF', 'SURAT_MUTASI', 'SURAT_REKOMENDASI'],
+  GTK: ['SURAT_TUGAS', 'SURAT_REKOMENDASI', 'SURAT_IZIN', 'SURAT_PENGANTAR'],
+} as const;
 
 const ReviewLetterRequestSchema = z.object({
   id: z.string().uuid('ID permohonan surat tidak valid.'),
@@ -223,9 +262,16 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     requests: requestsData,
-    myLetters: (myLetters || []).filter(
-      (l) => !l.status || l.status === 'TERBIT' || l.status === 'DIARSIPKAN'
-    ),
+    myLetters: (myLetters || []).filter((l) => {
+      const validStatus = !l.status || l.status === 'TERBIT' || l.status === 'DIARSIPKAN';
+      if (!validStatus) return false;
+      const isDirectRecipient =
+        (l.student_id && studentIds.has(String(l.student_id))) ||
+        (teacherId && l.teacher_id === teacherId);
+      if (isDirectRecipient) return true;
+      // Surat Edaran umum hanya ditampilkan jika surat KELUAR resmi lembaga
+      return l.category === 'SURAT_EDARAN' && l.direction === 'KELUAR';
+    }),
     identity,
     institution: inst || null,
   });
@@ -259,8 +305,55 @@ export async function POST(request: Request) {
     else if (session.roles.includes('ALUMNI')) requesterRole = 'ALUMNI';
     else if (hasAnyRole(session, PERMISSIONS.PERSURATAN_MANAGE)) requesterRole = 'ADMIN';
 
+    const isPrivilegedAdmin = hasAnyRole(session, [
+      ...PERMISSIONS.PERSURATAN_MANAGE,
+      'SUPERADMIN',
+    ]);
+
+    if (!isPrivilegedAdmin) {
+      const allowedCategories = new Set<string>();
+      if (session.roles.includes('SISWA')) {
+        for (const cat of SELF_SERVICE_ALLOWED_CATEGORIES.SISWA) allowedCategories.add(cat);
+      }
+      if (session.roles.includes('ORANG_TUA')) {
+        for (const cat of SELF_SERVICE_ALLOWED_CATEGORIES.ORANG_TUA) allowedCategories.add(cat);
+      }
+      if (hasAnyRole(session, PERMISSIONS.GTK_PERSONAL_VIEW)) {
+        for (const cat of SELF_SERVICE_ALLOWED_CATEGORIES.GTK) allowedCategories.add(cat);
+      }
+
+      if (allowedCategories.size === 0 || !allowedCategories.has(parsed.data.category)) {
+        return NextResponse.json(
+          { error: 'Kategori surat yang dipilih tidak tersedia untuk peran akun Anda.' },
+          { status: 403 }
+        );
+      }
+    }
+
     let targetStudentId = parsed.data.student_id?.trim() || null;
     let targetTeacherId = parsed.data.teacher_id?.trim() || null;
+
+    if (!isPrivilegedAdmin) {
+      const allowedStudentIds = new Set<string>();
+      if (identity.student?.id) allowedStudentIds.add(String(identity.student.id));
+      for (const child of identity.children) {
+        if (child.id) allowedStudentIds.add(String(child.id));
+      }
+      const allowedTeacherId = identity.teacher?.id ? String(identity.teacher.id) : null;
+
+      if (targetStudentId && !allowedStudentIds.has(targetStudentId)) {
+        return NextResponse.json(
+          { error: 'Anda tidak berhak mengajukan surat atas nama siswa tersebut.' },
+          { status: 403 }
+        );
+      }
+      if (targetTeacherId && targetTeacherId !== allowedTeacherId) {
+        return NextResponse.json(
+          { error: 'Anda tidak berhak mengajukan surat atas nama GTK tersebut.' },
+          { status: 403 }
+        );
+      }
+    }
 
     if (!targetStudentId && identity.student?.id) {
       targetStudentId = String(identity.student.id);

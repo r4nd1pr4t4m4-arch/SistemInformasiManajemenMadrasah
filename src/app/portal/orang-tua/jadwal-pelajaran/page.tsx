@@ -1,6 +1,16 @@
+import { redirect } from 'next/navigation';
 import { PersonalWorkspace } from '@/components/portal/personal/personal-workspace';
+import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 
-export default function OrtuJadwalPelajaranPage() {
+export default async function OrtuJadwalPelajaranPage() {
+  const session = await getCurrentUserWithRoles();
+  if (!session) {
+    redirect('/login?next=/portal/orang-tua/jadwal-pelajaran');
+  }
+  if (!hasAnyRole(session, ['ORANG_TUA'])) {
+    redirect('/portal');
+  }
+
   return (
     <PersonalWorkspace
       scope="orang-tua"

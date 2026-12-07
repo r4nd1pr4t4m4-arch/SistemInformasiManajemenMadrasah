@@ -2,12 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   AlertCircle,
   CheckCircle2,
   FileCheck2,
   Loader2,
+  LogIn,
   RefreshCw,
+  ShieldAlert,
   Trash2,
   UserCheck,
   X,
@@ -42,13 +45,24 @@ import type { BiodataReviewItem } from '@/components/sdm/biodata-reviews/types';
 
 export type { BiodataDokumenSection };
 
+class ApiAuthError extends Error {
+  status: 401 | 403;
+  constructor(status: 401 | 403, message: string) {
+    super(message);
+    this.name = 'ApiAuthError';
+    this.status = status;
+  }
+}
+
 export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSection }) {
   const tab = section;
+  const pathname = usePathname() || `/portal/siswa/biodata-dokumen/${section}`;
   const { hasPermission } = usePortalSession();
   const canManage = hasPermission(PERMISSIONS.SISWA_BIODATA_MANAGE);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<'UNAUTHENTICATED' | 'FORBIDDEN' | null>(null);
   const [savingBiodata, setSavingBiodata] = useState(false);
   const [uploadingType, setUploadingType] = useState<string | null>(null);
   const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
@@ -62,6 +76,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
   const [studentId, setStudentId] = useState<string | null>(null);
   const [studentRecord, setStudentRecord] = useState<StudentCardData | null>(null);
   const [biodata, setBiodata] = useState<BiodataFormState>(EMPTY_BIODATA);
+  const [savedBiodata, setSavedBiodata] = useState<BiodataFormState>(EMPTY_BIODATA);
   const [isCustomChildOrder, setIsCustomChildOrder] = useState(false);
   const [isCustomSiblingsCount, setIsCustomSiblingsCount] = useState(false);
   const [documents, setDocuments] = useState<StudentDocument[]>([]);
@@ -72,7 +87,12 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const deleteModalRef = useRef<HTMLDivElement | null>(null);
+  const deleteBackdropDownRef = useRef(false);
+  const savingBiodataRef = useRef(false);
+  const uploadingRef = useRef(false);
+  const deletingDocRef = useRef(false);
 
   useFocusTrap(deleteModalRef, Boolean(deleteTargetDoc));
 
@@ -86,34 +106,76 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
     }, 5000);
   }, []);
 
+  const handleAuthResponseStatus = useCallback(
+    (status: number, fallbackMessage?: string): boolean => {
+      if (status === 401) {
+        setAuthError('UNAUTHENTICATED');
+        setDeleteTargetDoc(null);
+        showToast(
+          'err',
+          fallbackMessage || 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+        );
+        return true;
+      }
+      if (status === 403) {
+        showToast(
+          'err',
+          fallbackMessage || 'Anda tidak memiliki hak akses untuk melakukan aksi ini.'
+        );
+        return true;
+      }
+      return false;
+    },
+    [showToast]
+  );
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
+      loadAbortRef.current?.abort();
     };
   }, []);
 
   useEffect(() => {
     if (!deleteTargetDoc) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deletingDocId) {
+      if (e.key === 'Escape' && !deletingDocRef.current) {
         setDeleteTargetDoc(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [deleteTargetDoc, deletingDocId]);
+  }, [deleteTargetDoc]);
 
-  const fetchBiodataPayload = useCallback(async (targetStudentId?: string) => {
-    const qs = targetStudentId ? `?studentId=${encodeURIComponent(targetStudentId)}` : '';
-    const res = await fetch(`/api/siswa/biodata-dokumen${qs}`, { cache: 'no-store' });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data) {
-      throw new Error(data?.error || 'Gagal memuat biodata & dokumen.');
-    }
-    return data;
-  }, []);
+  const fetchBiodataPayload = useCallback(
+    async (targetStudentId?: string, signal?: AbortSignal) => {
+      const qs = targetStudentId ? `?studentId=${encodeURIComponent(targetStudentId)}` : '';
+      const res = await fetch(`/api/siswa/biodata-dokumen${qs}`, {
+        cache: 'no-store',
+        signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        throw new ApiAuthError(
+          401,
+          data?.error || 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+        );
+      }
+      if (res.status === 403) {
+        throw new ApiAuthError(
+          403,
+          data?.error || 'Anda tidak memiliki izin mengakses halaman biodata siswa ini.'
+        );
+      }
+      if (!res.ok || !data) {
+        throw new Error(data?.error || 'Gagal memuat biodata & dokumen.');
+      }
+      return data;
+    },
+    []
+  );
 
   const applyBiodataPayload = useCallback(
     (data: Awaited<ReturnType<typeof fetchBiodataPayload>>) => {
@@ -135,14 +197,17 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
           Boolean(mapped.siblings_count && !COUNT_OPTIONS_1_TO_12.includes(mapped.siblings_count))
         );
         setBiodata(mapped);
+        setSavedBiodata(mapped);
       } else {
         setStudentId(null);
         setStudentRecord(null);
-        setBiodata({
+        const emptyMapped: BiodataFormState = {
           ...EMPTY_BIODATA,
           full_name: data.profile?.full_name || '',
           email: data.profile?.email || '',
-        });
+        };
+        setBiodata(emptyMapped);
+        setSavedBiodata(emptyMapped);
       }
 
       const docs: StudentDocument[] = data.documents || [];
@@ -153,26 +218,40 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
       }
       setDocNumbers(numbersMap);
       setOtherTitle('');
+      setAuthError(null);
       setLoadError(null);
     },
     []
   );
 
-  const loadData = useCallback(
-    async (targetStudentId?: string, mode: 'initial' | 'refresh' = 'refresh') => {
-      const seq = ++requestSeqRef.current;
-      if (mode === 'refresh') setRefreshing(true);
+  const executeLoad = useCallback(
+    async (
+      targetStudentId: string | undefined,
+      mode: 'initial' | 'refresh',
+      controller: AbortController,
+      seq: number
+    ) => {
       try {
-        const data = await fetchBiodataPayload(targetStudentId);
-        if (seq !== requestSeqRef.current) return;
+        const data = await fetchBiodataPayload(targetStudentId, controller.signal);
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         applyBiodataPayload(data);
       } catch (e) {
-        if (seq !== requestSeqRef.current) return;
+        if ((e as Error)?.name === 'AbortError') return;
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        if (e instanceof ApiAuthError) {
+          setAuthError(e.status === 401 ? 'UNAUTHENTICATED' : 'FORBIDDEN');
+          setLoadError(e.message);
+          return;
+        }
         const errMsg = e instanceof Error ? e.message : 'Gagal memuat biodata & dokumen.';
-        if (mode === 'initial' || loadError) {
+        if (mode === 'initial') {
           setLoadError(errMsg);
         } else {
-          showToast('err', errMsg);
+          setLoadError((prev) => {
+            if (prev) return errMsg;
+            showToast('err', errMsg);
+            return prev;
+          });
         }
       } finally {
         if (seq === requestSeqRef.current) {
@@ -181,7 +260,20 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
         }
       }
     },
-    [applyBiodataPayload, fetchBiodataPayload, loadError, showToast]
+    [applyBiodataPayload, fetchBiodataPayload, showToast]
+  );
+
+  const loadData = useCallback(
+    async (targetStudentId?: string, mode: 'initial' | 'refresh' = 'refresh') => {
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+      const seq = ++requestSeqRef.current;
+
+      if (mode === 'refresh') setRefreshing(true);
+      await executeLoad(targetStudentId, mode, controller, seq);
+    },
+    [executeLoad]
   );
 
   const unsentSession = useUnsentReviewSession({
@@ -196,32 +288,20 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
   });
 
   useEffect(() => {
-    let cancelled = false;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const seq = ++requestSeqRef.current;
     const initialStudentId =
       typeof window !== 'undefined'
         ? new URLSearchParams(window.location.search).get('studentId') || undefined
         : undefined;
-    (async () => {
-      try {
-        const data = await fetchBiodataPayload(initialStudentId);
-        if (!cancelled && seq === requestSeqRef.current) {
-          applyBiodataPayload(data);
-        }
-      } catch (e) {
-        if (!cancelled && seq === requestSeqRef.current) {
-          setLoadError(e instanceof Error ? e.message : 'Gagal memuat biodata & dokumen.');
-        }
-      } finally {
-        if (!cancelled && seq === requestSeqRef.current) {
-          setLoading(false);
-        }
-      }
-    })();
+
+    void executeLoad(initialStudentId, 'initial', controller, seq);
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [applyBiodataPayload, fetchBiodataPayload]);
+  }, [executeLoad]);
 
   const docByType = useMemo(() => {
     const map = new Map<string, StudentDocument>();
@@ -268,23 +348,85 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
     return Math.round((filled / keys.length) * 100);
   }, [biodata]);
 
+  const isDirty = useMemo(
+    () =>
+      (Object.keys(EMPTY_BIODATA) as Array<keyof BiodataFormState>).some(
+        (key) => biodata[key] !== savedBiodata[key]
+      ),
+    [biodata, savedBiodata]
+  );
+
   async function handleSaveBiodata(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (savingBiodata) return;
+    if (savingBiodataRef.current) return;
+    if (!canManage) {
+      showToast('err', 'Anda tidak memiliki hak akses untuk mengubah biodata siswa.');
+      return;
+    }
 
     if (isOfficialEditor && biodata.full_name.trim().length < 2) {
       showToast('err', 'Nama lengkap siswa minimal 2 karakter.');
       return;
     }
-    if (biodata.nik && biodata.nik.length !== 16) {
-      showToast('err', 'NIK Siswa harus terdiri dari tepat 16 digit angka.');
+
+    const exact16Checks: Array<[string, string]> = [
+      [biodata.nik, 'NIK Siswa'],
+      [biodata.kk_number, 'Nomor Kartu Keluarga (KK)'],
+      [biodata.father_nik, 'NIK Ayah'],
+      [biodata.mother_nik, 'NIK Ibu'],
+      [biodata.guardian_nik, 'NIK Wali'],
+    ];
+    for (const [val, label] of exact16Checks) {
+      if (val && val.length !== 16) {
+        showToast('err', `${label} harus terdiri dari tepat 16 digit angka.`);
+        return;
+      }
+    }
+
+    if (biodata.postal_code && biodata.postal_code.length !== 5) {
+      showToast('err', 'Kode pos harus terdiri dari tepat 5 digit angka.');
       return;
     }
-    if (biodata.kk_number && biodata.kk_number.length !== 16) {
-      showToast('err', 'Nomor Kartu Keluarga (KK) harus terdiri dari tepat 16 digit angka.');
+    if (biodata.previous_school_npsn && biodata.previous_school_npsn.length !== 8) {
+      showToast('err', 'NPSN asal sekolah harus terdiri dari tepat 8 digit angka.');
+      return;
+    }
+    if (biodata.birth_date) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      if (biodata.birth_date > todayIso) {
+        showToast('err', 'Tanggal lahir tidak boleh melebihi tanggal hari ini.');
+        return;
+      }
+    }
+
+    const parsedChildOrder = biodata.child_order ? Number(biodata.child_order) : null;
+    const parsedSiblingsCount = biodata.siblings_count ? Number(biodata.siblings_count) : null;
+    if (
+      parsedChildOrder !== null &&
+      (!Number.isInteger(parsedChildOrder) || parsedChildOrder < 1 || parsedChildOrder > 99)
+    ) {
+      showToast('err', 'Urutan "Anak Ke-" harus berupa angka bulat antara 1 sampai 99.');
+      return;
+    }
+    if (
+      parsedSiblingsCount !== null &&
+      (!Number.isInteger(parsedSiblingsCount) ||
+        parsedSiblingsCount < 1 ||
+        parsedSiblingsCount > 99)
+    ) {
+      showToast('err', 'Jumlah Saudara harus berupa angka bulat antara 1 sampai 99.');
+      return;
+    }
+    if (
+      parsedChildOrder !== null &&
+      parsedSiblingsCount !== null &&
+      parsedChildOrder > parsedSiblingsCount
+    ) {
+      showToast('err', 'Urutan "Anak Ke-" tidak boleh lebih besar dari Jumlah Saudara.');
       return;
     }
 
+    savingBiodataRef.current = true;
     setSavingBiodata(true);
     setMessage(null);
     try {
@@ -295,23 +437,29 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
           student_id: studentId,
           ...biodata,
           full_name: biodata.full_name.trim(),
-          child_order: biodata.child_order ? Number(biodata.child_order) : null,
-          siblings_count: biodata.siblings_count ? Number(biodata.siblings_count) : null,
+          child_order: parsedChildOrder,
+          siblings_count: parsedSiblingsCount,
         }),
       });
       const data = await res.json().catch(() => null);
+      if (handleAuthResponseStatus(res.status, data?.error)) return;
       if (!res.ok || !data) throw new Error(data?.error || 'Gagal menyimpan biodata.');
       showToast('ok', 'Biodata lengkap siswa berhasil disimpan.');
       await loadData(data.student?.id || studentId || undefined, 'refresh');
     } catch (e) {
       showToast('err', (e as Error).message);
     } finally {
+      savingBiodataRef.current = false;
       setSavingBiodata(false);
     }
   }
 
   async function handleUploadDocument(docType: DocumentType, file: File) {
-    if (uploadingType !== null) return;
+    if (uploadingRef.current) return;
+    if (!canManage) {
+      showToast('err', 'Anda tidak memiliki hak akses untuk mengunggah dokumen.');
+      return;
+    }
     if (!studentId) {
       showToast(
         'err',
@@ -336,6 +484,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
       return;
     }
 
+    uploadingRef.current = true;
     setUploadingType(docType);
     setMessage(null);
     try {
@@ -348,6 +497,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
         body: formData,
       });
       const uploadData = await uploadRes.json().catch(() => null);
+      if (handleAuthResponseStatus(uploadRes.status, uploadData?.error)) return;
       if (!uploadRes.ok || !uploadData) throw new Error(uploadData?.error || 'Gagal mengunggah file.');
 
       const saveRes = await fetch('/api/siswa/biodata-dokumen', {
@@ -366,6 +516,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
         }),
       });
       const saveData = await saveRes.json().catch(() => null);
+      if (handleAuthResponseStatus(saveRes.status, saveData?.error)) return;
       if (!saveRes.ok || !saveData) {
         throw new Error(saveData?.error || 'Gagal menyimpan metadata dokumen.');
       }
@@ -376,13 +527,20 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
     } catch (e) {
       showToast('err', (e as Error).message);
     } finally {
+      uploadingRef.current = false;
       setUploadingType(null);
     }
   }
 
   async function confirmDeleteDocument() {
-    if (!deleteTargetDoc || deletingDocId !== null) return;
+    if (!deleteTargetDoc || deletingDocRef.current) return;
+    if (!canManage) {
+      showToast('err', 'Anda tidak memiliki hak akses untuk menghapus dokumen.');
+      setDeleteTargetDoc(null);
+      return;
+    }
     const doc = deleteTargetDoc;
+    deletingDocRef.current = true;
     setDeletingDocId(doc.id);
     setMessage(null);
     try {
@@ -390,6 +548,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
         method: 'DELETE',
       });
       const data = await res.json().catch(() => null);
+      if (handleAuthResponseStatus(res.status, data?.error)) return;
       if (!res.ok || !data) throw new Error(data?.error || 'Gagal menghapus dokumen.');
       setDeleteTargetDoc(null);
       showToast('ok', `Dokumen "${doc.document_title || doc.file_name}" berhasil dihapus.`);
@@ -397,6 +556,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
     } catch (e) {
       showToast('err', (e as Error).message);
     } finally {
+      deletingDocRef.current = false;
       setDeletingDocId(null);
     }
   }
@@ -423,6 +583,60 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
     );
   }
 
+  if (authError === 'UNAUTHENTICATED') {
+    return (
+      <div
+        role="alert"
+        className="max-w-2xl mx-auto glass-card rounded-3xl p-7 sm:p-10 text-center space-y-4 border border-amber-200/80"
+      >
+        <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <h1 className="text-base sm:text-lg font-bold text-slate-900">
+            Sesi Login Anda Telah Berakhir
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 break-words">
+            {loadError ||
+              'Demi keamanan data pribadi, silakan masuk kembali untuk melanjutkan.'}
+          </p>
+        </div>
+        <Link
+          href={`/login?next=${encodeURIComponent(pathname)}`}
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[42px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+        >
+          <LogIn className="w-4 h-4 shrink-0" />
+          <span>Masuk Kembali</span>
+        </Link>
+      </div>
+    );
+  }
+
+  if (authError === 'FORBIDDEN') {
+    return (
+      <div
+        role="alert"
+        className="max-w-2xl mx-auto glass-card rounded-3xl p-7 sm:p-10 text-center space-y-4 border border-rose-200/80"
+      >
+        <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <h1 className="text-base sm:text-lg font-bold text-slate-900">Akses Tidak Diizinkan</h1>
+          <p className="text-xs sm:text-sm text-slate-600 break-words">
+            {loadError || 'Akun Anda tidak memiliki izin untuk mengakses Biodata Siswa ini.'}
+          </p>
+        </div>
+        <Link
+          href="/portal"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[42px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/40"
+        >
+          <span>Kembali ke Beranda Portal</span>
+        </Link>
+      </div>
+    );
+  }
+
   if (loadError) {
     return (
       <div
@@ -442,7 +656,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
           type="button"
           onClick={() => void loadData(selectedStudentId || undefined, 'refresh')}
           disabled={refreshing}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition disabled:opacity-60"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[42px] rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
         >
           <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           <span>{refreshing ? 'Memuat Ulang...' : 'Coba Muat Ulang'}</span>
@@ -452,7 +666,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
   }
 
   return (
-    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 pb-8">
+    <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 pb-8 overflow-x-clip">
       {/* Header & Navigasi Workspace */}
       <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -507,11 +721,11 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
               type="button"
               onClick={() => void loadData(selectedStudentId || undefined, 'refresh')}
               disabled={refreshing || savingBiodata}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               title="Segarkan data biodata & dokumen"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>Segarkan</span>
+              <span>{refreshing ? 'Menyegarkan...' : 'Segarkan'}</span>
             </button>
           </div>
         </div>
@@ -530,7 +744,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
             }
             role="tab"
             aria-selected={tab === 'biodata'}
-            className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+            className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
               tab === 'biodata'
                 ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
                 : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40'
@@ -547,7 +761,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
             }
             role="tab"
             aria-selected={tab === 'dokumen'}
-            className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+            className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
               tab === 'dokumen'
                 ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
                 : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40'
@@ -583,7 +797,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
           <button
             type="button"
             onClick={() => setMessage(null)}
-            className="p-1 rounded-lg hover:bg-black/5 text-slate-500 shrink-0"
+            className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 text-slate-500 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
             aria-label="Tutup notifikasi"
           >
             <X className="w-3.5 h-3.5" />
@@ -665,6 +879,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
             isOfficialEditor={isOfficialEditor}
             savingBiodata={savingBiodata}
             refreshing={refreshing}
+            isDirty={isDirty}
             isCustomChildOrder={isCustomChildOrder}
             setIsCustomChildOrder={setIsCustomChildOrder}
             isCustomSiblingsCount={isCustomSiblingsCount}
@@ -710,18 +925,26 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
           role="dialog"
           aria-modal="true"
           aria-labelledby="modal-delete-doc-title"
+          onMouseDown={(e) => {
+            deleteBackdropDownRef.current = e.target === e.currentTarget;
+          }}
           onClick={(e) => {
-            if (e.target === e.currentTarget && !deletingDocId) {
+            if (
+              e.target === e.currentTarget &&
+              deleteBackdropDownRef.current &&
+              !deletingDocRef.current
+            ) {
               setDeleteTargetDoc(null);
             }
+            deleteBackdropDownRef.current = false;
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
         >
           <div
             ref={deleteModalRef}
-            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
+            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
           >
-            <div className="flex items-start gap-3">
+            <div className="overflow-y-auto px-5 py-5 flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
                 <Trash2 className="w-5 h-5" />
               </div>
@@ -739,12 +962,12 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
               </div>
             </div>
 
-            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-3 border-t border-slate-200">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 shrink-0">
               <button
                 type="button"
                 disabled={Boolean(deletingDocId)}
                 onClick={() => setDeleteTargetDoc(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-200/80 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
               >
                 Batal
               </button>
@@ -752,7 +975,7 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
                 type="button"
                 disabled={Boolean(deletingDocId)}
                 onClick={() => void confirmDeleteDocument()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
               >
                 {deletingDocId ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -78,6 +78,7 @@ export function PersonalWorkspace({
   const pathname = usePathname();
   const { user: sessionUser, roles: sessionRoles, loading: sessionLoading } = usePortalSession();
   const [data, setData] = useState<PersonalPayload | null>(null);
+  const [cachedChildren, setCachedChildren] = useState<PersonalPayload['children']>([]);
   const [selectedChildId, setSelectedChildId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +90,7 @@ export function PersonalWorkspace({
   const [activeSlip, setActiveSlip] = useState<SavingsSlipData | null>(null);
   const [activeSppSlip, setActiveSppSlip] = useState<SppSlipData | null>(null);
   const [activeHonorSlip, setActiveHonorSlip] = useState<HonorariumSlipData | null>(null);
+  const requestSeqRef = useRef(0);
 
   const sessionUserId = sessionUser?.userId ?? null;
   const isClientScopeAuthorized =
@@ -125,6 +127,7 @@ export function PersonalWorkspace({
     }
 
     const controller = new AbortController();
+    const seq = ++requestSeqRef.current;
 
     const params = new URLSearchParams({ scope, section });
     if (selectedChildId) params.set('student_id', selectedChildId);
@@ -145,12 +148,17 @@ export function PersonalWorkspace({
         return json as PersonalPayload;
       })
       .then((json) => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         setData(json);
+        if (Array.isArray(json.children)) {
+          setCachedChildren(json.children);
+        }
         setError(null);
         setErrorStatus(null);
       })
       .catch((err) => {
         if ((err as { name?: string })?.name === 'AbortError') return;
+        if (seq !== requestSeqRef.current) return;
         const status =
           typeof (err as { status?: unknown })?.status === 'number'
             ? (err as { status: number }).status
@@ -158,6 +166,7 @@ export function PersonalWorkspace({
         if (status === 401) {
           clearPortalSessionCache();
           setData(null);
+          setCachedChildren([]);
         } else if (status === 403) {
           setData(null);
         }
@@ -165,7 +174,9 @@ export function PersonalWorkspace({
         setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted && seq === requestSeqRef.current) {
+          setLoading(false);
+        }
       });
 
     return () => {
@@ -182,7 +193,7 @@ export function PersonalWorkspace({
   ]);
 
   const sectionResetKey = `${scope}-${section}-${selectedChildId || data?.student?.id || 'default'}`;
-  const childrenList = Array.isArray(data?.children) ? data.children : [];
+  const childrenList = Array.isArray(data?.children) ? data.children : cachedChildren;
   const isUnauthenticated = !sessionLoading && !sessionUserId;
   const effectiveError = isUnauthenticated
     ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
@@ -289,7 +300,7 @@ export function PersonalWorkspace({
               setReloadTick((t) => t + 1);
             }}
             disabled={loading}
-            className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xs font-semibold text-slate-700 transition disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xs font-semibold text-slate-700 transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>{isRefreshing ? 'Menyegarkan...' : 'Segarkan'}</span>

@@ -28,6 +28,7 @@ interface BiodataFormSectionProps {
   isOfficialEditor: boolean;
   savingBiodata: boolean;
   refreshing: boolean;
+  isDirty?: boolean;
   isCustomChildOrder: boolean;
   setIsCustomChildOrder: Dispatch<SetStateAction<boolean>>;
   isCustomSiblingsCount: boolean;
@@ -53,6 +54,7 @@ export function BiodataFormSection({
   isOfficialEditor,
   savingBiodata,
   refreshing,
+  isDirty = false,
   isCustomChildOrder,
   setIsCustomChildOrder,
   isCustomSiblingsCount,
@@ -110,7 +112,7 @@ export function BiodataFormSection({
           <a
             key={navItem.href}
             href={navItem.href}
-            className="shrink-0 px-3 py-1.5 rounded-xl bg-white/90 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[11px] font-semibold text-slate-700 hover:text-emerald-800 transition"
+            className="shrink-0 inline-flex items-center min-h-[36px] px-3 py-1.5 rounded-xl bg-white/90 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[11px] font-semibold text-slate-700 hover:text-emerald-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             {navItem.label}
           </a>
@@ -790,11 +792,16 @@ export function BiodataFormSection({
       </fieldset>
 
       {canManage && (
-        <div className="flex justify-end">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2.5">
+          {isDirty && (
+            <span className="inline-flex items-center justify-center sm:justify-start gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800">
+              Ada perubahan belum disimpan
+            </span>
+          )}
           <button
             type="submit"
             disabled={savingBiodata || refreshing}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 shadow-sm transition disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 shadow-sm transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             {savingBiodata ? (
               <Loader2 className="w-4 h-4 animate-spin" />

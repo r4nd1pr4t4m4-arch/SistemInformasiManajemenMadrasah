@@ -1,12 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Banknote,
   Calendar,
   CheckCircle2,
   Loader2,
+  LogIn,
   Plus,
   RefreshCw,
   Target,
@@ -43,6 +46,7 @@ export function TabunganPersonalEnrichmentPanel({
   account: PersonalPayload['savingsAccounts'][number];
   scope: PersonalScope;
 }) {
+  const pathname = usePathname() || `/portal/${scope}/tabungan`;
   const todayIso = useMemo(() => getTodayWibIsoDate(), []);
   const accountBalance = Math.max(0, Number(account.balance) || 0);
   const maxWithdrawMultiple = Math.floor(accountBalance / 1000) * 1000;
@@ -52,12 +56,17 @@ export function TabunganPersonalEnrichmentPanel({
   const [wReqs, setWReqs] = useState<WithdrawalReqRow[]>([]);
   const [loadingEnrichment, setLoadingEnrichment] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [authExpired, setAuthExpired] = useState(false);
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(false);
   const [autoSaveAmount, setAutoSaveAmount] = useState(100000);
   const [busy, setBusy] = useState(false);
   const [deletingGoalId, setDeletingGoalId] = useState<string | null>(null);
   const [confirmDeleteGoalId, setConfirmDeleteGoalId] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+  const busyRef = useRef(false);
 
   const [goalForm, setGoalForm] = useState({ title: '', target_amount: 500000, target_date: '' });
   const [showGoalForm, setShowGoalForm] = useState(false);
@@ -69,22 +78,22 @@ export function TabunganPersonalEnrichmentPanel({
     notes: '',
   });
 
-  const loadEnrichment = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoadError(null);
+  const executeLoadEnrichment = useCallback(
+    async (controller: AbortController, seq: number) => {
       try {
         const res = await fetch(
           `/api/keuangan/tabungan/enrichment?accountId=${encodeURIComponent(account.id)}`,
           {
             cache: 'no-store',
-            signal,
+            signal: controller.signal,
           }
         );
         const data = await res.json().catch(() => ({}));
-        if (signal?.aborted) return;
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         if (!res.ok) {
           if (res.status === 401) {
             clearPortalSessionCache();
+            setAuthExpired(true);
             setLoadError('Sesi login Anda telah berakhir. Silakan masuk kembali.');
           } else {
             setLoadError(data?.error || 'Gagal memuat target tabungan & rencana penarikan.');
@@ -97,30 +106,42 @@ export function TabunganPersonalEnrichmentPanel({
           setAutoSaveEnabled(Boolean(data.accountMeta.auto_save_from_honorarium));
           setAutoSaveAmount(Number(data.accountMeta.auto_save_amount || 100000));
         }
+        setAuthExpired(false);
+        setLoadError(null);
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         setLoadError('Gagal terhubung ke server untuk memuat target tabungan.');
       } finally {
-        if (!signal?.aborted) setLoadingEnrichment(false);
+        if (seq === loadSeqRef.current) setLoadingEnrichment(false);
       }
     },
     [account.id]
   );
 
-  useEffect(() => {
+  const loadEnrichment = useCallback(async () => {
+    loadAbortRef.current?.abort();
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void loadEnrichment(controller.signal);
-    }, 0);
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+    setLoadError(null);
+    await executeLoadEnrichment(controller, seq);
+  }, [executeLoadEnrichment]);
+
+  useEffect(() => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+    void executeLoadEnrichment(controller, seq);
     return () => {
-      window.clearTimeout(timer);
       controller.abort();
     };
-  }, [loadEnrichment]);
+  }, [executeLoadEnrichment]);
 
   async function handleAddGoal(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busyRef.current) return;
     const trimmedTitle = goalForm.title.trim();
     const numericTarget = Math.round(Number(goalForm.target_amount) || 0);
     if (trimmedTitle.length < 2) {
@@ -131,6 +152,7 @@ export function TabunganPersonalEnrichmentPanel({
       setMsg({ type: 'err', text: 'Target nominal minimal Rp 1.000.' });
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setMsg(null);
     try {
@@ -147,7 +169,10 @@ export function TabunganPersonalEnrichmentPanel({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401) clearPortalSessionCache();
+        if (res.status === 401) {
+          clearPortalSessionCache();
+          setAuthExpired(true);
+        }
         setMsg({
           type: 'err',
           text:
@@ -164,12 +189,14 @@ export function TabunganPersonalEnrichmentPanel({
     } catch {
       setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menyimpan target tabungan.' });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleDeleteGoal(goalId: string) {
-    if (deletingGoalId || busy) return;
+    if (deletingGoalId || busyRef.current) return;
+    busyRef.current = true;
     setDeletingGoalId(goalId);
     setMsg(null);
     try {
@@ -180,7 +207,10 @@ export function TabunganPersonalEnrichmentPanel({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401) clearPortalSessionCache();
+        if (res.status === 401) {
+          clearPortalSessionCache();
+          setAuthExpired(true);
+        }
         setMsg({
           type: 'err',
           text:
@@ -196,13 +226,14 @@ export function TabunganPersonalEnrichmentPanel({
     } catch {
       setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menghapus target.' });
     } finally {
+      busyRef.current = false;
       setDeletingGoalId(null);
     }
   }
 
   async function handleSubmitWithdraw(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busyRef.current) return;
     const requestedAmount = Math.round(Number(withdrawForm.requested_amount) || 0);
     if (requestedAmount < 1000 || requestedAmount % 1000 !== 0) {
       setMsg({ type: 'err', text: 'Nominal penarikan harus minimal Rp 1.000 dan kelipatan Rp 1.000.' });
@@ -216,6 +247,7 @@ export function TabunganPersonalEnrichmentPanel({
       setMsg({ type: 'err', text: 'Tanggal rencana penarikan tidak boleh lebih awal dari hari ini.' });
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setMsg(null);
     try {
@@ -232,7 +264,10 @@ export function TabunganPersonalEnrichmentPanel({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401) clearPortalSessionCache();
+        if (res.status === 401) {
+          clearPortalSessionCache();
+          setAuthExpired(true);
+        }
         setMsg({
           type: 'err',
           text:
@@ -256,12 +291,14 @@ export function TabunganPersonalEnrichmentPanel({
     } catch {
       setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat mengirim pengajuan penarikan.' });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleSaveAutoSave() {
-    if (busy || scope !== 'gtk') return;
+    if (busyRef.current || scope !== 'gtk') return;
+    busyRef.current = true;
     setBusy(true);
     setMsg(null);
     try {
@@ -277,7 +314,10 @@ export function TabunganPersonalEnrichmentPanel({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401) clearPortalSessionCache();
+        if (res.status === 401) {
+          clearPortalSessionCache();
+          setAuthExpired(true);
+        }
         setMsg({
           type: 'err',
           text:
@@ -291,6 +331,7 @@ export function TabunganPersonalEnrichmentPanel({
     } catch {
       setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menyimpan pengaturan.' });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -525,8 +566,15 @@ export function TabunganPersonalEnrichmentPanel({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => setShowWithdrawForm(false)}
-                className="min-h-[42px] sm:min-h-[38px] px-4 py-2 rounded-xl border border-amber-200 bg-white hover:bg-amber-50 text-xs font-semibold text-amber-900 transition"
+                onClick={() => {
+                  setShowWithdrawForm(false);
+                  setWithdrawForm({
+                    requested_amount: defaultWithdrawAmount >= 1000 ? defaultWithdrawAmount : 1000,
+                    planned_date: todayIso,
+                    notes: '',
+                  });
+                }}
+                className="min-h-[42px] sm:min-h-[38px] px-4 py-2 rounded-xl border border-amber-200 bg-white hover:bg-amber-50 text-xs font-semibold text-amber-900 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40"
               >
                 Batal
               </button>
@@ -563,16 +611,26 @@ export function TabunganPersonalEnrichmentPanel({
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span className="break-words">{loadError}</span>
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setLoadingEnrichment(true);
-                void loadEnrichment();
-              }}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition shrink-0"
-            >
-              <RefreshCw className="w-3 h-3" /> Coba Lagi
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {authExpired && (
+                <Link
+                  href={`/login?next=${encodeURIComponent(pathname)}`}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-700 text-white font-semibold hover:bg-rose-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
+                >
+                  <LogIn className="w-3 h-3" /> Masuk Kembali
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setLoadingEnrichment(true);
+                  void loadEnrichment();
+                }}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
+              >
+                <RefreshCw className="w-3 h-3" /> Coba Lagi
+              </button>
+            </div>
           </div>
         )}
 
