@@ -63,6 +63,8 @@ export function GtkBiodataSection({
   );
 
   const gtkNikInvalid = gtkForm.nik.length > 0 && gtkForm.nik.length !== NIK_MAX;
+  const fieldsDisabled = readOnly || savingGtk;
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   return (
     <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm p-4 sm:p-6 space-y-4 min-w-0">
@@ -158,7 +160,7 @@ export function GtkBiodataSection({
             </div>
             <input
               id="gtk-nik"
-              disabled={readOnly}
+              disabled={fieldsDisabled}
               inputMode="numeric"
               value={gtkForm.nik}
               maxLength={NIK_MAX}
@@ -188,7 +190,7 @@ export function GtkBiodataSection({
             </label>
             <select
               id="gtk-gender"
-              disabled={readOnly}
+              disabled={fieldsDisabled}
               value={gtkForm.gender}
               onChange={(e) => {
                 const val = e.target.value;
@@ -213,7 +215,7 @@ export function GtkBiodataSection({
             </label>
             <input
               id="gtk-birth-place"
-              disabled={readOnly}
+              disabled={fieldsDisabled}
               value={gtkForm.birth_place}
               onChange={(e) => {
                 const val = e.target.value;
@@ -235,8 +237,9 @@ export function GtkBiodataSection({
             </label>
             <input
               id="gtk-birth-date"
-              disabled={readOnly}
+              disabled={fieldsDisabled}
               type="date"
+              max={todayIso}
               value={gtkForm.birth_date}
               onChange={(e) => {
                 const val = e.target.value;
@@ -258,7 +261,7 @@ export function GtkBiodataSection({
             </label>
             <input
               id="gtk-education-level"
-              disabled={readOnly}
+              disabled={fieldsDisabled}
               value={gtkForm.education_level}
               onChange={(e) => {
                 const val = e.target.value;
@@ -281,7 +284,7 @@ export function GtkBiodataSection({
             </label>
             <input
               id="gtk-major"
-              disabled={readOnly}
+              disabled={fieldsDisabled}
               value={gtkForm.major}
               onChange={(e) => {
                 const val = e.target.value;
@@ -304,7 +307,7 @@ export function GtkBiodataSection({
             </label>
             <input
               id="gtk-last-campus"
-              disabled={readOnly}
+              disabled={fieldsDisabled}
               value={gtkForm.last_campus}
               onChange={(e) => {
                 const val = e.target.value;
@@ -327,7 +330,7 @@ export function GtkBiodataSection({
             </label>
             <input
               id="gtk-graduation-year"
-              disabled={readOnly}
+              disabled={fieldsDisabled}
               type="number"
               min={1950}
               max={2100}
@@ -424,7 +427,7 @@ export function GtkBiodataSection({
                 </label>
                 <input
                   id="gtk-thesis-title"
-                  disabled={readOnly}
+                  disabled={fieldsDisabled}
                   type="text"
                   value={gtkForm.thesis_title}
                   onChange={(e) => {
@@ -448,7 +451,7 @@ export function GtkBiodataSection({
                 </label>
                 <textarea
                   id="gtk-thesis-abstract"
-                  disabled={readOnly}
+                  disabled={fieldsDisabled}
                   rows={4}
                   value={gtkForm.thesis_abstract}
                   onChange={(e) => {
@@ -472,7 +475,7 @@ export function GtkBiodataSection({
                 </label>
                 <input
                   id="gtk-thesis-keywords"
-                  disabled={readOnly}
+                  disabled={fieldsDisabled}
                   type="text"
                   value={gtkForm.thesis_keywords}
                   onChange={(e) => {
@@ -499,7 +502,7 @@ export function GtkBiodataSection({
                 </label>
                 <input
                   id="gtk-thesis-article-url"
-                  disabled={readOnly}
+                  disabled={fieldsDisabled}
                   type="url"
                   value={gtkForm.thesis_article_url}
                   onChange={(e) => {
@@ -521,7 +524,7 @@ export function GtkBiodataSection({
           </div>
 
           <div id="gtk-address-group" className="sm:col-span-2 lg:col-span-3 min-w-0 scroll-mt-24">
-            <fieldset disabled={readOnly}>
+            <fieldset disabled={fieldsDisabled}>
               <StructuredAddressFields
                 key={teacherId || 'gtk-addr'}
                 title="Alamat Domisili GTK"
@@ -560,7 +563,8 @@ export function GtkBiodataSection({
             <button
               type="submit"
               disabled={savingGtk || gtkNikInvalid}
-              className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition shadow-xs"
+              aria-busy={savingGtk || undefined}
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition shadow-xs"
             >
               {savingGtk ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -582,7 +586,8 @@ export function GtkBiodataSection({
             </p>
             <div className="space-y-1.5">
               {gtkData.additionalDuties.map((d) => {
-                const dt = d.duty_type as { name?: string } | null;
+                const rawDutyType = Array.isArray(d.duty_type) ? d.duty_type[0] : d.duty_type;
+                const dt = rawDutyType as { name?: string } | null;
                 return (
                   <div
                     key={String(d.id)}

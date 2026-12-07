@@ -44,6 +44,8 @@ export function HonorariumSlipModal({
 }) {
   const school = useInstitutionSettings();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropDownRef = useRef(false);
+  const downloadingRef = useRef(false);
   const [downloading, setDownloading] = useState<'png' | 'pdf' | null>(null);
   const [downloadErrorState, setDownloadErrorState] = useState<{
     id: string;
@@ -57,13 +59,15 @@ export function HonorariumSlipModal({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && downloading === null) {
+      if (e.key === 'Escape' && !downloadingRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [downloading, onClose]);
+  }, [onClose]);
 
   const periodLabel = `${MONTH_NAMES[slip.periodMonth] || slip.periodMonth} ${slip.periodYear}`;
   const refCode = `HON-${slip.periodYear}${String(slip.periodMonth).padStart(2, '0')}-${slip.id
@@ -82,7 +86,8 @@ export function HonorariumSlipModal({
   ];
 
   async function handleDownload(fmt: 'png' | 'pdf') {
-    if (downloading !== null) return;
+    if (downloadingRef.current) return;
+    downloadingRef.current = true;
     setDownloading(fmt);
     setDownloadErrorState(null);
     try {
@@ -99,6 +104,7 @@ export function HonorariumSlipModal({
           err instanceof Error ? err.message : `Gagal mengunduh slip ${fmt.toUpperCase()}.`,
       });
     } finally {
+      downloadingRef.current = false;
       setDownloading(null);
     }
   }
@@ -108,16 +114,20 @@ export function HonorariumSlipModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="honorarium-slip-modal-title"
+      onMouseDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && downloading === null) {
+        if (e.target === e.currentTarget && backdropDownRef.current && !downloadingRef.current) {
           onClose();
         }
+        backdropDownRef.current = false;
       }}
-      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
       <div
         ref={dialogRef}
-        className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto"
+        className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden mt-auto sm:my-auto"
       >
         {/* Header */}
         <div className="p-5 sm:p-6 text-white relative bg-gradient-to-br from-slate-900 to-emerald-800 shrink-0">
@@ -126,7 +136,7 @@ export function HonorariumSlipModal({
             onClick={onClose}
             disabled={downloading !== null}
             aria-label="Tutup modal slip honorarium"
-            className="absolute top-3.5 right-3.5 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 text-white transition disabled:opacity-50"
+            className="absolute top-3.5 right-3.5 min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] inline-flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 text-white transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             title="Tutup"
           >
             <X className="w-4 h-4" />
@@ -153,9 +163,9 @@ export function HonorariumSlipModal({
         </div>
 
         {/* Body */}
-        <div className="p-5 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1">
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 flex items-center justify-between gap-3">
-            <div className="min-w-0">
+        <div className="p-5 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1 min-h-0">
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <p className="text-[10px] font-semibold uppercase text-slate-400">Nama Penerima</p>
               <p className="text-sm font-bold text-slate-900 mt-0.5 break-words">
                 {slip.teacherName}
@@ -164,9 +174,9 @@ export function HonorariumSlipModal({
                 <p className="text-[11px] text-slate-500">Jarak Rumah: {slip.homeDistanceKm} KM</p>
               )}
             </div>
-            <div className="text-right shrink-0">
+            <div className="text-left sm:text-right shrink-0">
               <p className="text-[10px] font-semibold uppercase text-slate-400">Tarif / JTM</p>
-              <p className="font-bold text-emerald-700 mt-0.5">
+              <p className="font-bold text-emerald-700 mt-0.5 tabular-nums">
                 {formatRupiah(Number(slip.ratePerJtm) || 0)}
               </p>
             </div>
@@ -265,11 +275,12 @@ export function HonorariumSlipModal({
         </div>
 
         {/* Footer */}
-        <div className="p-4 sm:p-5 border-t border-slate-100 bg-slate-50/70 shrink-0 grid grid-cols-2 sm:flex sm:items-center gap-2">
+        <div className="px-4 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:p-5 border-t border-slate-100 bg-slate-50/70 shrink-0 grid grid-cols-2 sm:flex sm:items-center gap-2">
           <button
             type="button"
             onClick={() => handleDownload('png')}
             disabled={downloading !== null}
+            aria-busy={downloading === 'png' || undefined}
             className="sm:flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl text-xs transition"
           >
             {downloading === 'png' ? (
@@ -283,6 +294,7 @@ export function HonorariumSlipModal({
             type="button"
             onClick={() => handleDownload('pdf')}
             disabled={downloading !== null}
+            aria-busy={downloading === 'pdf' || undefined}
             className="sm:flex-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl text-xs transition"
           >
             {downloading === 'pdf' ? (

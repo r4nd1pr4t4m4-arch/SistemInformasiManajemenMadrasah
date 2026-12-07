@@ -10,6 +10,99 @@ import {
 } from '@/lib/cbt/exam-card-access';
 
 const ALLOWED_SCOPES = new Set(['siswa', 'orang-tua', 'gtk', 'umum']);
+
+function unwrapSingleRelation<T>(value: T | T[] | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
+
+function normalizeScheduleRow(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...row,
+    subject: unwrapSingleRelation(
+      row.subject as Record<string, unknown> | Array<Record<string, unknown>> | null | undefined
+    ),
+    teacher: unwrapSingleRelation(
+      row.teacher as Record<string, unknown> | Array<Record<string, unknown>> | null | undefined
+    ),
+    classroom: unwrapSingleRelation(
+      row.classroom as Record<string, unknown> | Array<Record<string, unknown>> | null | undefined
+    ),
+  };
+}
+function normalizePicketRow(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...row,
+    ...('student' in row
+      ? {
+          student: unwrapSingleRelation(
+            row.student as Record<string, unknown> | Array<Record<string, unknown>> | null | undefined
+          ),
+        }
+      : {}),
+    ...('academic_year' in row
+      ? {
+          academic_year: unwrapSingleRelation(
+            row.academic_year as
+              | Record<string, unknown>
+              | Array<Record<string, unknown>>
+              | null
+              | undefined
+          ),
+        }
+      : {}),
+  };
+}
+
+function normalizeAttendanceRow(row: Record<string, unknown>): Record<string, unknown> {
+  const rawSchedule = unwrapSingleRelation(
+    row.schedule as Record<string, unknown> | Array<Record<string, unknown>> | null | undefined
+  );
+  const normalizedSchedule = rawSchedule
+    ? {
+        ...rawSchedule,
+        ...('subject' in rawSchedule
+          ? {
+              subject: unwrapSingleRelation(
+                rawSchedule.subject as
+                  | Record<string, unknown>
+                  | Array<Record<string, unknown>>
+                  | null
+                  | undefined
+              ),
+            }
+          : {}),
+        ...('classroom' in rawSchedule
+          ? {
+              classroom: unwrapSingleRelation(
+                rawSchedule.classroom as
+                  | Record<string, unknown>
+                  | Array<Record<string, unknown>>
+                  | null
+                  | undefined
+              ),
+            }
+          : {}),
+      }
+    : null;
+
+  return {
+    ...row,
+    ...('classroom' in row
+      ? {
+          classroom: unwrapSingleRelation(
+            row.classroom as
+              | Record<string, unknown>
+              | Array<Record<string, unknown>>
+              | null
+              | undefined
+          ),
+        }
+      : {}),
+    ...('schedule' in row ? { schedule: normalizedSchedule } : {}),
+  };
+}
+
 const ALLOWED_SECTIONS = new Set([
   'all',
   'jadwal-pelajaran',
@@ -290,7 +383,9 @@ export async function GET(request: NextRequest) {
           { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
         );
       }
-      schedules = data || [];
+      schedules = (data || []).map((row) =>
+        normalizeScheduleRow(row as unknown as Record<string, unknown>)
+      );
     } else if (scope === 'gtk' && activeTeacher?.id) {
       const { data: activeYearRow } = await supabase
         .from('academic_years')
@@ -318,7 +413,9 @@ export async function GET(request: NextRequest) {
           { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
         );
       }
-      schedules = data || [];
+      schedules = (data || []).map((row) =>
+        normalizeScheduleRow(row as unknown as Record<string, unknown>)
+      );
     }
   }
 
@@ -347,7 +444,9 @@ export async function GET(request: NextRequest) {
           { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
         );
       }
-      pickets = data || [];
+      pickets = (data || []).map((row) =>
+        normalizePicketRow(row as unknown as Record<string, unknown>)
+      );
     } else if (scope === 'gtk' && activeTeacher?.id) {
       const { data: activeYearRow } = await supabase
         .from('academic_years')
@@ -373,7 +472,9 @@ export async function GET(request: NextRequest) {
           { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
         );
       }
-      pickets = data || [];
+      pickets = (data || []).map((row) =>
+        normalizePicketRow(row as unknown as Record<string, unknown>)
+      );
     }
   }
 
@@ -456,7 +557,9 @@ export async function GET(request: NextRequest) {
           { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
         );
       }
-      attendances = data || [];
+      attendances = (data || []).map((row) =>
+        normalizeAttendanceRow(row as unknown as Record<string, unknown>)
+      );
     } else if (scope === 'gtk' && activeTeacher?.id) {
       const { data, error: attErr } = await supabase
         .from('teacher_attendances')
@@ -474,7 +577,9 @@ export async function GET(request: NextRequest) {
           { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
         );
       }
-      attendances = data || [];
+      attendances = (data || []).map((row) =>
+        normalizeAttendanceRow(row as unknown as Record<string, unknown>)
+      );
     }
   }
 
@@ -518,13 +623,20 @@ export async function GET(request: NextRequest) {
   // 7. Personal Honorarium Slips (GTK)
   let honorariums: Array<Record<string, unknown>> = [];
   if (wants('honorarium') && scope === 'gtk' && activeTeacher?.id) {
-    const { data } = await supabase
+    const { data, error: honorErr } = await supabase
       .from('teacher_honorariums')
       .select('*, items:teacher_honorarium_duty_items(*)')
       .eq('teacher_id', activeTeacher.id as string)
       .order('period_year', { ascending: false })
       .order('period_month', { ascending: false })
       .limit(24);
+    if (honorErr) {
+      console.error('[api/portal/personal] teacher_honorariums error:', honorErr.message);
+      return NextResponse.json(
+        { error: 'Gagal memuat data slip honorarium. Silakan coba beberapa saat lagi.' },
+        { status: 500, headers: { 'Cache-Control': 'private, no-store' } }
+      );
+    }
     honorariums = data || [];
   }
 
@@ -684,6 +796,17 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  const sanitizedTeacher = activeTeacher
+    ? {
+        id: activeTeacher.id,
+        full_name: activeTeacher.full_name,
+        nip: activeTeacher.nip ?? null,
+        nuptk: activeTeacher.nuptk ?? null,
+        staff_type: activeTeacher.staff_type ?? null,
+        home_distance_km: activeTeacher.home_distance_km ?? null,
+      }
+    : null;
+
   return NextResponse.json(
     {
       scope,
@@ -695,7 +818,7 @@ export async function GET(request: NextRequest) {
       },
       student: activeStudent,
       children,
-      teacher: activeTeacher,
+      teacher: sanitizedTeacher,
       classroom: activeClassroom,
       schedules,
       pickets,

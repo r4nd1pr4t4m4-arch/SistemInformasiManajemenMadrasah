@@ -7,6 +7,9 @@ import { sanitizeApiError } from '@/lib/security/api-error';
 import { recordAuditLog } from '@/lib/security/audit-log';
 import { resolveTeacherForProfile } from '@/lib/sdm/sync';
 import { notifyUserDirect } from '@/lib/notifications/event-hooks';
+import { UUID_REGEX } from '@/lib/storage/safe-file-proxy';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
 
 const CreateDispositionSchema = z.object({
   letter_id: z.string().uuid('Surat masuk wajib dipilih.'),
@@ -34,16 +37,26 @@ const DISPOSITION_SELECT_QUERY =
 export async function GET(request: NextRequest) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ dispositions: [] });
+    return NextResponse.json({ dispositions: [] }, { headers: NO_STORE_HEADERS });
   }
 
   const supabase = createSupabaseAdminClient();
   const scope = request.nextUrl.searchParams.get('scope') || '';
-  const letterId = request.nextUrl.searchParams.get('letter_id') || '';
+  const letterId = request.nextUrl.searchParams.get('letter_id')?.trim() || '';
+
+  if (letterId && !UUID_REGEX.test(letterId)) {
+    return NextResponse.json(
+      { error: 'Parameter letter_id tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
 
   const isGlobalViewer = hasAnyRole(session, [
     ...PERMISSIONS.PERSURATAN_VIEW,
@@ -71,7 +84,7 @@ export async function GET(request: NextRequest) {
     });
 
     if (!teacher?.id) {
-      return NextResponse.json({ dispositions: [] });
+      return NextResponse.json({ dispositions: [] }, { headers: NO_STORE_HEADERS });
     }
     query = query.eq('assigned_to_teacher_id', teacher.id);
   }
@@ -79,10 +92,10 @@ export async function GET(request: NextRequest) {
   const { data, error } = await query;
   if (error) {
     // Jika tabel letter_dispositions belum dimigrasikan pada DB remote, kembalikan array kosong dengan aman
-    return NextResponse.json({ dispositions: [] });
+    return NextResponse.json({ dispositions: [] }, { headers: NO_STORE_HEADERS });
   }
 
-  return NextResponse.json({ dispositions: data || [] });
+  return NextResponse.json({ dispositions: data || [] }, { headers: NO_STORE_HEADERS });
 }
 
 export async function POST(request: Request) {

@@ -46,7 +46,11 @@ export function SavingsSlipModal({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !downloadingRef.current) onClose();
+      if (e.key === 'Escape' && !downloadingRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
@@ -91,11 +95,11 @@ export function SavingsSlipModal({
         }
         backdropDownRef.current = false;
       }}
-      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
+      className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
     >
       <div
         ref={dialogRef}
-        className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
+        className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 mt-auto sm:my-auto"
       >
         {/* Modern Slip Header */}
         <div
@@ -110,7 +114,7 @@ export function SavingsSlipModal({
             disabled={downloading}
             onClick={onClose}
             aria-label="Tutup modal slip"
-            className="absolute top-3.5 right-3.5 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            className="absolute top-3.5 right-3.5 min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             title="Tutup"
           >
             <X className="w-4 h-4" />
@@ -222,7 +226,7 @@ export function SavingsSlipModal({
         </div>
 
         {/* Sticky Footer */}
-        <div className="px-5 py-3.5 sm:px-6 border-t border-slate-100 bg-slate-50/70 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+        <div className="px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-6 border-t border-slate-100 bg-slate-50/70 flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
           <button
             type="button"
             disabled={downloading}

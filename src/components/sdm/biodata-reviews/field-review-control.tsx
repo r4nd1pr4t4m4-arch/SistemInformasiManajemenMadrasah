@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -12,12 +12,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   getReviewTargetMeta,
   type ReviewEntityType,
   type ReviewTargetKind,
 } from '@/lib/sdm/biodata-review-registry';
 import type { BiodataReviewItem } from './types';
+
+const REQUEST_TIMEOUT_MS = 20_000;
 
 interface FieldReviewActionProps {
   entityType: ReviewEntityType;
@@ -61,6 +64,7 @@ export function FieldReviewControl({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(review?.comment || '');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const meta = getReviewTargetMeta(entityType, targetKind, targetKey);
@@ -73,18 +77,22 @@ export function FieldReviewControl({
   };
 
   async function handleSave() {
-    if (!entityId) return;
+    if (!entityId || busyRef.current) return;
     const trimmed = draft.trim();
     if (trimmed.length < 2) {
       setLocalError('Catatan perbaikan minimal 2 karakter.');
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setLocalError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch('/api/sdm/biodata-reviews', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           entity_type: entityType,
           entity_id: entityId,
@@ -95,62 +103,88 @@ export function FieldReviewControl({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) clearPortalSessionCache();
       if (!res.ok) throw new Error(data.error || 'Gagal menyimpan catatan perbaikan.');
       setEditing(false);
       onReviewSaved?.(data.review?.id as string | undefined);
       onNotifyToast?.('ok', `Catatan perbaikan untuk "${meta?.label}" disimpan.`);
       await onChanged();
     } catch (err) {
-      const msg = (err as Error).message;
+      const msg =
+        (err as Error)?.name === 'AbortError'
+          ? 'Permintaan menyimpan catatan melebihi batas waktu.'
+          : (err as Error).message;
       setLocalError(msg);
       onNotifyToast?.('err', msg);
     } finally {
+      clearTimeout(timeoutId);
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleResolve() {
-    if (!review) return;
+    if (!review || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setLocalError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch('/api/sdm/biodata-reviews', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ action: 'resolve', id: review.id }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) clearPortalSessionCache();
       if (!res.ok) throw new Error(data.error || 'Gagal menandai selesai.');
       setEditing(false);
       onNotifyToast?.('ok', `Catatan "${meta?.label}" ditandai selesai.`);
       await onChanged();
     } catch (err) {
-      const msg = (err as Error).message;
+      const msg =
+        (err as Error)?.name === 'AbortError'
+          ? 'Permintaan menandai selesai melebihi batas waktu.'
+          : (err as Error).message;
       setLocalError(msg);
       onNotifyToast?.('err', msg);
     } finally {
+      clearTimeout(timeoutId);
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleDelete() {
-    if (!review) return;
+    if (!review || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setLocalError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch(`/api/sdm/biodata-reviews?id=${encodeURIComponent(review.id)}`, {
         method: 'DELETE',
+        signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) clearPortalSessionCache();
       if (!res.ok) throw new Error(data.error || 'Gagal menghapus catatan.');
       setEditing(false);
       onNotifyToast?.('ok', `Catatan "${meta?.label}" dihapus.`);
       await onChanged();
     } catch (err) {
-      const msg = (err as Error).message;
+      const msg =
+        (err as Error)?.name === 'AbortError'
+          ? 'Permintaan menghapus catatan melebihi batas waktu.'
+          : (err as Error).message;
       setLocalError(msg);
       onNotifyToast?.('err', msg);
     } finally {
+      clearTimeout(timeoutId);
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -216,7 +250,7 @@ export function FieldReviewControl({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleResolve()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-semibold transition"
+                className="min-h-[34px] sm:min-h-[28px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-semibold transition"
               >
                 {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
                 <span>Tandai Selesai</span>
@@ -225,7 +259,7 @@ export function FieldReviewControl({
                 type="button"
                 disabled={busy}
                 onClick={openEditor}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-[10px] font-semibold transition"
+                className="min-h-[34px] sm:min-h-[28px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-[10px] font-semibold transition"
               >
                 <Pencil className="w-3 h-3" />
                 <span>Ubah</span>
@@ -234,7 +268,7 @@ export function FieldReviewControl({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleDelete()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-rose-700 text-[10px] font-semibold transition"
+                className="min-h-[34px] sm:min-h-[28px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-rose-700 text-[10px] font-semibold transition"
               >
                 <Trash2 className="w-3 h-3" />
                 <span>Hapus</span>
@@ -263,9 +297,10 @@ export function FieldReviewControl({
           <textarea
             rows={2}
             value={draft}
+            disabled={busy}
             onChange={(e) => setDraft(e.target.value)}
             placeholder="Tulis bagian yang perlu diperbaiki pengguna..."
-            className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+            className="w-full rounded-lg border border-amber-300 bg-white disabled:bg-slate-100 px-2.5 py-1.5 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400/40"
           />
           {localError && <p className="text-[10px] font-semibold text-rose-700">{localError}</p>}
           <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -273,7 +308,7 @@ export function FieldReviewControl({
               type="button"
               onClick={() => setEditing(false)}
               disabled={busy}
-              className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-[10px] font-semibold hover:bg-slate-50"
+              className="min-h-[34px] sm:min-h-[28px] px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-[10px] font-semibold hover:bg-slate-50"
             >
               Batal
             </button>
@@ -281,7 +316,7 @@ export function FieldReviewControl({
               type="button"
               onClick={() => void handleSave()}
               disabled={busy}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[10px] font-semibold transition"
+              className="min-h-[34px] sm:min-h-[28px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[10px] font-semibold transition"
             >
               {busy && <Loader2 className="w-3 h-3 animate-spin" />}
               <span>Simpan Catatan</span>

@@ -98,51 +98,57 @@ export async function GET(request: NextRequest) {
   const canViewSdm =
     hasAnyRole(session, PERMISSIONS.SDM_VIEW) || hasAnyRole(session, PERMISSIONS.SDM_MANAGE);
 
+  async function tryProxyStudentDocument(): Promise<NextResponse | Response | null> {
+    const { data: stDoc } = await supabase
+      .from('student_documents')
+      .select('id, student_id, document_type, file_url, object_key, file_name, mime_type')
+      .eq('id', docId)
+      .maybeSingle();
+
+    if (!stDoc?.file_url) return null;
+
+    const isGradDoc = isAlumniGraduationDocType(String(stDoc.document_type || ''));
+    const canManageGradDoc = hasAnyRole(session!, [...ALUMNI_DOC_MANAGER_ROLES]);
+    if (!canViewSdm) {
+      const isOwner = await isSelfOwnerOfSdmEntity(supabase, session!.userId, 'SISWA', stDoc.student_id);
+      if (!isOwner) {
+        return NextResponse.json(
+          { error: 'Anda tidak memiliki izin mengakses dokumen ini.' },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+      if (isGradDoc && !canManageGradDoc) {
+        const { data: stRow } = await supabase
+          .from('students')
+          .select('can_access_graduation_docs')
+          .eq('id', stDoc.student_id)
+          .maybeSingle();
+        if (!stRow?.can_access_graduation_docs) {
+          return NextResponse.json(
+            { error: 'Akses lihat & unduh dokumen kelulusan Anda belum dibuka oleh Tata Usaha/Admin.' },
+            { status: 403, headers: NO_STORE_HEADERS }
+          );
+        }
+      }
+    }
+
+    return await proxyStoredFile({
+      rawUrl: stDoc.file_url,
+      objectKey: stDoc.object_key,
+      fileName: stDoc.file_name,
+      mimeType: stDoc.mime_type,
+      fallbackBase: 'Dokumen_Siswa',
+      allowedPrefixes: ['student-documents/', 'alumni-graduation/', 'ppdb/'],
+      cacheControl: 'private, no-store',
+    });
+  }
+
   try {
     const preferStudentTable = entityTypeParam === 'SISWA' || entityTypeParam === 'ALUMNI';
 
     if (preferStudentTable) {
-      const { data: stDoc } = await supabase
-        .from('student_documents')
-        .select('id, student_id, document_type, file_url, object_key, file_name, mime_type')
-        .eq('id', docId)
-        .maybeSingle();
-
-      if (stDoc?.file_url) {
-        const isGradDoc = isAlumniGraduationDocType(String(stDoc.document_type || ''));
-        const canManageGradDoc = hasAnyRole(session, [...ALUMNI_DOC_MANAGER_ROLES]);
-        if (!canViewSdm) {
-          const isOwner = await isSelfOwnerOfSdmEntity(supabase, session.userId, 'SISWA', stDoc.student_id);
-          if (!isOwner) {
-            return NextResponse.json(
-              { error: 'Anda tidak memiliki izin mengakses dokumen ini.' },
-              { status: 403 }
-            );
-          }
-          if (isGradDoc && !canManageGradDoc) {
-            const { data: stRow } = await supabase
-              .from('students')
-              .select('can_access_graduation_docs')
-              .eq('id', stDoc.student_id)
-              .maybeSingle();
-            if (!stRow?.can_access_graduation_docs) {
-              return NextResponse.json(
-                { error: 'Akses lihat & unduh dokumen kelulusan Anda belum dibuka oleh Tata Usaha/Admin.' },
-                { status: 403 }
-              );
-            }
-          }
-        }
-        return await proxyStoredFile({
-          rawUrl: stDoc.file_url,
-          objectKey: stDoc.object_key,
-          fileName: stDoc.file_name,
-          mimeType: stDoc.mime_type,
-          fallbackBase: 'Dokumen_Siswa',
-          allowedPrefixes: ['student-documents/', 'alumni-graduation/', 'ppdb/'],
-          cacheControl: 'private, no-store',
-        });
-      }
+      const studentRes = await tryProxyStudentDocument();
+      if (studentRes) return studentRes;
     }
 
     const { data: sdmDoc } = await supabase
@@ -162,7 +168,7 @@ export async function GET(request: NextRequest) {
         if (!isOwner) {
           return NextResponse.json(
             { error: 'Anda tidak memiliki izin mengakses dokumen ini.' },
-            { status: 403 }
+            { status: 403, headers: NO_STORE_HEADERS }
           );
         }
       }
@@ -178,47 +184,8 @@ export async function GET(request: NextRequest) {
     }
 
     if (!preferStudentTable) {
-      const { data: stDoc } = await supabase
-        .from('student_documents')
-        .select('id, student_id, document_type, file_url, object_key, file_name, mime_type')
-        .eq('id', docId)
-        .maybeSingle();
-
-      if (stDoc?.file_url) {
-        const isGradDoc = isAlumniGraduationDocType(String(stDoc.document_type || ''));
-        const canManageGradDoc = hasAnyRole(session, [...ALUMNI_DOC_MANAGER_ROLES]);
-        if (!canViewSdm) {
-          const isOwner = await isSelfOwnerOfSdmEntity(supabase, session.userId, 'SISWA', stDoc.student_id);
-          if (!isOwner) {
-            return NextResponse.json(
-              { error: 'Anda tidak memiliki izin mengakses dokumen ini.' },
-              { status: 403 }
-            );
-          }
-          if (isGradDoc && !canManageGradDoc) {
-            const { data: stRow } = await supabase
-              .from('students')
-              .select('can_access_graduation_docs')
-              .eq('id', stDoc.student_id)
-              .maybeSingle();
-            if (!stRow?.can_access_graduation_docs) {
-              return NextResponse.json(
-                { error: 'Akses lihat & unduh dokumen kelulusan Anda belum dibuka oleh Tata Usaha/Admin.' },
-                { status: 403 }
-              );
-            }
-          }
-        }
-        return await proxyStoredFile({
-          rawUrl: stDoc.file_url,
-          objectKey: stDoc.object_key,
-          fileName: stDoc.file_name,
-          mimeType: stDoc.mime_type,
-          fallbackBase: 'Dokumen_Siswa',
-          allowedPrefixes: ['student-documents/', 'alumni-graduation/', 'ppdb/'],
-          cacheControl: 'private, no-store',
-        });
-      }
+      const studentRes = await tryProxyStudentDocument();
+      if (studentRes) return studentRes;
     }
 
     return NextResponse.json(

@@ -68,14 +68,14 @@ export async function POST(request: NextRequest) {
   if (rateLimit.lockedUntil && rateLimit.lockedUntil > Date.now()) {
     return NextResponse.json(
       { error: 'Terlalu banyak pengiriman dalam waktu singkat. Coba lagi sebentar.' },
-      { status: 429 }
+      { status: 429, headers: NO_STORE_HEADERS }
     );
   }
 
   if (!isSurveySupabaseConfigured()) {
     return NextResponse.json(
       { error: 'Database Survei (DB-2) belum dikonfigurasi.' },
-      { status: 503 }
+      { status: 503, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Payload survei tidak valid.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -95,25 +95,25 @@ export async function POST(request: NextRequest) {
     if (!ALLOWED_MODULES_BY_GROUP[respondentGroup].includes(moduleCode)) {
       return NextResponse.json(
         { error: 'Kode modul tidak sesuai dengan kelompok responden.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
     // Validasi peran
     if (respondentGroup === 'SISWA' && !hasAnyRole(session, ['SISWA', 'SUPERADMIN'])) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403, headers: NO_STORE_HEADERS });
     }
     if (
       respondentGroup === 'ORANG_TUA' &&
       !hasAnyRole(session, ['ORANG_TUA', 'SUPERADMIN'])
     ) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403, headers: NO_STORE_HEADERS });
     }
     if (
       respondentGroup === 'GTK' &&
       !hasAnyRole(session, [...PERMISSIONS.GTK_PERSONAL_VIEW, 'SUPERADMIN'])
     ) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403, headers: NO_STORE_HEADERS });
     }
 
     const mainDb = createSupabaseAdminClient();
@@ -123,7 +123,7 @@ export async function POST(request: NextRequest) {
     if (!activePeriod) {
       return NextResponse.json(
         { error: 'Saat ini tidak ada periode survei yang sedang dibuka.' },
-        { status: 403 }
+        { status: 403, headers: NO_STORE_HEADERS }
       );
     }
 

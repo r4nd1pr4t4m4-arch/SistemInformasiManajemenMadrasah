@@ -50,6 +50,8 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'pdf']);
+const UPLOAD_TIMEOUT_MS = 30_000;
+const ACTION_TIMEOUT_MS = 20_000;
 
 function formatFileSize(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return '';
@@ -153,6 +155,8 @@ export function SdmDocumentSection({
     uploadingRef.current = true;
     setUploading(true);
     setMessage(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
     try {
       const fd = new FormData();
       fd.append('file', file);
@@ -165,6 +169,7 @@ export function SdmDocumentSection({
       const res = await fetch('/api/sdm/documents', {
         method: 'POST',
         body: fd,
+        signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
@@ -182,8 +187,15 @@ export function SdmDocumentSection({
       notify('ok', `Dokumen "${file.name}" berhasil diunggah.`);
       await onRefresh();
     } catch (e) {
-      notify('err', e instanceof Error ? e.message : 'Gagal mengunggah dokumen.');
+      const msg =
+        e instanceof Error && e.name === 'AbortError'
+          ? 'Waktu unggah dokumen habis. Periksa koneksi Anda dan coba lagi.'
+          : e instanceof Error
+            ? e.message
+            : 'Gagal mengunggah dokumen.';
+      notify('err', msg);
     } finally {
+      clearTimeout(timeoutId);
       uploadingRef.current = false;
       setUploading(false);
     }
@@ -197,10 +209,13 @@ export function SdmDocumentSection({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusyDocId(docId);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), ACTION_TIMEOUT_MS);
     try {
       const res = await fetch('/api/sdm/documents', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ id: docId, verification_status: status }),
       });
       const data = await res.json().catch(() => ({}));
@@ -216,11 +231,15 @@ export function SdmDocumentSection({
       if (!res.ok) throw new Error(data.error || 'Gagal memperbarui status verifikasi.');
       await onRefresh();
     } catch (e) {
-      notify(
-        'err',
-        e instanceof Error ? e.message : 'Gagal memperbarui status verifikasi.'
-      );
+      const msg =
+        e instanceof Error && e.name === 'AbortError'
+          ? 'Permintaan verifikasi dokumen melebihi batas waktu. Silakan coba lagi.'
+          : e instanceof Error
+            ? e.message
+            : 'Gagal memperbarui status verifikasi.';
+      notify('err', msg);
     } finally {
+      clearTimeout(timeoutId);
       busyRef.current = false;
       setBusyDocId(null);
     }
@@ -237,10 +256,12 @@ export function SdmDocumentSection({
     busyRef.current = true;
     setBusyDocId(doc.id);
     setDeleteError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), ACTION_TIMEOUT_MS);
     try {
       const res = await fetch(
         `/api/sdm/documents?entity_type=${encodeURIComponent(entityType)}&id=${encodeURIComponent(doc.id)}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', signal: controller.signal }
       );
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
@@ -259,8 +280,15 @@ export function SdmDocumentSection({
       notify('ok', `Dokumen "${doc.file_name}" dihapus.`);
       await onRefresh();
     } catch (e) {
-      setDeleteError(e instanceof Error ? e.message : 'Gagal menghapus dokumen.');
+      const msg =
+        e instanceof Error && e.name === 'AbortError'
+          ? 'Permintaan menghapus dokumen melebihi batas waktu. Silakan coba lagi.'
+          : e instanceof Error
+            ? e.message
+            : 'Gagal menghapus dokumen.';
+      setDeleteError(msg);
     } finally {
+      clearTimeout(timeoutId);
       busyRef.current = false;
       setBusyDocId(null);
     }
@@ -310,9 +338,10 @@ export function SdmDocumentSection({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs bg-slate-50 border border-slate-200/80 p-3.5 rounded-2xl">
         <select
           aria-label="Jenis dokumen"
+          disabled={uploading}
           value={effectiveDocType}
           onChange={(e) => setDocType(e.target.value)}
-          className="w-full min-w-0 min-h-[40px] px-3 py-2 rounded-xl border border-slate-300/90 bg-white text-sm sm:text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+          className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl border border-slate-300/90 bg-white disabled:bg-slate-100 disabled:text-slate-500 text-sm sm:text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
         >
           {documentOptions.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -324,25 +353,28 @@ export function SdmDocumentSection({
         <input
           type="text"
           maxLength={100}
+          disabled={uploading}
           aria-label="Nomor dokumen"
           placeholder="Nomor Dokumen (opsional)"
           value={docNumber}
           onChange={(e) => setDocNumber(e.target.value)}
-          className="w-full min-w-0 min-h-[40px] px-3 py-2 rounded-xl border border-slate-300/90 bg-white text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+          className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl border border-slate-300/90 bg-white disabled:bg-slate-100 disabled:text-slate-500 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
         />
 
         <input
           type="text"
           maxLength={160}
+          disabled={uploading}
           aria-label="Keterangan atau judul dokumen"
           placeholder="Keterangan / Judul (opsional)"
           value={docTitle}
           onChange={(e) => setDocTitle(e.target.value)}
-          className="w-full min-w-0 min-h-[40px] px-3 py-2 rounded-xl border border-slate-300/90 bg-white text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+          className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl border border-slate-300/90 bg-white disabled:bg-slate-100 disabled:text-slate-500 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
         />
 
         <label
-          className={`min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold transition focus-within:ring-2 focus-within:ring-emerald-500/40 focus-within:ring-offset-1 ${
+          aria-busy={uploading || undefined}
+          className={`min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold transition focus-within:ring-2 focus-within:ring-emerald-500/40 focus-within:ring-offset-1 ${
             uploading
               ? 'opacity-60 pointer-events-none'
               : 'hover:bg-emerald-700 cursor-pointer shadow-xs'
@@ -373,9 +405,12 @@ export function SdmDocumentSection({
       )}
 
       {documents.length === 0 ? (
-        <p className="text-xs text-slate-400 text-center py-6">
-          Belum ada dokumen yang diunggah.
-        </p>
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 py-8 px-4 text-center space-y-1.5">
+          <FileText className="w-6 h-6 text-slate-300 mx-auto" />
+          <p className="text-xs font-medium text-slate-500">
+            Belum ada dokumen yang diunggah.
+          </p>
+        </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {documents.map((doc) => {
@@ -425,7 +460,7 @@ export function SdmDocumentSection({
                         onClick={() => handleVerify(doc.id, 'TERVERIFIKASI')}
                         title="Verifikasi Dokumen"
                         aria-label={`Verifikasi ${doc.file_name}`}
-                        className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-emerald-600 hover:bg-emerald-50 disabled:opacity-40 transition cursor-pointer"
+                        className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-emerald-600 hover:bg-emerald-50 disabled:opacity-40 transition cursor-pointer"
                       >
                         {busyDocId === doc.id ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -440,7 +475,7 @@ export function SdmDocumentSection({
                         onClick={() => handleVerify(doc.id, 'DITOLAK')}
                         title="Tolak Dokumen"
                         aria-label={`Tolak ${doc.file_name}`}
-                        className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-amber-600 hover:bg-amber-50 disabled:opacity-40 transition cursor-pointer"
+                        className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-amber-600 hover:bg-amber-50 disabled:opacity-40 transition cursor-pointer"
                       >
                         {busyDocId === doc.id ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -454,7 +489,7 @@ export function SdmDocumentSection({
                     href={`/api/sdm/documents/file?id=${encodeURIComponent(doc.id)}&entityType=${encodeURIComponent(entityType)}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-blue-600 hover:bg-blue-50 transition"
+                    className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-blue-600 hover:bg-blue-50 transition"
                     title="Buka / Pratinjau"
                     aria-label={`Buka ${doc.file_name}`}
                   >
@@ -468,7 +503,7 @@ export function SdmDocumentSection({
                         setDeleteError(null);
                         setDeleteTarget(doc);
                       }}
-                      className="min-w-[40px] min-h-[40px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center p-2 rounded-xl text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition cursor-pointer"
                       title="Hapus"
                       aria-label={`Hapus ${doc.file_name}`}
                     >
@@ -575,15 +610,16 @@ export function SdmDocumentSection({
                   setDeleteTarget(null);
                   setDeleteError(null);
                 }}
-                className="px-4 py-2 min-h-[40px] rounded-xl border border-slate-200 text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
+                className="flex-1 sm:flex-none px-4 py-2 min-h-[44px] sm:min-h-[40px] rounded-xl border border-slate-200 text-slate-600 text-xs sm:text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={Boolean(busyDocId)}
+                aria-busy={Boolean(busyDocId) || undefined}
                 onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-rose-600 text-white text-xs sm:text-sm font-semibold hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[44px] sm:min-h-[40px] rounded-xl bg-rose-600 text-white text-xs sm:text-sm font-semibold hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer"
               >
                 {Boolean(busyDocId) && <Loader2 className="w-4 h-4 animate-spin" />}
                 {Boolean(busyDocId) ? 'Menghapus...' : 'Ya, Hapus'}

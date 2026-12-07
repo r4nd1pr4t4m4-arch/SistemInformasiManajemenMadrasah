@@ -174,7 +174,13 @@ async function resolveUserContext(
       fullName: session.fullName,
     });
     if (resolved) {
-      teacher = resolved as unknown as Record<string, unknown>;
+      teacher = {
+        id: resolved.id,
+        full_name: resolved.full_name,
+        nip: resolved.nip ?? null,
+        nuptk: resolved.nuptk ?? null,
+        staff_type: resolved.staff_type ?? null,
+      };
     }
   }
 
@@ -321,10 +327,20 @@ export async function POST(request: Request) {
     const supabase = createSupabaseAdminClient();
     const identity = await resolveUserContext(supabase, session);
 
+    let targetStudentId = parsed.data.student_id?.trim() || null;
+    let targetTeacherId = parsed.data.teacher_id?.trim() || null;
+
+    const isGtkRole = hasAnyRole(session, PERMISSIONS.GTK_PERSONAL_VIEW);
+    const isExplicitGtkRequest =
+      isGtkRole &&
+      !targetStudentId &&
+      (Boolean(targetTeacherId) || parsed.data.category === 'SURAT_TUGAS');
+
     let requesterRole: 'SISWA' | 'ORANG_TUA' | 'GTK' | 'ALUMNI' | 'UMUM' | 'ADMIN' = 'UMUM';
-    if (session.roles.includes('SISWA')) requesterRole = 'SISWA';
+    if (isExplicitGtkRequest) requesterRole = 'GTK';
+    else if (session.roles.includes('SISWA')) requesterRole = 'SISWA';
     else if (session.roles.includes('ORANG_TUA')) requesterRole = 'ORANG_TUA';
-    else if (hasAnyRole(session, PERMISSIONS.GTK_PERSONAL_VIEW)) requesterRole = 'GTK';
+    else if (isGtkRole) requesterRole = 'GTK';
     else if (session.roles.includes('ALUMNI')) requesterRole = 'ALUMNI';
     else if (hasAnyRole(session, PERMISSIONS.PERSURATAN_MANAGE)) requesterRole = 'ADMIN';
 
@@ -341,7 +357,7 @@ export async function POST(request: Request) {
       if (session.roles.includes('ORANG_TUA')) {
         for (const cat of SELF_SERVICE_ALLOWED_CATEGORIES.ORANG_TUA) allowedCategories.add(cat);
       }
-      if (hasAnyRole(session, PERMISSIONS.GTK_PERSONAL_VIEW)) {
+      if (isGtkRole) {
         for (const cat of SELF_SERVICE_ALLOWED_CATEGORIES.GTK) allowedCategories.add(cat);
       }
 
@@ -352,9 +368,6 @@ export async function POST(request: Request) {
         );
       }
     }
-
-    let targetStudentId = parsed.data.student_id?.trim() || null;
-    let targetTeacherId = parsed.data.teacher_id?.trim() || null;
 
     if (!isPrivilegedAdmin) {
       const allowedStudentIds = new Set<string>();
@@ -378,11 +391,13 @@ export async function POST(request: Request) {
       }
     }
 
-    if (!targetStudentId && identity.student?.id) {
-      targetStudentId = String(identity.student.id);
-    }
-    if (!targetStudentId && identity.children.length === 1 && identity.children[0]?.id) {
-      targetStudentId = String(identity.children[0].id);
+    if (requesterRole !== 'GTK') {
+      if (!targetStudentId && identity.student?.id) {
+        targetStudentId = String(identity.student.id);
+      }
+      if (!targetStudentId && identity.children.length === 1 && identity.children[0]?.id) {
+        targetStudentId = String(identity.children[0].id);
+      }
     }
     if (!targetTeacherId && identity.teacher?.id && requesterRole === 'GTK') {
       targetTeacherId = String(identity.teacher.id);

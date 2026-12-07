@@ -9,6 +9,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { PERMISSIONS, hasRolePermission } from '@/lib/auth/rbac';
+import type { AppRole } from '@/types/database';
 import {
   clearPortalSessionCache,
   usePortalSession,
@@ -47,7 +48,7 @@ import {
 
 function canAccessPersonalScope(
   scope: PersonalScope,
-  roles: readonly string[]
+  roles: readonly AppRole[]
 ): boolean {
   if (roles.length === 0) return false;
   switch (scope) {
@@ -56,7 +57,7 @@ function canAccessPersonalScope(
     case 'orang-tua':
       return roles.includes('ORANG_TUA');
     case 'gtk':
-      return hasRolePermission(roles as never, PERMISSIONS.GTK_PERSONAL_VIEW);
+      return hasRolePermission(roles, PERMISSIONS.GTK_PERSONAL_VIEW);
     case 'umum':
       return roles.includes('UMUM') || roles.includes('ALUMNI');
     default:
@@ -97,6 +98,10 @@ export function PersonalWorkspace({
     sessionLoading || !sessionUser || canAccessPersonalScope(scope, sessionRoles);
 
   const needsLiveClock = section === 'jadwal-pelajaran' || section === 'jadwal-piket';
+
+  const handleCloseSlip = useCallback(() => setActiveSlip(null), []);
+  const handleCloseSppSlip = useCallback(() => setActiveSppSlip(null), []);
+  const handleCloseHonorSlip = useCallback(() => setActiveHonorSlip(null), []);
 
   const handleSessionExpired = useCallback(() => {
     clearPortalSessionCache();
@@ -143,6 +148,11 @@ export function PersonalWorkspace({
 
     const controller = new AbortController();
     const seq = ++requestSeqRef.current;
+    let didTimeout = false;
+    const timeoutId = window.setTimeout(() => {
+      didTimeout = true;
+      controller.abort();
+    }, 20_000);
 
     const params = new URLSearchParams({ scope, section });
     if (selectedChildId) params.set('student_id', selectedChildId);
@@ -172,29 +182,43 @@ export function PersonalWorkspace({
         setErrorStatus(null);
       })
       .catch((err) => {
-        if ((err as { name?: string })?.name === 'AbortError') return;
         if (seq !== requestSeqRef.current) return;
+        if ((err as { name?: string })?.name === 'AbortError') {
+          if (didTimeout) {
+            setErrorStatus(408);
+            setError('Permintaan ke server melebihi batas waktu. Periksa koneksi lalu coba lagi.');
+          }
+          return;
+        }
         const status =
           typeof (err as { status?: unknown })?.status === 'number'
             ? (err as { status: number }).status
             : null;
         if (status === 401) {
           clearPortalSessionCache();
+          setActiveSlip(null);
+          setActiveSppSlip(null);
+          setActiveHonorSlip(null);
           setData(null);
           setCachedChildren([]);
         } else if (status === 403) {
+          setActiveSlip(null);
+          setActiveSppSlip(null);
+          setActiveHonorSlip(null);
           setData(null);
         }
         setErrorStatus(status);
         setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
       })
       .finally(() => {
-        if (!controller.signal.aborted && seq === requestSeqRef.current) {
+        window.clearTimeout(timeoutId);
+        if ((!controller.signal.aborted || didTimeout) && seq === requestSeqRef.current) {
           setLoading(false);
         }
       });
 
     return () => {
+      window.clearTimeout(timeoutId);
       controller.abort();
     };
   }, [
@@ -210,11 +234,13 @@ export function PersonalWorkspace({
   const sectionResetKey = `${scope}-${section}-${selectedChildId || data?.student?.id || 'default'}`;
   const childrenList = Array.isArray(data?.children) ? data.children : cachedChildren;
   const isUnauthenticated = !sessionLoading && !sessionUserId;
+  const isSessionExpired = isUnauthenticated || errorStatus === 401;
   const effectiveError = isUnauthenticated
     ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
     : error;
   const effectiveErrorStatus = isUnauthenticated ? 401 : errorStatus;
-  const isFetching = loading && !sessionLoading && Boolean(sessionUserId) && isClientScopeAuthorized;
+  const isFetching =
+    loading && !sessionLoading && Boolean(sessionUserId) && isClientScopeAuthorized && !isSessionExpired;
   const isInitialLoading = (isFetching || sessionLoading) && !data && !effectiveError;
   const isRefreshing = isFetching && Boolean(data);
   const loginHref = pathname ? `/login?next=${encodeURIComponent(pathname)}` : '/login';
@@ -236,7 +262,7 @@ export function PersonalWorkspace({
             {title}
           </h1>
           <p className="text-xs text-slate-500 mt-1 leading-relaxed">{subtitle}</p>
-          {!error && data?.student && (
+          {!effectiveError && data?.student && (
             <div className="flex flex-wrap items-center gap-2 mt-3">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold max-w-full break-words">
                 <UserCheck className="w-3.5 h-3.5 shrink-0" />
@@ -255,7 +281,7 @@ export function PersonalWorkspace({
               )}
             </div>
           )}
-          {!error && data?.teacher && scope === 'gtk' && (
+          {!effectiveError && data?.teacher && scope === 'gtk' && (
             <div className="flex flex-wrap items-center gap-2 mt-3">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold max-w-full break-words">
                 <UserCheck className="w-3.5 h-3.5 shrink-0" />
@@ -284,7 +310,7 @@ export function PersonalWorkspace({
               </label>
               <select
                 id="personal-child-select"
-                disabled={isFetching || isUnauthenticated}
+                disabled={isFetching || isSessionExpired}
                 value={selectedChildId || data?.student?.id || ''}
                 onChange={(e) => {
                   setLoading(true);
@@ -310,13 +336,13 @@ export function PersonalWorkspace({
             type="button"
             aria-busy={isFetching || undefined}
             onClick={() => {
-              if (isUnauthenticated) return;
+              if (isSessionExpired || isFetching) return;
               setLoading(true);
               setError(null);
               setErrorStatus(null);
               setReloadTick((t) => t + 1);
             }}
-            disabled={isFetching || sessionLoading || isUnauthenticated}
+            disabled={isFetching || sessionLoading || isSessionExpired}
             className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xs font-semibold text-slate-700 transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
@@ -403,6 +429,7 @@ export function PersonalWorkspace({
               data={data}
               scope={scope}
               onSelectSlip={setActiveSlip}
+              onSessionExpired={handleSessionExpired}
             />
           )}
 
@@ -458,13 +485,13 @@ export function PersonalWorkspace({
       )}
 
       {section === 'tabungan' && activeSlip && (
-        <SavingsSlipModal slip={activeSlip} onClose={() => setActiveSlip(null)} />
+        <SavingsSlipModal slip={activeSlip} onClose={handleCloseSlip} />
       )}
       {section === 'spp' && activeSppSlip && (
-        <SppSlipModal slip={activeSppSlip} onClose={() => setActiveSppSlip(null)} />
+        <SppSlipModal slip={activeSppSlip} onClose={handleCloseSppSlip} />
       )}
       {section === 'honorarium' && activeHonorSlip && (
-        <HonorariumSlipModal slip={activeHonorSlip} onClose={() => setActiveHonorSlip(null)} />
+        <HonorariumSlipModal slip={activeHonorSlip} onClose={handleCloseHonorSlip} />
       )}
     </div>
   );

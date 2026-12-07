@@ -13,7 +13,11 @@ import {
   Settings2,
 } from 'lucide-react';
 import { PermissionDeniedState } from '@/components/ui/state-views';
-import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
+import { PERMISSIONS, hasRolePermission } from '@/lib/auth/rbac';
+import {
+  clearPortalSessionCache,
+  usePortalSession,
+} from '@/lib/hooks/use-portal-session';
 import {
   SurveyModuleRunner,
   type SurveyTaskDescriptor,
@@ -65,6 +69,11 @@ const CATEGORY_SCOPE_NOTE: Record<SurveyGtkCategory, string> = {
 
 export default function PortalGtkSurveiPage() {
   const pathname = usePathname() || '/portal/gtk/survei';
+  const { user: sessionUser, roles: sessionRoles, loading: sessionLoading } = usePortalSession();
+  const isClientScopeAuthorized =
+    sessionLoading ||
+    !sessionUser ||
+    hasRolePermission(sessionRoles, PERMISSIONS.GTK_PERSONAL_VIEW);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +84,11 @@ export default function PortalGtkSurveiPage() {
 
   const executeLoad = useCallback(
     async (controller: AbortController, seq: number) => {
+      let didTimeout = false;
+      const timeoutId = window.setTimeout(() => {
+        didTimeout = true;
+        controller.abort();
+      }, 20_000);
       try {
         const res = await fetch('/api/survei/me?group=GTK', {
           cache: 'no-store',
@@ -95,8 +109,17 @@ export default function PortalGtkSurveiPage() {
         setError(null);
         setErrorStatus(null);
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
-        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+        if (seq !== loadSeqRef.current) return;
+        if ((err as Error)?.name === 'AbortError') {
+          if (didTimeout) {
+            setErrorStatus(408);
+            setError(
+              'Permintaan ke server melebihi batas waktu. Periksa koneksi internet Anda lalu coba lagi.'
+            );
+          }
+          return;
+        }
+        if (controller.signal.aborted) return;
 
         const status =
           typeof (err as { status?: unknown })?.status === 'number'
@@ -116,7 +139,8 @@ export default function PortalGtkSurveiPage() {
                 'Gagal terhubung ke server. Periksa koneksi internet Anda.'
         );
       } finally {
-        if (!controller.signal.aborted && seq === loadSeqRef.current) {
+        window.clearTimeout(timeoutId);
+        if ((!controller.signal.aborted || didTimeout) && seq === loadSeqRef.current) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -142,6 +166,7 @@ export default function PortalGtkSurveiPage() {
   );
 
   useEffect(() => {
+    if (sessionLoading || !sessionUser || !isClientScopeAuthorized) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -151,7 +176,7 @@ export default function PortalGtkSurveiPage() {
     return () => {
       controller.abort();
     };
-  }, [executeLoad]);
+  }, [executeLoad, isClientScopeAuthorized, sessionLoading, sessionUser]);
 
   const tasks = useMemo<SurveyTaskDescriptor[]>(() => {
     if (!data?.questions) return [];
@@ -197,7 +222,23 @@ export default function PortalGtkSurveiPage() {
     ];
   }, [data]);
 
-  if (loading) {
+  const isUnauthenticated = !sessionLoading && !sessionUser;
+  const effectiveError = isUnauthenticated
+    ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+    : error;
+  const effectiveErrorStatus = isUnauthenticated ? 401 : errorStatus;
+  const effectiveLoading =
+    (loading || sessionLoading) && !isUnauthenticated && isClientScopeAuthorized;
+
+  if (!sessionLoading && !isClientScopeAuthorized) {
+    return (
+      <div className="min-w-0 max-w-full overflow-x-clip py-2">
+        <PermissionDeniedState currentRoles={sessionRoles} />
+      </div>
+    );
+  }
+
+  if (effectiveLoading) {
     return (
       <div className="min-w-0 max-w-full overflow-x-clip">
         <div
@@ -214,15 +255,15 @@ export default function PortalGtkSurveiPage() {
     );
   }
 
-  if (error && errorStatus === 403) {
+  if (effectiveError && effectiveErrorStatus === 403) {
     return (
       <div className="min-w-0 max-w-full overflow-x-clip py-2">
-        <PermissionDeniedState description={error} />
+        <PermissionDeniedState description={effectiveError} currentRoles={sessionRoles} />
       </div>
     );
   }
 
-  if (error) {
+  if (effectiveError) {
     const loginHref = `/login?next=${encodeURIComponent(pathname)}`;
     return (
       <div className="min-w-0 max-w-full overflow-x-clip">
@@ -234,15 +275,15 @@ export default function PortalGtkSurveiPage() {
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
             <div className="min-w-0">
               <p className="font-bold text-rose-900">
-                {errorStatus === 401
+                {effectiveErrorStatus === 401
                   ? 'Sesi Login Berakhir'
                   : 'Tidak Dapat Memuat Survei'}
               </p>
-              <p className="mt-0.5 break-words">{error}</p>
+              <p className="mt-0.5 break-words">{effectiveError}</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {errorStatus === 401 ? (
+            {effectiveErrorStatus === 401 ? (
               <Link
                 href={loginHref}
                 className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 transition"
@@ -253,6 +294,7 @@ export default function PortalGtkSurveiPage() {
             ) : (
               <button
                 type="button"
+                aria-busy={refreshing || undefined}
                 onClick={() => void loadSurvey(true)}
                 disabled={refreshing}
                 className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl border border-rose-300 bg-white px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100/70 disabled:opacity-50 transition"
@@ -362,10 +404,13 @@ export default function PortalGtkSurveiPage() {
           label: 'Kembali ke Beranda Portal',
         }}
         onSubmitTask={async (payload) => {
+          const submitController = new AbortController();
+          const submitTimeout = window.setTimeout(() => submitController.abort(), 20_000);
           try {
             const res = await fetch('/api/survei/submit', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
+              signal: submitController.signal,
               body: JSON.stringify({
                 respondentGroup: 'GTK',
                 ...payload,
@@ -396,12 +441,21 @@ export default function PortalGtkSurveiPage() {
             await loadSurvey(true);
             return { ok: true };
           } catch (err) {
+            if ((err as Error)?.name === 'AbortError') {
+              return {
+                ok: false,
+                error:
+                  'Pengiriman jawaban melebihi batas waktu. Periksa koneksi internet Anda lalu coba kirim ulang.',
+              };
+            }
             return {
               ok: false,
               error:
                 (err as Error)?.message ||
                 'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.',
             };
+          } finally {
+            window.clearTimeout(submitTimeout);
           }
         }}
       />

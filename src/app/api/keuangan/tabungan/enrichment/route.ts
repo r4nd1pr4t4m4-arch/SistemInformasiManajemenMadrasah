@@ -548,6 +548,13 @@ export async function POST(request: Request) {
         );
       }
 
+      if (p.data.planned_date < todayIso) {
+        return NextResponse.json(
+          { error: 'Tanggal rencana penarikan tidak boleh lebih awal dari hari ini.' },
+          { status: 400 }
+        );
+      }
+
       const canWithdrawAcc = await canUserAccessSavingsAccount(
         supabase,
         session,
@@ -821,11 +828,30 @@ export async function POST(request: Request) {
         .object({
           account_id: z.string().uuid(),
           auto_save_from_honorarium: z.boolean(),
-          auto_save_amount: z.number().min(0).max(100_000_000),
+          auto_save_amount: z.number().finite().min(0).max(100_000_000),
+        })
+        .superRefine((val, ctx) => {
+          const rounded = Math.round(val.auto_save_amount);
+          if (val.auto_save_from_honorarium) {
+            if (rounded < 1000) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: 'Nominal tabungan sukarela minimal Rp 1.000 saat diaktifkan.',
+              });
+            } else if (rounded % 1000 !== 0) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: 'Nominal tabungan sukarela harus kelipatan Rp 1.000.',
+              });
+            }
+          }
         })
         .safeParse(body);
       if (!p.success) {
-        return NextResponse.json({ error: 'Pengaturan tabungan sukarela tidak valid.' }, { status: 400 });
+        return NextResponse.json(
+          { error: p.error.issues[0]?.message || 'Pengaturan tabungan sukarela tidak valid.' },
+          { status: 400 }
+        );
       }
       const canUpdateAuto = await canUserAccessSavingsAccount(
         supabase,

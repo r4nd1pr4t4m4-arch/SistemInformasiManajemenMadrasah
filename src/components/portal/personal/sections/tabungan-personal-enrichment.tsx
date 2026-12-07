@@ -42,9 +42,11 @@ interface WithdrawalReqRow {
 export function TabunganPersonalEnrichmentPanel({
   account,
   scope,
+  onSessionExpired,
 }: {
   account: PersonalPayload['savingsAccounts'][number];
   scope: PersonalScope;
+  onSessionExpired?: () => void;
 }) {
   const pathname = usePathname() || `/portal/${scope}/tabungan`;
   const todayIso = useMemo(() => getTodayWibIsoDate(), []);
@@ -72,6 +74,7 @@ export function TabunganPersonalEnrichmentPanel({
   const [showGoalForm, setShowGoalForm] = useState(false);
 
   const [showWithdrawForm, setShowWithdrawForm] = useState(false);
+  const [showAllWithdrawals, setShowAllWithdrawals] = useState(false);
   const [withdrawForm, setWithdrawForm] = useState({
     requested_amount: defaultWithdrawAmount >= 1000 ? defaultWithdrawAmount : 1000,
     planned_date: todayIso,
@@ -80,6 +83,11 @@ export function TabunganPersonalEnrichmentPanel({
 
   const executeLoadEnrichment = useCallback(
     async (controller: AbortController, seq: number) => {
+      let didTimeout = false;
+      const timeoutId = window.setTimeout(() => {
+        didTimeout = true;
+        controller.abort();
+      }, 20_000);
       try {
         const res = await fetch(
           `/api/keuangan/tabungan/enrichment?accountId=${encodeURIComponent(account.id)}`,
@@ -95,6 +103,7 @@ export function TabunganPersonalEnrichmentPanel({
             clearPortalSessionCache();
             setAuthExpired(true);
             setLoadError('Sesi login Anda telah berakhir. Silakan masuk kembali.');
+            onSessionExpired?.();
           } else {
             setLoadError(data?.error || 'Gagal memuat target tabungan & rencana penarikan.');
           }
@@ -109,14 +118,20 @@ export function TabunganPersonalEnrichmentPanel({
         setAuthExpired(false);
         setLoadError(null);
       } catch (err) {
-        if ((err as { name?: string })?.name === 'AbortError') return;
+        if ((err as { name?: string })?.name === 'AbortError') {
+          if (didTimeout && seq === loadSeqRef.current) {
+            setLoadError('Permintaan melebihi batas waktu. Periksa koneksi lalu coba lagi.');
+          }
+          return;
+        }
         if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         setLoadError('Gagal terhubung ke server untuk memuat target tabungan.');
       } finally {
+        window.clearTimeout(timeoutId);
         if (seq === loadSeqRef.current) setLoadingEnrichment(false);
       }
     },
-    [account.id]
+    [account.id, onSessionExpired]
   );
 
   const loadEnrichment = useCallback(async () => {
@@ -172,6 +187,7 @@ export function TabunganPersonalEnrichmentPanel({
         if (res.status === 401) {
           clearPortalSessionCache();
           setAuthExpired(true);
+          onSessionExpired?.();
         }
         setMsg({
           type: 'err',
@@ -210,6 +226,7 @@ export function TabunganPersonalEnrichmentPanel({
         if (res.status === 401) {
           clearPortalSessionCache();
           setAuthExpired(true);
+          onSessionExpired?.();
         }
         setMsg({
           type: 'err',
@@ -267,6 +284,7 @@ export function TabunganPersonalEnrichmentPanel({
         if (res.status === 401) {
           clearPortalSessionCache();
           setAuthExpired(true);
+          onSessionExpired?.();
         }
         setMsg({
           type: 'err',
@@ -297,7 +315,18 @@ export function TabunganPersonalEnrichmentPanel({
   }
 
   async function handleSaveAutoSave() {
-    if (busyRef.current || scope !== 'gtk') return;
+    if (busyRef.current || scope !== 'gtk' || authExpired) return;
+    const roundedAmount = Math.max(0, Math.round(Number(autoSaveAmount) || 0));
+    if (autoSaveEnabled) {
+      if (roundedAmount < 1000) {
+        setMsg({ type: 'err', text: 'Nominal tabungan sukarela minimal Rp 1.000 saat diaktifkan.' });
+        return;
+      }
+      if (roundedAmount % 1000 !== 0) {
+        setMsg({ type: 'err', text: 'Nominal tabungan sukarela harus kelipatan Rp 1.000.' });
+        return;
+      }
+    }
     busyRef.current = true;
     setBusy(true);
     setMsg(null);
@@ -309,7 +338,7 @@ export function TabunganPersonalEnrichmentPanel({
           action: 'UPDATE_GTK_AUTO_SAVE',
           account_id: account.id,
           auto_save_from_honorarium: autoSaveEnabled,
-          auto_save_amount: Math.max(0, Math.round(Number(autoSaveAmount) || 0)),
+          auto_save_amount: roundedAmount,
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -317,6 +346,7 @@ export function TabunganPersonalEnrichmentPanel({
         if (res.status === 401) {
           clearPortalSessionCache();
           setAuthExpired(true);
+          onSessionExpired?.();
         }
         setMsg({
           type: 'err',
@@ -327,6 +357,7 @@ export function TabunganPersonalEnrichmentPanel({
         });
         return;
       }
+      setAutoSaveAmount(roundedAmount);
       setMsg({ type: 'ok', text: 'Pengaturan tabungan sukarela dari honorarium GTK tersimpan.' });
     } catch {
       setMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menyimpan pengaturan.' });
@@ -381,19 +412,27 @@ export function TabunganPersonalEnrichmentPanel({
           <div className="flex flex-wrap gap-2 shrink-0">
             <button
               type="button"
+              disabled={authExpired || busy}
               aria-expanded={showGoalForm}
               onClick={() => {
-                setShowGoalForm((v) => !v);
+                setShowGoalForm((v) => {
+                  const next = !v;
+                  if (!next) {
+                    setGoalForm({ title: '', target_amount: 500000, target_date: '' });
+                  }
+                  return next;
+                });
                 setShowWithdrawForm(false);
                 setMsg(null);
               }}
-              className="min-h-[42px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 inline-flex items-center gap-1.5 transition"
+              className="min-h-[42px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center gap-1.5 transition"
             >
               <Plus className="w-3.5 h-3.5" /> Tambah Target
             </button>
             {account.is_active && maxWithdrawMultiple >= 1000 && (
               <button
                 type="button"
+                disabled={authExpired || busy}
                 aria-expanded={showWithdrawForm}
                 onClick={() => {
                   setShowWithdrawForm((v) => {
@@ -411,7 +450,7 @@ export function TabunganPersonalEnrichmentPanel({
                   setShowGoalForm(false);
                   setMsg(null);
                 }}
-                className="min-h-[42px] sm:min-h-[38px] px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-bold hover:bg-amber-100 inline-flex items-center gap-1.5 transition"
+                className="min-h-[42px] sm:min-h-[38px] px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-bold hover:bg-amber-100 disabled:opacity-50 inline-flex items-center gap-1.5 transition"
               >
                 <Banknote className="w-3.5 h-3.5" /> Ajukan Penarikan
               </button>
@@ -612,24 +651,25 @@ export function TabunganPersonalEnrichmentPanel({
               <span className="break-words">{loadError}</span>
             </span>
             <div className="flex items-center gap-2 shrink-0">
-              {authExpired && (
+              {authExpired ? (
                 <Link
                   href={`/login?next=${encodeURIComponent(pathname)}`}
                   className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-700 text-white font-semibold hover:bg-rose-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
                 >
                   <LogIn className="w-3 h-3" /> Masuk Kembali
                 </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoadingEnrichment(true);
+                    void loadEnrichment();
+                  }}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
+                >
+                  <RefreshCw className="w-3 h-3" /> Coba Lagi
+                </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setLoadingEnrichment(true);
-                  void loadEnrichment();
-                }}
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-semibold hover:bg-rose-100/60 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
-              >
-                <RefreshCw className="w-3 h-3" /> Coba Lagi
-              </button>
             </div>
           </div>
         )}
@@ -679,10 +719,10 @@ export function TabunganPersonalEnrichmentPanel({
                       ) : (
                         <button
                           type="button"
-                          disabled={Boolean(deletingGoalId)}
+                          disabled={authExpired || Boolean(deletingGoalId)}
                           onClick={() => setConfirmDeleteGoalId(g.id)}
                           aria-label={`Hapus target ${g.title}`}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -711,8 +751,21 @@ export function TabunganPersonalEnrichmentPanel({
 
         {wReqs.length > 0 && (
           <div className="space-y-2 pt-2 border-t border-slate-100">
-            <p className="text-[11px] font-bold text-slate-600">Status Pengajuan Penarikan Terakhir</p>
-            {wReqs.slice(0, 3).map((w) => (
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold text-slate-600">
+                Status Pengajuan Penarikan ({wReqs.length})
+              </p>
+              {wReqs.length > 3 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllWithdrawals((v) => !v)}
+                  className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
+                >
+                  {showAllWithdrawals ? 'Tampilkan Ringkas' : `Lihat Semua (${wReqs.length})`}
+                </button>
+              )}
+            </div>
+            {(showAllWithdrawals ? wReqs : wReqs.slice(0, 3)).map((w) => (
               <div
                 key={w.id}
                 className="rounded-xl bg-slate-50 border border-slate-100 px-3.5 py-2.5 text-[11px] space-y-1 min-w-0"
@@ -754,42 +807,51 @@ export function TabunganPersonalEnrichmentPanel({
 
       {/* Khusus Portal GTK: Opsi Potong Sukarela Honorarium -> Tabungan */}
       {scope === 'gtk' && (
-        <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 border border-indigo-200/70 bg-indigo-50/30">
+        <div className="glass-card rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 border border-indigo-200/70 bg-indigo-50/30 min-w-0">
           <div className="space-y-0.5 min-w-0">
             <h4 className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
               <Wallet className="w-4 h-4 text-indigo-700 shrink-0" />
               <span>Tabungan Sukarela dari Honorarium Bulanan GTK</span>
             </h4>
-            <p className="text-[11px] text-indigo-800/80">
-              Sisihkan sebagian honorarium bulanan secara sukarela langsung ke rekening tabungan pribadi Anda.
+            <p className="text-[11px] text-indigo-800/80 leading-relaxed">
+              Sisihkan sebagian honorarium bulanan secara sukarela langsung ke rekening tabungan pribadi Anda
+              {autoSaveEnabled && autoSaveAmount >= 1000
+                ? ` (${formatRupiah(Math.round(autoSaveAmount))} / bulan)`
+                : '.'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 cursor-pointer">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-2 min-h-[40px] text-xs font-semibold text-slate-800 cursor-pointer">
               <input
                 type="checkbox"
+                disabled={authExpired || busy}
                 checked={autoSaveEnabled}
                 onChange={(e) => setAutoSaveEnabled(e.target.checked)}
+                className="w-4 h-4 accent-indigo-600"
               />
               Aktifkan
             </label>
             <input
               type="number"
-              step={10000}
-              min={0}
-              disabled={!autoSaveEnabled}
+              aria-label="Nominal tabungan sukarela dari honorarium (Rp)"
+              step={1000}
+              min={autoSaveEnabled ? 1000 : 0}
+              max={100000000}
+              disabled={authExpired || busy || !autoSaveEnabled}
               value={autoSaveAmount}
               onChange={(e) => setAutoSaveAmount(Number(e.target.value) || 0)}
-              className="w-32 min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-sm sm:text-xs font-semibold tabular-nums disabled:opacity-50"
+              placeholder="Kelipatan Rp 1.000"
+              className="w-full sm:w-36 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-sm sm:text-xs font-semibold tabular-nums disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
             />
             <button
               type="button"
-              disabled={busy}
+              disabled={authExpired || busy}
               aria-busy={busy || undefined}
               onClick={() => void handleSaveAutoSave()}
-              className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 disabled:opacity-50 transition"
+              className="w-full sm:w-auto min-h-[42px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 disabled:opacity-50 transition"
             >
-              Simpan
+              {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Simpan</span>
             </button>
           </div>
         </div>

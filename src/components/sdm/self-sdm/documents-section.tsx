@@ -42,6 +42,7 @@ export function SelfSdmDocumentsSection({
     if (!gtkData) return null;
     return (
       <SdmDocumentSection
+        key={String(gtkData.teacher.id)}
         entityType="GTK"
         entityId={String(gtkData.teacher.id)}
         documentOptions={GTK_DOC_OPTIONS}

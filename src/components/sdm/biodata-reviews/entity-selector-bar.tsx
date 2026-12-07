@@ -60,10 +60,11 @@ export function EntitySelectorBar({
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
+            aria-label={placeholder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={placeholder}
-            className="w-full min-h-[40px] pl-8 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+            className="w-full min-h-[44px] sm:min-h-[40px] pl-8 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
           />
         </div>
 
@@ -72,7 +73,7 @@ export function EntitySelectorBar({
             aria-label={title}
             value={selectedId}
             onChange={(e) => onSelect(e.target.value)}
-            className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+            className="w-full min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
           >
             <option value="">-- Data Pribadi Saya (Jika Terdaftar) --</option>
             {filtered.map((opt) => (

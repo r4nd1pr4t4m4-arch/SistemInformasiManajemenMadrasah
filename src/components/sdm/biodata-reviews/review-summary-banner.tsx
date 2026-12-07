@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -9,11 +9,14 @@ import {
   ExternalLink,
   Loader2,
 } from 'lucide-react';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   getReviewTargetMeta,
   type ReviewEntityType,
 } from '@/lib/sdm/biodata-review-registry';
 import type { BiodataReviewItem } from './types';
+
+const REQUEST_TIMEOUT_MS = 20_000;
 
 interface ReviewSummaryBannerProps {
   entityType: ReviewEntityType;
@@ -39,6 +42,7 @@ export function ReviewSummaryBanner({
   onNotifyToast,
 }: ReviewSummaryBannerProps) {
   const [sendingNotify, setSendingNotify] = useState(false);
+  const sendingRef = useRef(false);
 
   if (!entityId || reviews.length === 0) return null;
 
@@ -60,12 +64,16 @@ export function ReviewSummaryBanner({
   }
 
   async function handleSendBatchNotification() {
-    if (!entityId || openReviews.length === 0) return;
+    if (!entityId || openReviews.length === 0 || sendingRef.current) return;
+    sendingRef.current = true;
     setSendingNotify(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch('/api/sdm/biodata-reviews', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           action: 'notify',
           entity_type: entityType,
@@ -73,12 +81,19 @@ export function ReviewSummaryBanner({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) clearPortalSessionCache();
       if (!res.ok) throw new Error(data.error || 'Gagal mengirim notifikasi revisi.');
       onNotified?.();
       onNotifyToast?.('ok', data.message || 'Notifikasi perbaikan berhasil dikirim.');
     } catch (err) {
-      onNotifyToast?.('err', (err as Error).message);
+      const msg =
+        (err as Error)?.name === 'AbortError'
+          ? 'Permintaan mengirim notifikasi melebihi batas waktu. Silakan coba lagi.'
+          : (err as Error).message;
+      onNotifyToast?.('err', msg);
     } finally {
+      clearTimeout(timeoutId);
+      sendingRef.current = false;
       setSendingNotify(false);
     }
   }
@@ -121,8 +136,9 @@ export function ReviewSummaryBanner({
           <button
             type="button"
             disabled={sendingNotify}
+            aria-busy={sendingNotify || undefined}
             onClick={() => void handleSendBatchNotification()}
-            className={`shrink-0 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-semibold transition shadow-xs disabled:opacity-50 ${
+            className={`shrink-0 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-semibold transition shadow-xs disabled:opacity-50 ${
               unsentCount > 0
                 ? 'bg-amber-600 hover:bg-amber-700 ring-2 ring-amber-400/60'
                 : 'bg-amber-600 hover:bg-amber-700'
@@ -152,7 +168,7 @@ export function ReviewSummaryBanner({
                 key={rev.id}
                 type="button"
                 onClick={() => anchorId && jumpToTarget(anchorId)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-semibold transition ${
+                className={`min-h-[34px] sm:min-h-[30px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-semibold transition ${
                   rev.status === 'OPEN'
                     ? 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100'
                     : 'bg-white border-sky-300 text-sky-900 hover:bg-sky-100'

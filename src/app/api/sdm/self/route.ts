@@ -26,22 +26,36 @@ import {
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
 
+const DATE_YYYY_MM_DD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const optionalBirthDateSchema = z
+  .string()
+  .optional()
+  .nullable()
+  .refine(
+    (val) => {
+      if (!val || val.trim() === '') return true;
+      return DATE_YYYY_MM_DD_REGEX.test(val.trim());
+    },
+    { message: 'Format tanggal lahir harus YYYY-MM-DD.' }
+  );
+
 const UpdateSelfGtkSchema = z.object({
   scope: z.literal('gtk'),
   id: z.string().uuid(),
   nik: nikSchema,
   gender: z.enum(['L', 'P']).optional().nullable(),
-  birth_place: z.string().optional().nullable(),
-  birth_date: z.string().optional().nullable(),
-  address: z.string().optional().nullable(),
-  rt_rw: z.string().optional().nullable(),
-  village: z.string().optional().nullable(),
-  district: z.string().optional().nullable(),
-  city: z.string().optional().nullable(),
-  province: z.string().optional().nullable(),
-  education_level: z.string().optional().nullable(),
-  major: z.string().optional().nullable(),
-  last_campus: z.string().optional().nullable(),
+  birth_place: z.string().max(150, 'Tempat lahir maksimal 150 karakter.').optional().nullable(),
+  birth_date: optionalBirthDateSchema,
+  address: z.string().max(500, 'Alamat maksimal 500 karakter.').optional().nullable(),
+  rt_rw: z.string().max(30, 'RT/RW maksimal 30 karakter.').optional().nullable(),
+  village: z.string().max(120, 'Desa/Kelurahan maksimal 120 karakter.').optional().nullable(),
+  district: z.string().max(120, 'Kecamatan maksimal 120 karakter.').optional().nullable(),
+  city: z.string().max(120, 'Kabupaten/Kota maksimal 120 karakter.').optional().nullable(),
+  province: z.string().max(120, 'Provinsi maksimal 120 karakter.').optional().nullable(),
+  education_level: z.string().max(50, 'Jenjang pendidikan maksimal 50 karakter.').optional().nullable(),
+  major: z.string().max(150, 'Jurusan/Prodi maksimal 150 karakter.').optional().nullable(),
+  last_campus: z.string().max(200, 'Nama kampus maksimal 200 karakter.').optional().nullable(),
   graduation_year: z.preprocess(
     (v) => (v === '' || v === undefined ? null : v),
     z.coerce
@@ -51,9 +65,9 @@ const UpdateSelfGtkSchema = z.object({
       .max(2100, 'Tahun lulus maksimal 2100.')
       .nullable()
   ),
-  thesis_title: z.string().optional().nullable(),
-  thesis_abstract: z.string().optional().nullable(),
-  thesis_keywords: z.union([z.array(z.string()), z.string()]).optional().nullable(),
+  thesis_title: z.string().max(500, 'Judul karya ilmiah maksimal 500 karakter.').optional().nullable(),
+  thesis_abstract: z.string().max(5000, 'Abstrak maksimal 5000 karakter.').optional().nullable(),
+  thesis_keywords: z.union([z.array(z.string().max(100)).max(20), z.string().max(500)]).optional().nullable(),
   thesis_article_url: thesisArticleUrlSchema,
 });
 
@@ -105,6 +119,36 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       { error: 'Parameter guardianId tidak valid.' },
       { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  // Tolak inspeksi entitas lain jika tidak memiliki izin review Admin/TU
+  if ((requestedTeacherId || requestedGuardianId) && !canReview) {
+    return NextResponse.json(
+      { error: 'Anda tidak memiliki izin meninjau biodata pengguna lain.' },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  // Validasi RBAC berdasarkan scope yang diminta
+  if (
+    requestedScope === 'gtk' &&
+    !canReview &&
+    !hasAnyRole(session, PERMISSIONS.GTK_BIODATA_VIEW)
+  ) {
+    return NextResponse.json(
+      { error: 'Anda tidak memiliki akses ke biodata GTK.' },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+  if (
+    requestedScope === 'orang-tua' &&
+    !canReview &&
+    !hasAnyRole(session, PERMISSIONS.ORTU_BIODATA_VIEW)
+  ) {
+    return NextResponse.json(
+      { error: 'Anda tidak memiliki akses ke biodata orang tua/wali.' },
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -162,18 +206,21 @@ export async function GET(request: NextRequest) {
       };
     }
 
-    return NextResponse.json({
-      gtk: gtkPayload,
-      guardians: [],
-      gtkReviews,
-      guardianReviewsById: {},
-      hasDualRole: false,
-      canManageSdm: hasAnyRole(session, PERMISSIONS.SDM_MANAGE),
-      canReview: true,
-      isInspectingOther: Boolean(tRow && tRow.profile_id !== session.userId),
-      teachersList: teachersListRes.data || [],
-      guardiansList: [],
-    });
+    return NextResponse.json(
+      {
+        gtk: gtkPayload,
+        guardians: [],
+        gtkReviews,
+        guardianReviewsById: {},
+        hasDualRole: false,
+        canManageSdm: hasAnyRole(session, PERMISSIONS.SDM_MANAGE),
+        canReview: true,
+        isInspectingOther: Boolean(tRow && tRow.profile_id !== session.userId),
+        teachersList: teachersListRes.data || [],
+        guardiansList: [],
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   // Mode Admin/TU meninjau Orang Tua/Wali lain secara spesifik
@@ -482,19 +529,45 @@ export async function PATCH(request: Request) {
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Supabase belum dikonfigurasi.' },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const raw = await request.json();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return NextResponse.json(
+        { error: 'Payload pembaruan biodata tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+    body = raw as Record<string, unknown>;
+  } catch {
+    return NextResponse.json(
+      { error: 'Format JSON tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   try {
-    const body = await request.json();
     const supabase = createSupabaseAdminClient();
 
     if (body.scope === 'gtk') {
+      if (!hasAnyRole(session, PERMISSIONS.GTK_BIODATA_VIEW)) {
+        return NextResponse.json(
+          { error: 'Anda tidak memiliki izin memperbarui biodata GTK.' },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+
       const parsed = UpdateSelfGtkSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
           { error: parsed.error.issues[0]?.message || 'Data biodata GTK tidak valid.' },
-          { status: 400 }
+          { status: 400, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -507,7 +580,7 @@ export async function PATCH(request: Request) {
       if (findErr || !existing || existing.profile_id !== session.userId) {
         return NextResponse.json(
           { error: 'Anda tidak memiliki akses untuk mengubah data GTK ini.' },
-          { status: 403 }
+          { status: 403, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -541,7 +614,12 @@ export async function PATCH(request: Request) {
         .select('*')
         .single();
 
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (error) {
+        return NextResponse.json(
+          { error: sanitizeApiError(error) },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
+      }
 
       await Promise.all([
         syncSharedBiodataAcrossSelfEntities(
@@ -567,15 +645,22 @@ export async function PATCH(request: Request) {
         ),
       ]);
 
-      return NextResponse.json({ teacher: data });
+      return NextResponse.json({ teacher: data }, { headers: NO_STORE_HEADERS });
     }
 
     if (body.scope === 'orang-tua') {
+      if (!hasAnyRole(session, PERMISSIONS.ORTU_BIODATA_VIEW)) {
+        return NextResponse.json(
+          { error: 'Anda tidak memiliki izin memperbarui biodata orang tua/wali.' },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+
       const parsed = UpdateSelfGuardianSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
           { error: parsed.error.issues[0]?.message || 'Data biodata orang tua/wali tidak valid.' },
-          { status: 400 }
+          { status: 400, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -658,11 +743,14 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ guardian: data }, { headers: NO_STORE_HEADERS });
     }
 
-    return NextResponse.json({ error: 'Scope pembaruan tidak dikenal.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Scope pembaruan tidak dikenal.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     return NextResponse.json(
       { error: sanitizeApiError(err, 'Gagal memperbarui biodata.') },
-      { status: 500 }
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
 }

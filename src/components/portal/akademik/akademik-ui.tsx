@@ -182,6 +182,7 @@ export function AkademikModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !disableCloseRef.current) {
         e.preventDefault();
+        e.stopPropagation();
         onCloseRef.current();
       }
     };
@@ -224,13 +225,13 @@ export function AkademikModal({
             onClick={() => {
               if (!disableClose) onClose();
             }}
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 disabled:pointer-events-none shrink-0 transition cursor-pointer"
+            className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 disabled:pointer-events-none shrink-0 transition cursor-pointer"
             aria-label="Tutup dialog"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:pb-6 space-y-4">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-6 space-y-4">
           {children}
         </div>
       </div>

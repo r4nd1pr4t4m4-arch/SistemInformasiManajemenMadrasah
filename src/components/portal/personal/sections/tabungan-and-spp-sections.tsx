@@ -46,10 +46,12 @@ export function TabunganSection({
   data,
   scope,
   onSelectSlip,
+  onSessionExpired,
 }: {
   data: PersonalPayload;
   scope: PersonalScope;
   onSelectSlip: (slip: SavingsSlipData) => void;
+  onSessionExpired?: () => void;
 }) {
   const school = useInstitutionSettings();
   const todayIso = useMemo(() => getTodayWibIsoDate(), []);
@@ -136,7 +138,7 @@ export function TabunganSection({
 
   if (savingsAccounts.length === 0) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-6 min-w-0">
         <PersonalEmptyState
           icon={<Wallet className="w-8 h-8 text-slate-300" />}
           title={
@@ -217,9 +219,10 @@ export function TabunganSection({
       ownerName:
         acc?.owner_name ||
         data.student?.full_name ||
+        data.teacher?.full_name ||
         data.profile.fullName ||
         'Nasabah',
-      ownerType: acc?.owner_type || 'UMUM',
+      ownerType: acc?.owner_type || (scope === 'gtk' ? 'GTK' : 'UMUM'),
       transactionType: trx.transaction_type,
       amount: Number(trx.amount) || 0,
       feePercentage: Number(trx.fee_percentage) || 0,
@@ -232,7 +235,7 @@ export function TabunganSection({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <div
         className={`grid gap-4 ${savingsAccounts.length === 1
             ? 'grid-cols-1 max-w-xl'
@@ -278,6 +281,7 @@ export function TabunganSection({
           key={activeEnrichmentAccount.id}
           account={activeEnrichmentAccount}
           scope={scope}
+          onSessionExpired={onSessionExpired}
         />
       )}
 
@@ -301,28 +305,28 @@ export function TabunganSection({
         </div>
       )}
 
-      <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4">
+      <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4 min-w-0">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
               <Banknote className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>Riwayat Transaksi Setor &amp; Tarik Tabungan</span>
             </h2>
-            {data.savingsTransactions.length > 0 && (
+            {savingsTransactions.length > 0 && (
               <p className="text-[11px] font-medium text-slate-500 mt-0.5">
                 Menampilkan {displayedTrx.length} dari {filteredTrx.length} transaksi
-                {hasTrxFilter ? ` (total keseluruhan: ${data.savingsTransactions.length})` : ''}
+                {hasTrxFilter ? ` (total keseluruhan: ${savingsTransactions.length})` : ''}
               </p>
             )}
           </div>
 
-          {data.savingsTransactions.length > 0 && (
+          {savingsTransactions.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={filteredTrx.length === 0 || isInvalidRange || Boolean(exportingPdfMode)}
                 onClick={() => handleExportPdf('filtered')}
-                className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-xs font-semibold transition shadow-xs"
+                className="min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-xs font-semibold transition shadow-xs"
                 title={
                   hasTrxFilter
                     ? 'Unduh riwayat transaksi sesuai filter yang sedang aktif dalam format PDF'
@@ -337,7 +341,7 @@ export function TabunganSection({
                 <span>
                   {hasTrxFilter
                     ? `Unduh PDF Filter (${filteredTrx.length})`
-                    : `Unduh PDF Semua (${data.savingsTransactions.length})`}
+                    : `Unduh PDF Semua (${savingsTransactions.length})`}
                 </span>
               </button>
 
@@ -346,7 +350,7 @@ export function TabunganSection({
                   type="button"
                   disabled={Boolean(exportingPdfMode)}
                   onClick={() => handleExportPdf('all')}
-                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 hover:border-emerald-300 text-slate-700 text-xs font-semibold transition disabled:opacity-45"
+                  className="min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 hover:border-emerald-300 text-slate-700 text-xs font-semibold transition disabled:opacity-45"
                   title="Unduh seluruh riwayat transaksi tanpa filter dalam format PDF"
                 >
                   {exportingPdfMode === 'all' ? (
@@ -354,7 +358,7 @@ export function TabunganSection({
                   ) : (
                     <Download className="w-3.5 h-3.5" />
                   )}
-                  <span>Unduh Semua ({data.savingsTransactions.length})</span>
+                  <span>Unduh Semua ({savingsTransactions.length})</span>
                 </button>
               )}
             </div>
@@ -381,7 +385,7 @@ export function TabunganSection({
           </div>
         )}
 
-        {data.savingsTransactions.length > 0 && (
+        {savingsTransactions.length > 0 && (
           <div className="space-y-3 pt-1">
             {/* Baris 1: Pencarian, Rekening & Jenis Transaksi */}
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -396,7 +400,7 @@ export function TabunganSection({
                   }}
                   placeholder="Cari referensi, tanggal, atau keterangan..."
                   aria-label="Cari transaksi tabungan"
-                  className="w-full min-h-[40px] rounded-xl border border-slate-300/90 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  className="w-full min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300/90 bg-white pl-9 pr-11 py-2 text-sm sm:text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
                 {trxSearch && (
                   <button
@@ -406,7 +410,7 @@ export function TabunganSection({
                       setTrxVisibleCount(15);
                     }}
                     aria-label="Hapus pencarian transaksi"
-                    className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -414,7 +418,7 @@ export function TabunganSection({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {data.savingsAccounts.length > 1 && (
+                {savingsAccounts.length > 1 && (
                   <select
                     value={effectiveAccountFilter}
                     onChange={(e) => {
@@ -422,10 +426,10 @@ export function TabunganSection({
                       setTrxVisibleCount(15);
                     }}
                     aria-label="Filter rekening tabungan"
-                    className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm sm:text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                    className="min-h-[42px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm sm:text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                   >
                     <option value="ALL">Semua Rekening</option>
-                    {data.savingsAccounts.map((acc) => (
+                    {savingsAccounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
                         {acc.account_number}
                       </option>
@@ -521,7 +525,7 @@ export function TabunganSection({
                         setCustomStartDate(clamped);
                         setTrxVisibleCount(15);
                       }}
-                      className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                      className="w-full min-h-[42px] sm:min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                     />
                   </div>
                   <div>
@@ -542,7 +546,7 @@ export function TabunganSection({
                         setCustomEndDate(clamped);
                         setTrxVisibleCount(15);
                       }}
-                      className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                      className="w-full min-h-[42px] sm:min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                     />
                   </div>
                   {isInvalidRange && (
@@ -560,7 +564,7 @@ export function TabunganSection({
           </div>
         )}
 
-        {data.savingsTransactions.length === 0 ? (
+        {savingsTransactions.length === 0 ? (
           <p className="text-xs text-slate-400 py-6 text-center">
             Belum ada transaksi tercatat.
           </p>
@@ -575,7 +579,7 @@ export function TabunganSection({
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
+                className="inline-flex items-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition"
               >
                 <RotateCcw className="w-3.5 h-3.5" /> Reset Filter
               </button>
@@ -745,7 +749,7 @@ export function TabunganSection({
                 <button
                   type="button"
                   onClick={() => setTrxVisibleCount((c) => c + 15)}
-                  className="min-h-[40px] px-5 py-2 rounded-xl bg-white border border-slate-200 hover:border-emerald-300 text-xs font-semibold text-slate-700 hover:text-emerald-800 transition"
+                  className="min-h-[44px] sm:min-h-[40px] px-5 py-2 rounded-xl bg-white border border-slate-200 hover:border-emerald-300 text-xs font-semibold text-slate-700 hover:text-emerald-800 transition"
                 >
                   Muat Lebih Banyak ({filteredTrx.length - displayedTrx.length}{' '}
                   tersisa)

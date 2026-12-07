@@ -223,7 +223,12 @@ export async function POST(request: NextRequest) {
     const supabase = createSupabaseAdminClient();
     const canManageSdm = hasAnyRole(session, PERMISSIONS.SDM_MANAGE);
     if (!canManageSdm) {
-      const isOwner = await isSelfOwnerOfSdmEntity(supabase, session.userId, entityType, entityId);
+      const hasScopeRole =
+        (entityType === 'GTK' && hasAnyRole(session, PERMISSIONS.GTK_BIODATA_VIEW)) ||
+        (entityType === 'ORANG_TUA' && hasAnyRole(session, PERMISSIONS.ORTU_BIODATA_VIEW));
+      const isOwner = hasScopeRole
+        ? await isSelfOwnerOfSdmEntity(supabase, session.userId, entityType, entityId)
+        : false;
       if (!isOwner) {
         return NextResponse.json(
           { error: 'Anda tidak memiliki izin untuk mengunggah dokumen ini.' },
@@ -269,6 +274,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const safeOriginalFileName =
+      file.name.replace(/[\r\n\0]/g, '').trim().slice(0, 200) || `dokumen.${MIME_TO_EXT[file.type] || 'bin'}`;
+
     const { fileUrl, objectKey } = await uploadFileToStorage(
       supabase,
       buffer,
@@ -282,7 +290,7 @@ export async function POST(request: NextRequest) {
         document_type: documentType,
         document_title: documentTitle,
         document_number: documentNumber,
-        file_name: file.name,
+        file_name: safeOriginalFileName,
         file_url: fileUrl,
         object_key: objectKey,
         mime_type: file.type,
@@ -307,20 +315,25 @@ export async function POST(request: NextRequest) {
             .eq('id', existingDoc.id)
             .select('*')
             .single();
-          if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+          if (error) {
+            return NextResponse.json(
+              { error: sanitizeApiError(error) },
+              { status: 500, headers: NO_STORE_HEADERS }
+            );
+          }
           await syncStudentDocToGuardians(supabase, {
             studentId: entityId,
             documentType,
             documentTitle,
             documentNumber,
-            fileName: file.name,
+            fileName: safeOriginalFileName,
             fileUrl,
             objectKey,
             mimeType: file.type,
             fileSize: file.size,
             uploadedBy: session.userId,
           });
-          return NextResponse.json({ document: data });
+          return NextResponse.json({ document: data }, { headers: NO_STORE_HEADERS });
         }
       }
 
@@ -329,20 +342,25 @@ export async function POST(request: NextRequest) {
         .insert(payload)
         .select('*')
         .single();
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (error) {
+        return NextResponse.json(
+          { error: sanitizeApiError(error) },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
+      }
       await syncStudentDocToGuardians(supabase, {
         studentId: entityId,
         documentType,
         documentTitle,
         documentNumber,
-        fileName: file.name,
+        fileName: safeOriginalFileName,
         fileUrl,
         objectKey,
         mimeType: file.type,
         fileSize: file.size,
         uploadedBy: session.userId,
       });
-      return NextResponse.json({ document: data }, { status: 201 });
+      return NextResponse.json({ document: data }, { status: 201, headers: NO_STORE_HEADERS });
     }
 
     const isSharedSelfDoc = SHARED_SELF_DOC_TYPES.includes(documentType as 'KTP' | 'KK');
@@ -363,7 +381,7 @@ export async function POST(request: NextRequest) {
         document_type: documentType,
         document_title: documentTitle,
         document_number: documentNumber,
-        file_name: file.name,
+        file_name: safeOriginalFileName,
         file_url: fileUrl,
         object_key: objectKey,
         mime_type: file.type,
@@ -379,7 +397,12 @@ export async function POST(request: NextRequest) {
           .eq('id', existingSdm.id)
           .select('*')
           .single();
-        if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+        if (error) {
+          return NextResponse.json(
+            { error: sanitizeApiError(error) },
+            { status: 500, headers: NO_STORE_HEADERS }
+          );
+        }
         savedDoc = data;
       } else {
         const { data, error } = await supabase
@@ -387,7 +410,12 @@ export async function POST(request: NextRequest) {
           .insert(sdmPayload)
           .select('*')
           .single();
-        if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+        if (error) {
+          return NextResponse.json(
+            { error: sanitizeApiError(error) },
+            { status: 500, headers: NO_STORE_HEADERS }
+          );
+        }
         savedDoc = data;
       }
     } else {
@@ -399,7 +427,7 @@ export async function POST(request: NextRequest) {
           document_type: documentType,
           document_title: documentTitle,
           document_number: documentNumber,
-          file_name: file.name,
+          file_name: safeOriginalFileName,
           file_url: fileUrl,
           object_key: objectKey,
           mime_type: file.type,
@@ -409,7 +437,12 @@ export async function POST(request: NextRequest) {
         .select('*')
         .single();
 
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (error) {
+        return NextResponse.json(
+          { error: sanitizeApiError(error) },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
+      }
       savedDoc = data;
     }
 
@@ -423,7 +456,7 @@ export async function POST(request: NextRequest) {
         documentType,
         documentTitle,
         documentNumber,
-        fileName: file.name,
+        fileName: safeOriginalFileName,
         fileUrl,
         objectKey,
         mimeType: file.type,
@@ -442,7 +475,7 @@ export async function POST(request: NextRequest) {
           documentType,
           documentTitle,
           documentNumber,
-          fileName: file.name,
+          fileName: safeOriginalFileName,
           fileUrl,
           objectKey,
           mimeType: file.type,
@@ -465,20 +498,26 @@ export async function PATCH(request: NextRequest) {
   if (guard.errorResponse) return guard.errorResponse;
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Supabase belum dikonfigurasi.' },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
   }
 
   const VerifySchema = z.object({
     id: z.string().uuid(),
     verification_status: z.enum(['MENUNGGU', 'TERVERIFIKASI', 'DITOLAK']),
-    verification_notes: z.string().optional().nullable(),
+    verification_notes: z.string().max(500).optional().nullable(),
   });
 
   try {
     const body = await request.json();
     const parsed = VerifySchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Data verifikasi dokumen tidak valid.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Data verifikasi dokumen tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
     }
 
     const supabase = createSupabaseAdminClient();
@@ -517,6 +556,13 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
+  const rateLimitResponse = await enforceProxyRateLimit(request, 'sdm-doc-delete', {
+    ttlSeconds: 60,
+    maxRequests: 30,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitResponse) return rateLimitResponse;
+
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json(
       { error: 'Supabase belum dikonfigurasi.' },
@@ -541,7 +587,10 @@ export async function DELETE(request: NextRequest) {
 
   if (!canManageSdm) {
     if (table !== 'sdm_documents') {
-      return NextResponse.json({ error: 'Anda tidak memiliki izin untuk menghapus dokumen ini.' }, { status: 403 });
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin untuk menghapus dokumen ini.' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
     }
     const { data: docRow } = await supabase
       .from('sdm_documents')
@@ -549,16 +598,26 @@ export async function DELETE(request: NextRequest) {
       .eq('id', id)
       .maybeSingle();
 
+    const rowEntityType = String(docRow?.entity_type || '').toUpperCase();
+    const hasScopeRole =
+      (rowEntityType === 'GTK' && hasAnyRole(session, PERMISSIONS.GTK_BIODATA_VIEW)) ||
+      (rowEntityType === 'ORANG_TUA' && hasAnyRole(session, PERMISSIONS.ORTU_BIODATA_VIEW));
+
     if (
       !docRow ||
+      rowEntityType !== entityType ||
+      !hasScopeRole ||
       !(await isSelfOwnerOfSdmEntity(
         supabase,
         session.userId,
-        String(docRow.entity_type || ''),
+        rowEntityType,
         String(docRow.entity_id || '')
       ))
     ) {
-      return NextResponse.json({ error: 'Anda tidak memiliki izin untuk menghapus dokumen ini.' }, { status: 403 });
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin untuk menghapus dokumen ini.' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
     }
   }
 
@@ -583,12 +642,17 @@ export async function DELETE(request: NextRequest) {
         error:
           'Hanya Superadmin, Operator, Kepala TU, dan Staf TU yang berwenang menghapus dokumen kelulusan alumni.',
       },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 
   const { error } = await supabase.from(table).delete().eq('id', id);
-  if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+  if (error) {
+    return NextResponse.json(
+      { error: sanitizeApiError(error) },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
 
   // Hapus salinan dokumen bersama (KTP / KK) milik profile_id yang sama
   if (

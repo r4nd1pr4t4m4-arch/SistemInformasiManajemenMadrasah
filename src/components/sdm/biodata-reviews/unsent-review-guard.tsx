@@ -13,11 +13,14 @@ import {
   X,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   getReviewTargetLabel,
   type ReviewEntityType,
 } from '@/lib/sdm/biodata-review-registry';
 import type { BiodataReviewItem } from './types';
+
+const REQUEST_TIMEOUT_MS = 20_000;
 
 function storageKey(entityType: ReviewEntityType, entityId: string): string {
   return `simms:unsent-biodata-reviews:${entityType}:${entityId}`;
@@ -84,6 +87,7 @@ export function useUnsentReviewSession({
   }));
   const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const [modalBusy, setModalBusy] = useState<'notify' | 'cancel' | null>(null);
+  const modalBusyRef = useRef(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
   const storedIds = useMemo(
@@ -202,16 +206,21 @@ export function useUnsentReviewSession({
   );
 
   const handleConfirmSendAndLeave = useCallback(async () => {
+    if (modalBusyRef.current) return;
     if (!entityId) {
       proceedPending(pendingNav);
       return;
     }
+    modalBusyRef.current = true;
     setModalBusy('notify');
     setModalError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch('/api/sdm/biodata-reviews', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           action: 'notify',
           entity_type: entityType,
@@ -219,40 +228,62 @@ export function useUnsentReviewSession({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        clearPortalSessionCache();
+      }
       if (!res.ok) throw new Error(data.error || 'Gagal mengirim notifikasi revisi.');
       clearUnsent();
       onNotifyToast?.('ok', data.message || 'Notifikasi perbaikan berhasil dikirim.');
       proceedPending(pendingNav);
     } catch (err) {
-      setModalError((err as Error).message);
+      if ((err as Error)?.name === 'AbortError') {
+        setModalError('Permintaan mengirim notifikasi melebihi batas waktu. Silakan coba lagi.');
+      } else {
+        setModalError((err as Error).message);
+      }
     } finally {
+      clearTimeout(timeoutId);
+      modalBusyRef.current = false;
       setModalBusy(null);
     }
   }, [clearUnsent, entityId, entityType, onNotifyToast, pendingNav, proceedPending]);
 
   const handleCancelCommentsAndLeave = useCallback(async () => {
+    if (modalBusyRef.current) return;
     const idsToDelete = unsentReviews.map((r) => r.id);
     if (idsToDelete.length === 0) {
       clearUnsent();
       proceedPending(pendingNav);
       return;
     }
+    modalBusyRef.current = true;
     setModalBusy('cancel');
     setModalError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch(
         `/api/sdm/biodata-reviews?ids=${encodeURIComponent(idsToDelete.join(','))}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', signal: controller.signal }
       );
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        clearPortalSessionCache();
+      }
       if (!res.ok) throw new Error(data.error || 'Gagal membatalkan komentar revisi.');
       clearUnsent();
       onNotifyToast?.('ok', `${idsToDelete.length} komentar revisi dibatalkan.`);
       await onAfterCancel?.();
       proceedPending(pendingNav);
     } catch (err) {
-      setModalError((err as Error).message);
+      if ((err as Error)?.name === 'AbortError') {
+        setModalError('Permintaan membatalkan komentar melebihi batas waktu. Silakan coba lagi.');
+      } else {
+        setModalError((err as Error).message);
+      }
     } finally {
+      clearTimeout(timeoutId);
+      modalBusyRef.current = false;
       setModalBusy(null);
     }
   }, [clearUnsent, onAfterCancel, onNotifyToast, pendingNav, proceedPending, unsentReviews]);
@@ -316,6 +347,7 @@ export function UnsentReviewLeaveModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
@@ -344,7 +376,7 @@ export function UnsentReviewLeaveModal({
     >
       <div
         ref={modalRef}
-        className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-hidden shadow-2xl border border-slate-200/90 flex flex-col my-auto"
+        className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-hidden shadow-2xl border border-slate-200/90 flex flex-col mt-auto sm:my-auto"
       >
         {/* Header */}
         <div className="px-5 sm:px-6 pt-5 pb-4 bg-gradient-to-br from-amber-50/90 via-white to-emerald-50/50 border-b border-slate-200/80 flex items-start justify-between gap-3">
@@ -378,7 +410,7 @@ export function UnsentReviewLeaveModal({
             onClick={onClose}
             disabled={Boolean(busy)}
             aria-label="Tutup dialog konfirmasi"
-            className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -437,7 +469,7 @@ export function UnsentReviewLeaveModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 sm:px-6 py-4 bg-slate-50/80 border-t border-slate-200/80 flex flex-col gap-2">
+        <div className="px-5 sm:px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-slate-50/80 border-t border-slate-200/80 flex flex-col gap-2">
           <button
             type="button"
             disabled={Boolean(busy)}

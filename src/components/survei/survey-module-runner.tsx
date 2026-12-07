@@ -194,12 +194,14 @@ export function SurveyModuleRunner({
       if (confirmSubmitOpen) {
         if (!submittingRef.current) {
           e.preventDefault();
+          e.stopPropagation();
           setConfirmSubmitOpen(false);
         }
         return;
       }
       if (mobileNavOpen) {
         e.preventDefault();
+        e.stopPropagation();
         setMobileNavOpen(false);
       }
     };
@@ -224,7 +226,11 @@ export function SurveyModuleRunner({
       const val = currentAnswers[q.code];
       if (q.question_type === 'LIKERT_4') {
         if (typeof val === 'number' && val >= 1 && val <= 4) answered += 1;
-      } else if (typeof val === 'string' && val.trim().length > 0) {
+      } else if (
+        typeof val === 'string' &&
+        val.trim().length > 0 &&
+        validateTextClient(val, q.min_chars, q.is_required) === null
+      ) {
         answered += 1;
       }
     }
@@ -466,7 +472,7 @@ export function SurveyModuleRunner({
                 value={taskSearch}
                 onChange={(e) => setTaskSearch(e.target.value)}
                 placeholder="Cari bagian, mapel, atau nama rekan..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-8 pr-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                className="w-full min-h-[42px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-8 pr-3 text-sm sm:text-xs text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
               />
             </div>
             <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-semibold">
@@ -485,7 +491,7 @@ export function SurveyModuleRunner({
                   type="button"
                   aria-pressed={taskStatusFilter === tab.id}
                   onClick={() => setTaskStatusFilter(tab.id)}
-                  className={`min-h-[34px] rounded-lg px-2 py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                  className={`min-h-[38px] sm:min-h-[34px] rounded-lg px-2 py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                     taskStatusFilter === tab.id
                       ? 'bg-white text-emerald-700 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -656,7 +662,7 @@ export function SurveyModuleRunner({
             type="button"
             onClick={() => setJustSavedTitle(null)}
             aria-label="Tutup notifikasi"
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center shrink-0 rounded-lg text-emerald-700 hover:bg-emerald-100 -mr-1"
+            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center shrink-0 rounded-lg text-emerald-700 hover:bg-emerald-100 -mr-1"
           >
             <X className="h-4 w-4" />
           </button>
@@ -1185,7 +1191,7 @@ export function SurveyModuleRunner({
         >
           <div
             ref={confirmModalRef}
-            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 mt-auto sm:my-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="space-y-1 min-w-0">
@@ -1205,7 +1211,7 @@ export function SurveyModuleRunner({
                 disabled={submitting}
                 onClick={() => setConfirmSubmitOpen(false)}
                 aria-label="Tutup modal konfirmasi kirim survei"
-                className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1239,7 +1245,7 @@ export function SurveyModuleRunner({
               </p>
             </div>
 
-            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3.5 shrink-0">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] shrink-0">
               <button
                 type="button"
                 disabled={submitting}

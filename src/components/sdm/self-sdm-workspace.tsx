@@ -14,7 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { PermissionDeniedState } from '@/components/ui/state-views';
-import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
+import { PERMISSIONS } from '@/lib/auth/rbac';
+import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
 import { NIK_MAX } from '@/lib/validation/identity';
 import { GtkBiodataSection } from './self-sdm/gtk-biodata-section';
 import { GuardianBiodataSection } from './self-sdm/guardian-biodata-section';
@@ -44,6 +45,8 @@ import {
 
 export type { SelfSdmRoleScope, SelfSdmSection };
 
+const REQUEST_TIMEOUT_MS = 20_000;
+
 export function SelfSdmWorkspace({
   roleScope,
   section,
@@ -52,7 +55,18 @@ export function SelfSdmWorkspace({
   section: SelfSdmSection;
 }) {
   const pathname = usePathname() || `/portal/${roleScope}/biodata-dokumen/${section}`;
+  const { user: sessionUser, loading: sessionLoading } = usePortalSession();
+  const requiredRoles =
+    roleScope === 'gtk' ? PERMISSIONS.GTK_BIODATA_VIEW : PERMISSIONS.ORTU_BIODATA_VIEW;
+  const isClientAuthorized = useMemo(
+    () => Boolean(sessionUser && sessionUser.roles.some((r) => requiredRoles.includes(r))),
+    [sessionUser, requiredRoles]
+  );
+  const isUnauthenticated = !sessionLoading && !sessionUser;
+  const isUnauthorized = !sessionLoading && Boolean(sessionUser) && !isClientAuthorized;
+
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadErrorStatus, setLoadErrorStatus] = useState<number | null>(null);
   const [gtkData, setGtkData] = useState<GtkSelfPayload | null>(null);
@@ -63,6 +77,9 @@ export function SelfSdmWorkspace({
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
+  const savingGtkRef = useRef(false);
+  const savingGuardianRef = useRef(false);
 
   const [gtkForm, setGtkForm] = useState<GtkFormState>(INITIAL_GTK_FORM);
   const [guardianForms, setGuardianForms] = useState<Record<string, GuardianFormState>>({});
@@ -110,6 +127,16 @@ export function SelfSdmWorkspace({
       controller: AbortController,
       seq: number
     ) => {
+      let timedOut = false;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, REQUEST_TIMEOUT_MS);
+
+      if (hasLoadedOnceRef.current) {
+        setRefreshing(true);
+      }
+
       try {
         const qs = new URLSearchParams({ scope: roleScope });
         if (targetId) {
@@ -140,6 +167,7 @@ export function SelfSdmWorkspace({
           return;
         }
 
+        hasLoadedOnceRef.current = true;
         setLoadError(null);
         setLoadErrorStatus(null);
         setCanReview(Boolean(data.canReview));
@@ -159,15 +187,25 @@ export function SelfSdmWorkspace({
         setGuardians(gList);
         setGuardianForms(mapGuardiansToForms(gList));
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
+        if ((err as Error)?.name === 'AbortError') {
+          if (timedOut && seq === loadSeqRef.current) {
+            const msg = 'Permintaan memuat data melebihi batas waktu. Silakan coba lagi.';
+            setLoadErrorStatus(null);
+            setLoadError(msg);
+            showToast('err', msg);
+          }
+          return;
+        }
         if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         const msg = 'Tidak dapat terhubung ke server untuk memuat data.';
         setLoadErrorStatus(null);
         setLoadError(msg);
         showToast('err', msg);
       } finally {
-        if (!controller.signal.aborted && seq === loadSeqRef.current) {
+        clearTimeout(timeoutId);
+        if (seq === loadSeqRef.current && (!controller.signal.aborted || timedOut)) {
           setLoading(false);
+          setRefreshing(false);
         }
       }
     },
@@ -224,7 +262,6 @@ export function SelfSdmWorkspace({
     (nextId: string) => {
       if (nextId === selectedEntityId) return;
       unsentSession.guardAction(() => {
-        setSelectedEntityId(nextId);
         if (typeof window !== 'undefined') {
           const url = new URL(window.location.href);
           const paramKey = roleScope === 'gtk' ? 'teacherId' : 'guardianId';
@@ -232,11 +269,10 @@ export function SelfSdmWorkspace({
           else url.searchParams.delete(paramKey);
           window.history.replaceState({}, '', url.toString());
         }
-        setLoading(true);
-        void loadSelfData(nextId);
+        setSelectedEntityId(nextId);
       });
     },
-    [loadSelfData, roleScope, selectedEntityId, unsentSession]
+    [roleScope, selectedEntityId, unsentSession]
   );
 
   const selectorOptions = useMemo<SelectableEntityOption[]>(() => {
@@ -265,6 +301,7 @@ export function SelfSdmWorkspace({
   }, [guardiansList, roleScope, teachersList]);
 
   useEffect(() => {
+    if (sessionLoading || !sessionUser || !isClientAuthorized) return;
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
@@ -273,10 +310,11 @@ export function SelfSdmWorkspace({
     return () => {
       controller.abort();
     };
-  }, [fetchSelfPayload, selectedEntityId]);
+  }, [fetchSelfPayload, isClientAuthorized, selectedEntityId, sessionLoading, sessionUser]);
 
   async function handleSaveGtk(e: FormEvent) {
     e.preventDefault();
+    if (savingGtkRef.current || isInspectingOther) return;
     if (gtkForm.nik && gtkForm.nik.length !== NIK_MAX) {
       showToast('err', `NIK harus terdiri dari tepat ${NIK_MAX} digit angka (atau kosongkan).`);
       return;
@@ -294,11 +332,15 @@ export function SelfSdmWorkspace({
       showToast('err', 'URL artikel ilmiah harus diawali http:// atau https://');
       return;
     }
+    savingGtkRef.current = true;
     setSavingGtk(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch('/api/sdm/self', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           scope: 'gtk',
           ...gtkForm,
@@ -308,6 +350,8 @@ export function SelfSdmWorkspace({
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         clearPortalSessionCache();
+        setGtkData(null);
+        setGuardians([]);
         setLoadErrorStatus(401);
         setLoadError('Sesi login Anda telah berakhir. Silakan masuk kembali.');
       }
@@ -315,26 +359,36 @@ export function SelfSdmWorkspace({
       showToast('ok', 'Biodata GTK Anda berhasil diperbarui.');
       await loadSelfData();
     } catch (err) {
-      showToast('err', (err as Error).message);
+      if ((err as Error)?.name === 'AbortError') {
+        showToast('err', 'Permintaan menyimpan biodata melebihi batas waktu. Silakan coba lagi.');
+      } else {
+        showToast('err', (err as Error).message);
+      }
     } finally {
+      clearTimeout(timeoutId);
+      savingGtkRef.current = false;
       setSavingGtk(false);
     }
   }
 
   async function handleSaveGuardian(e: FormEvent, guardianId: string) {
     e.preventDefault();
-    if (savingGuardianId) return;
+    if (savingGuardianRef.current || savingGuardianId || isInspectingOther) return;
     const form = guardianForms[guardianId];
     if (!form) return;
     if (form.nik && form.nik.length !== NIK_MAX) {
       showToast('err', `NIK harus terdiri dari tepat ${NIK_MAX} digit angka (atau kosongkan).`);
       return;
     }
+    savingGuardianRef.current = true;
     setSavingGuardianId(guardianId);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch('/api/sdm/self', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           scope: 'orang-tua',
           id: guardianId,
@@ -344,6 +398,8 @@ export function SelfSdmWorkspace({
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         clearPortalSessionCache();
+        setGtkData(null);
+        setGuardians([]);
         setLoadErrorStatus(401);
         setLoadError('Sesi login Anda telah berakhir. Silakan masuk kembali.');
       }
@@ -351,8 +407,14 @@ export function SelfSdmWorkspace({
       showToast('ok', 'Biodata orang tua/wali Anda berhasil diperbarui.');
       await loadSelfData();
     } catch (err) {
-      showToast('err', (err as Error).message);
+      if ((err as Error)?.name === 'AbortError') {
+        showToast('err', 'Permintaan menyimpan biodata melebihi batas waktu. Silakan coba lagi.');
+      } else {
+        showToast('err', (err as Error).message);
+      }
     } finally {
+      clearTimeout(timeoutId);
+      savingGuardianRef.current = false;
       setSavingGuardianId(null);
     }
   }
@@ -365,7 +427,19 @@ export function SelfSdmWorkspace({
 
   const loginHref = `/login?next=${encodeURIComponent(pathname)}`;
 
-  if (loading) {
+  const effectiveLoading = sessionLoading || (isClientAuthorized && loading);
+  const effectiveLoadErrorStatus = isUnauthenticated
+    ? 401
+    : isUnauthorized
+      ? 403
+      : loadErrorStatus;
+  const effectiveLoadError = isUnauthenticated
+    ? 'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+    : isUnauthorized
+      ? 'Anda tidak memiliki izin untuk mengakses halaman biodata & dokumen ini.'
+      : loadError;
+
+  if (effectiveLoading) {
     return (
       <div
         role="status"
@@ -377,10 +451,10 @@ export function SelfSdmWorkspace({
     );
   }
 
-  if (loadError && loadErrorStatus === 403) {
+  if (effectiveLoadError && effectiveLoadErrorStatus === 403) {
     return (
       <div className="max-w-6xl mx-auto py-2">
-        <PermissionDeniedState description={loadError} />
+        <PermissionDeniedState description={effectiveLoadError} />
       </div>
     );
   }
@@ -424,15 +498,12 @@ export function SelfSdmWorkspace({
           </Link>
           <button
             type="button"
-            onClick={() => {
-              setLoading(true);
-              void loadSelfData();
-            }}
-            disabled={loading}
+            onClick={() => void loadSelfData()}
+            disabled={effectiveLoading || refreshing || effectiveLoadErrorStatus === 401}
             aria-label="Segarkan data"
-            className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 transition disabled:opacity-50"
+            className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 transition disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">Segarkan</span>
           </button>
         </div>
@@ -457,17 +528,17 @@ export function SelfSdmWorkspace({
         />
       )}
 
-      {loadError && (
+      {effectiveLoadError && (
         <div
           role="alert"
           className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <span className="break-words">{loadError}</span>
+            <span className="break-words">{effectiveLoadError}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {loadErrorStatus === 401 ? (
+            {effectiveLoadErrorStatus === 401 ? (
               <Link
                 href={loginHref}
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-700 text-white font-semibold hover:bg-rose-800 transition"
@@ -519,7 +590,7 @@ export function SelfSdmWorkspace({
         </div>
       )}
 
-      {!loadError && roleScope === 'gtk' && !gtkData && (
+      {!effectiveLoadError && roleScope === 'gtk' && !gtkData && (
         <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-3xl p-5 sm:p-6 text-xs space-y-1.5">
           <p className="font-bold text-sm">
             {canReview ? 'Pilih GTK untuk Ditinjau' : 'Akun Belum Tertaut ke Data GTK'}
@@ -532,7 +603,7 @@ export function SelfSdmWorkspace({
         </div>
       )}
 
-      {!loadError && roleScope === 'orang-tua' && guardians.length === 0 && (
+      {!effectiveLoadError && roleScope === 'orang-tua' && guardians.length === 0 && (
         <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-3xl p-5 sm:p-6 text-xs space-y-1.5">
           <p className="font-bold text-sm">
             {canReview
@@ -547,7 +618,7 @@ export function SelfSdmWorkspace({
         </div>
       )}
 
-      {!loadError && !isInspectingOther && gtkData && guardians.length > 0 && (
+      {!effectiveLoadError && !isInspectingOther && gtkData && guardians.length > 0 && (
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 flex items-start gap-2.5">
           <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
@@ -634,6 +705,10 @@ export function SelfSdmWorkspace({
           onReviewSaved={unsentSession.markReviewSaved}
           onNotifyToast={showToast}
           onAuthError={(status) => {
+            if (status === 401 || status === 403) {
+              setGtkData(null);
+              setGuardians([]);
+            }
             setLoadErrorStatus(status);
             setLoadError(
               status === 401

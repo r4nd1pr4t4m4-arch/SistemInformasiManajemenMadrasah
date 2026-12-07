@@ -29,7 +29,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
-import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
+import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
+import { PERMISSIONS, hasRolePermission } from '@/lib/auth/rbac';
+import { PermissionDeniedState } from '@/components/ui/state-views';
+import type { AppRole } from '@/types/database';
 import {
   extractLinkedStudent,
   formatLetterCategoryLabel,
@@ -223,12 +226,32 @@ class ApiAuthError extends Error {
   }
 }
 
+function canAccessPersuratanScope(
+  scope: 'siswa' | 'orang-tua' | 'gtk',
+  roles: readonly AppRole[]
+): boolean {
+  if (roles.length === 0) return false;
+  switch (scope) {
+    case 'siswa':
+      return roles.includes('SISWA') || roles.includes('SUPERADMIN');
+    case 'orang-tua':
+      return roles.includes('ORANG_TUA') || roles.includes('SUPERADMIN');
+    case 'gtk':
+      return hasRolePermission(roles, PERMISSIONS.GTK_PERSONAL_VIEW);
+    default:
+      return false;
+  }
+}
+
 export function SelfServicePersuratanWorkspace({
   scope,
   title,
   subtitle,
 }: SelfServicePersuratanProps) {
   const pathname = usePathname() || `/portal/${scope}/persuratan`;
+  const { user: sessionUser, roles: sessionRoles, loading: sessionLoading } = usePortalSession();
+  const isClientScopeAuthorized =
+    sessionLoading || !sessionUser || canAccessPersuratanScope(scope, sessionRoles);
   const categoryOptions = SCOPE_CATEGORIES[scope];
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -349,12 +372,14 @@ export function SelfServicePersuratanWorkspace({
       if (completeDispModal) {
         if (!updatingDispRef.current) {
           e.preventDefault();
+          e.stopPropagation();
           setCompleteDispModal(null);
         }
         return;
       }
       if (detailModal) {
         e.preventDefault();
+        e.stopPropagation();
         setDetailModal(null);
       }
     };
@@ -434,12 +459,29 @@ export function SelfServicePersuratanWorkspace({
 
   const executeLoad = useCallback(
     async (isRefresh: boolean, controller: AbortController, reqSeq: number) => {
+      let didTimeout = false;
+      const timeoutId = window.setTimeout(() => {
+        didTimeout = true;
+        controller.abort();
+      }, 20_000);
       try {
         const payload = await fetchSelfServiceData(controller.signal);
         if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
         applySelfServiceData(payload);
       } catch (err) {
-        if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
+        if (reqSeq !== loadSeqRef.current) return;
+        if (controller.signal.aborted) {
+          if (didTimeout) {
+            const timeoutMsg =
+              'Permintaan ke server melebihi batas waktu. Periksa koneksi lalu coba lagi.';
+            if (!isRefresh) {
+              setLoadError(timeoutMsg);
+            } else {
+              showToast(timeoutMsg, 'error');
+            }
+          }
+          return;
+        }
         if (err instanceof ApiAuthError) {
           if (err.status === 401) clearPortalSessionCache();
           setAuthError(err.status === 401 ? 'UNAUTHENTICATED' : 'FORBIDDEN');
@@ -458,6 +500,7 @@ export function SelfServicePersuratanWorkspace({
           });
         }
       } finally {
+        window.clearTimeout(timeoutId);
         if (reqSeq === loadSeqRef.current) {
           setLoading(false);
           setRefreshing(false);
@@ -481,6 +524,7 @@ export function SelfServicePersuratanWorkspace({
   );
 
   useEffect(() => {
+    if (sessionLoading || !sessionUser || !isClientScopeAuthorized) return;
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
@@ -490,7 +534,7 @@ export function SelfServicePersuratanWorkspace({
     return () => {
       controller.abort();
     };
-  }, [executeLoad]);
+  }, [executeLoad, isClientScopeAuthorized, sessionLoading, sessionUser]);
 
   const handleCategoryChange = (nextCat: LetterCategory) => {
     const found = categoryOptions.find((c) => c.value === nextCat);
@@ -799,6 +843,7 @@ export function SelfServicePersuratanWorkspace({
   }, [filteredInbox, safeInboxPage]);
 
   const filteredDispositions = useMemo(() => {
+    if (scope !== 'gtk') return [];
     if (dispStatusFilter === 'ACTIVE') {
       return myDispositions.filter((d) => d.status !== 'SELESAI');
     }
@@ -806,7 +851,7 @@ export function SelfServicePersuratanWorkspace({
       return myDispositions.filter((d) => d.status === 'SELESAI');
     }
     return myDispositions;
-  }, [dispStatusFilter, myDispositions]);
+  }, [dispStatusFilter, myDispositions, scope]);
 
   const dispTotalPages = Math.max(1, Math.ceil(filteredDispositions.length / PAGE_SIZE));
   const safeDispPage = Math.min(dispPage, dispTotalPages);
@@ -815,7 +860,20 @@ export function SelfServicePersuratanWorkspace({
     return filteredDispositions.slice(start, start + PAGE_SIZE);
   }, [filteredDispositions, safeDispPage]);
 
-  if (loading) {
+  const isUnauthenticated = !sessionLoading && !sessionUser;
+  const effectiveAuthError = isUnauthenticated ? 'UNAUTHENTICATED' : authError;
+  const effectiveLoading =
+    (loading || sessionLoading) && !isUnauthenticated && isClientScopeAuthorized;
+
+  if (!sessionLoading && !isClientScopeAuthorized) {
+    return (
+      <div className="py-4">
+        <PermissionDeniedState currentRoles={sessionRoles} />
+      </div>
+    );
+  }
+
+  if (effectiveLoading) {
     return (
       <div
         role="status"
@@ -837,7 +895,7 @@ export function SelfServicePersuratanWorkspace({
     );
   }
 
-  if (authError === 'UNAUTHENTICATED') {
+  if (effectiveAuthError === 'UNAUTHENTICATED') {
     return (
       <div
         role="alert"
@@ -866,7 +924,7 @@ export function SelfServicePersuratanWorkspace({
     );
   }
 
-  if (authError === 'FORBIDDEN') {
+  if (effectiveAuthError === 'FORBIDDEN') {
     return (
       <div
         role="alert"
@@ -1316,7 +1374,8 @@ export function SelfServicePersuratanWorkspace({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploading || submitting}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition disabled:opacity-60"
+                aria-busy={uploading || undefined}
+                className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition disabled:opacity-60"
               >
                 {uploading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
@@ -1347,7 +1406,8 @@ export function SelfServicePersuratanWorkspace({
             <button
               type="submit"
               disabled={submitting || uploading}
-              className="w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition disabled:opacity-60"
+              aria-busy={submitting || undefined}
+              className="w-full min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition disabled:opacity-60"
             >
               {submitting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -1388,11 +1448,12 @@ export function SelfServicePersuratanWorkspace({
                       <button
                         key={tab.key}
                         type="button"
+                        aria-pressed={dispStatusFilter === tab.key}
                         onClick={() => {
                           setDispStatusFilter(tab.key);
                           setDispPage(1);
                         }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                        className={`min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-xl text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                           dispStatusFilter === tab.key
                             ? 'bg-slate-900 text-white'
                             : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -1510,7 +1571,7 @@ export function SelfServicePersuratanWorkspace({
                                     type="button"
                                     disabled={isUpdating}
                                     onClick={() => void submitDispositionUpdate(d, 'DIBACA')}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold disabled:opacity-50"
+                                    className="inline-flex items-center gap-1 min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold disabled:opacity-50"
                                   >
                                     {isUpdating && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
                                     <span>Tandai Dibaca</span>
@@ -1523,7 +1584,7 @@ export function SelfServicePersuratanWorkspace({
                                     onClick={() =>
                                       void submitDispositionUpdate(d, 'DITINDAKLANJUTI')
                                     }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 text-[11px] font-semibold disabled:opacity-50"
+                                    className="inline-flex items-center gap-1 min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 text-[11px] font-semibold disabled:opacity-50"
                                   >
                                     {isUpdating && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
                                     <span>Proses Tindak Lanjut</span>
@@ -1540,7 +1601,7 @@ export function SelfServicePersuratanWorkspace({
                                         'Telah ditindaklanjuti sesuai instruksi.',
                                     })
                                   }
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold disabled:opacity-50"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                   <span>Selesai &amp; Lapor</span>
@@ -1652,8 +1713,12 @@ export function SelfServicePersuratanWorkspace({
                     setReqSearch(e.target.value);
                     setReqPage(1);
                   }}
-                  placeholder="Cari nomor pengajuan, perihal, nama anak, nomor surat, atau keperluan..."
-                  className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  placeholder={
+                    scope === 'orang-tua'
+                      ? 'Cari nomor pengajuan, perihal, nama anak, nomor surat, atau keperluan...'
+                      : 'Cari nomor pengajuan, perihal, nomor surat, atau keperluan...'
+                  }
+                  className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-11 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
                 {reqSearch && (
                   <button
@@ -1663,7 +1728,7 @@ export function SelfServicePersuratanWorkspace({
                       setReqPage(1);
                     }}
                     aria-label="Hapus pencarian pengajuan surat"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1901,8 +1966,12 @@ export function SelfServicePersuratanWorkspace({
                     setInboxSearch(e.target.value);
                     setInboxPage(1);
                   }}
-                  placeholder="Cari nomor surat, perihal, nama anak, atau kategori..."
-                  className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-10 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  placeholder={
+                    scope === 'orang-tua'
+                      ? 'Cari nomor surat, perihal, nama anak, atau kategori...'
+                      : 'Cari nomor surat, perihal, atau kategori...'
+                  }
+                  className="w-full min-w-0 min-h-[42px] sm:min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-11 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                 />
                 {inboxSearch && (
                   <button
@@ -1912,7 +1981,7 @@ export function SelfServicePersuratanWorkspace({
                       setInboxPage(1);
                     }}
                     aria-label="Hapus pencarian kotak masuk"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -2081,7 +2150,7 @@ export function SelfServicePersuratanWorkspace({
         >
           <div
             ref={detailModalRef}
-            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 mt-auto sm:my-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="space-y-1 min-w-0">
@@ -2103,7 +2172,7 @@ export function SelfServicePersuratanWorkspace({
               <button
                 type="button"
                 onClick={() => setDetailModal(null)}
-                className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 aria-label="Tutup modal detail surat"
               >
                 <X className="w-4 h-4" />
@@ -2279,7 +2348,7 @@ export function SelfServicePersuratanWorkspace({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 py-3.5 bg-slate-50/70 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-slate-50/70 shrink-0">
               {detailModal.type === 'request' && detailModal.item.attachment_url && (
                 <a
                   href={`/api/layanan/persuratan/attachment?id=${encodeURIComponent(detailModal.item.id)}&type=request`}
@@ -2368,11 +2437,11 @@ export function SelfServicePersuratanWorkspace({
             }
             dispBackdropDownRef.current = false;
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={dispModalRef}
-            className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 mt-auto sm:my-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 shrink-0">
               <div className="space-y-1 min-w-0">
@@ -2391,7 +2460,7 @@ export function SelfServicePersuratanWorkspace({
                 type="button"
                 disabled={Boolean(updatingDispId)}
                 onClick={() => setCompleteDispModal(null)}
-                className="p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 disabled:opacity-50"
+                className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 aria-label="Tutup modal laporan disposisi"
               >
                 <X className="w-4 h-4" />
@@ -2410,14 +2479,19 @@ export function SelfServicePersuratanWorkspace({
               }}
               className="flex flex-col flex-1 min-h-0 text-xs"
             >
-              <div className="overflow-y-auto px-5 py-4 space-y-3 flex-1">
+              <div className="overflow-y-auto px-5 py-4 space-y-3 flex-1 min-h-0">
                 <div className="space-y-1">
-                  <label
-                    htmlFor="ss-disp-completion-notes"
-                    className="block text-[11px] font-semibold text-slate-700"
-                  >
-                    Laporan Hasil Tindak Lanjut
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="ss-disp-completion-notes"
+                      className="block text-[11px] font-semibold text-slate-700"
+                    >
+                      Laporan Hasil Tindak Lanjut
+                    </label>
+                    <span className="text-[10px] text-slate-400 tabular-nums">
+                      {completeDispModal.notes.trim().length}/1000
+                    </span>
+                  </div>
                   <textarea
                     id="ss-disp-completion-notes"
                     rows={4}
@@ -2431,24 +2505,25 @@ export function SelfServicePersuratanWorkspace({
                       )
                     }
                     placeholder="Tuliskan ringkasan hasil tindak lanjut disposisi ini..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:bg-slate-50 disabled:opacity-60"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:bg-slate-50 disabled:opacity-60"
                   />
                 </div>
               </div>
 
-              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 shrink-0">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-slate-200 bg-slate-50/70 shrink-0">
                 <button
                   type="button"
                   disabled={Boolean(updatingDispId)}
                   onClick={() => setCompleteDispModal(null)}
-                  className="px-4 py-2 min-h-[38px] rounded-xl bg-slate-200/80 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-50"
+                  className="px-4 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-slate-200/80 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={Boolean(updatingDispId)}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-50"
+                  aria-busy={Boolean(updatingDispId) || undefined}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-50"
                 >
                   {updatingDispId ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
