@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   Check,
@@ -18,7 +19,9 @@ import {
   X,
 } from 'lucide-react';
 import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import { PasswordInput } from '@/components/auth/password-strength-input';
+import { Modal } from '@/components/ui/primitives';
 
 interface TotpFactor {
   id: string;
@@ -28,6 +31,7 @@ interface TotpFactor {
 }
 
 export default function ManajemenMfaPage() {
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [factors, setFactors] = useState<TotpFactor[]>([]);
   const [enrolling, setEnrolling] = useState<{
@@ -43,8 +47,9 @@ export default function ManajemenMfaPage() {
     null
   );
 
-  // Konfirmasi hapus faktor MFA
+  // Modals konfirmasi
   const [confirmUnenroll, setConfirmUnenroll] = useState<TotpFactor | null>(null);
+  const [confirmRegenerateCodes, setConfirmRegenerateCodes] = useState(false);
 
   // Reset MFA state (verifikasi password saat ini + OTP email)
   const [resetPassword, setResetPassword] = useState('');
@@ -63,7 +68,33 @@ export default function ManajemenMfaPage() {
   const [generatedCodes, setGeneratedCodes] = useState<string[]>([]);
   const [generatingCodes, setGeneratingCodes] = useState(false);
   const [copiedCodes, setCopiedCodes] = useState(false);
+
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyCodesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+  const redirectingRef = useRef(false);
+
+  const handleSessionExpired = useCallback(() => {
+    if (redirectingRef.current) return;
+    redirectingRef.current = true;
+    clearPortalSessionCache();
+    if (isMountedRef.current) {
+      setFeedback({
+        type: 'error',
+        text: 'Sesi login Anda telah berakhir. Mengalihkan ke halaman login...',
+      });
+    }
+    router.replace('/login?next=/portal/akun/mfa');
+  }, [router]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (copyCodesTimerRef.current) clearTimeout(copyCodesTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (resetOtpCooldown <= 0) return;
@@ -76,7 +107,13 @@ export default function ManajemenMfaPage() {
   const loadRecoveryStats = useCallback(async () => {
     try {
       const res = await fetch('/api/akun/mfa/recovery-codes', { cache: 'no-store' });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => null);
+      if (!isMountedRef.current) return;
       if (res.ok && data) {
         setRecoveryStats({
           totalCount: Number(data.totalCount || 0),
@@ -85,17 +122,26 @@ export default function ManajemenMfaPage() {
         });
       }
     } catch {
-      // ignore
+      // ignore non-blocking recovery stats error
     }
-  }, []);
+  }, [handleSessionExpired]);
 
-  async function handleGenerateRecoveryCodes() {
+  async function executeGenerateRecoveryCodes() {
+    if (generatingCodes) return;
     setGeneratingCodes(true);
     setFeedback(null);
     try {
       const res = await fetch('/api/akun/mfa/recovery-codes', { method: 'POST' });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        setConfirmRegenerateCodes(false);
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (res.ok && Array.isArray(data.codes)) {
+        setConfirmRegenerateCodes(false);
         setGeneratedCodes(data.codes);
         setRecoveryStats({
           totalCount: data.codes.length,
@@ -107,57 +153,55 @@ export default function ManajemenMfaPage() {
           text: data.message || 'Kode pemulihan cadangan MFA berhasil dibuat.',
         });
       } else {
+        setConfirmRegenerateCodes(false);
         setFeedback({
           type: 'error',
           text: data.error || 'Gagal membuat kode pemulihan cadangan MFA.',
         });
       }
     } catch {
-      setFeedback({ type: 'error', text: 'Terjadi kesalahan jaringan.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Terjadi kesalahan jaringan.' });
+      }
     } finally {
-      setGeneratingCodes(false);
+      if (isMountedRef.current) {
+        setGeneratingCodes(false);
+      }
     }
   }
 
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      if (copyCodesTimerRef.current) clearTimeout(copyCodesTimerRef.current);
-    };
-  }, []);
-
-  // Tutup modal konfirmasi dengan tombol Escape
-  useEffect(() => {
-    if (!confirmUnenroll) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        setConfirmUnenroll(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmUnenroll, busy]);
+  function handleClickGenerateRecoveryCodes() {
+    if (generatingCodes) return;
+    if (recoveryStats && recoveryStats.totalCount > 0) {
+      setConfirmRegenerateCodes(true);
+      return;
+    }
+    void executeGenerateRecoveryCodes();
+  }
 
   const loadFactors = useCallback(async () => {
     if (!isSupabaseConfigured()) {
-      setLoading(false);
+      if (isMountedRef.current) setLoading(false);
       return;
     }
     setLoading(true);
     try {
       const supabase = createSupabaseBrowserClient();
       const { data, error } = await supabase.auth.mfa.listFactors();
+      if (!isMountedRef.current) return;
       if (error) {
-        setFeedback({ type: 'error', text: error.message || 'Gagal memuat daftar perangkat MFA.' });
+        setFeedback({ type: 'error', text: 'Gagal memuat daftar perangkat MFA.' });
         return;
       }
       setFactors(data?.totp || []);
     } catch {
-      setFeedback({ type: 'error', text: 'Terjadi kesalahan saat memuat pengaturan MFA.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Terjadi kesalahan saat memuat pengaturan MFA.' });
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -170,6 +214,7 @@ export default function ManajemenMfaPage() {
   }, [loadFactors, loadRecoveryStats]);
 
   async function handleStartEnroll() {
+    if (busy) return;
     if (!isSupabaseConfigured()) {
       setFeedback({ type: 'error', text: 'Layanan autentikasi belum dikonfigurasi.' });
       return;
@@ -182,6 +227,7 @@ export default function ManajemenMfaPage() {
         factorType: 'totp',
         friendlyName: friendlyName.trim() || 'SiM-M Authenticator',
       });
+      if (!isMountedRef.current) return;
       if (error || !data) {
         setFeedback({ type: 'error', text: error?.message || 'Gagal memulai aktivasi MFA.' });
         return;
@@ -193,13 +239,18 @@ export default function ManajemenMfaPage() {
       });
       setVerifyCode('');
     } catch {
-      setFeedback({ type: 'error', text: 'Terjadi kesalahan saat menyiapkan QR Code MFA.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Terjadi kesalahan saat menyiapkan QR Code MFA.' });
+      }
     } finally {
-      setBusy(false);
+      if (isMountedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
   async function handleCancelEnroll() {
+    if (busy) return;
     const current = enrolling;
     setEnrolling(null);
     setVerifyCode('');
@@ -243,33 +294,42 @@ export default function ManajemenMfaPage() {
   async function handleCopySecret() {
     if (!enrolling?.secret) return;
     const ok = await copyTextSafely(enrolling.secret);
+    if (!isMountedRef.current) return;
     if (!ok) {
       setFeedback({ type: 'error', text: 'Gagal menyalin secret ke clipboard.' });
       return;
     }
     setCopiedSecret(true);
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => setCopiedSecret(false), 2000);
+    copyTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setCopiedSecret(false);
+    }, 2000);
   }
 
   async function handleCopyRecoveryCodes() {
     if (generatedCodes.length === 0) return;
     const ok = await copyTextSafely(generatedCodes.join('\n'));
+    if (!isMountedRef.current) return;
     if (!ok) {
       setFeedback({ type: 'error', text: 'Gagal menyalin kode pemulihan ke clipboard.' });
       return;
     }
     setCopiedCodes(true);
     if (copyCodesTimerRef.current) clearTimeout(copyCodesTimerRef.current);
-    copyCodesTimerRef.current = setTimeout(() => setCopiedCodes(false), 2500);
+    copyCodesTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setCopiedCodes(false);
+    }, 2500);
   }
 
   async function handleVerifyEnroll(e: React.FormEvent) {
     e.preventDefault();
-    if (!enrolling) return;
+    if (!enrolling || busy) return;
     const cleanCode = verifyCode.replace(/\D/g, '');
     if (cleanCode.length !== 6) {
-      setFeedback({ type: 'error', text: 'Masukkan 6 digit kode verifikasi dari aplikasi Authenticator.' });
+      setFeedback({
+        type: 'error',
+        text: 'Masukkan 6 digit kode verifikasi dari aplikasi Authenticator.',
+      });
       return;
     }
     setFeedback(null);
@@ -280,8 +340,12 @@ export default function ManajemenMfaPage() {
         factorId: enrolling.factorId,
         code: cleanCode,
       });
+      if (!isMountedRef.current) return;
       if (error) {
-        setFeedback({ type: 'error', text: `Kode tidak valid: ${error.message}` });
+        setFeedback({
+          type: 'error',
+          text: 'Kode verifikasi tidak valid atau sudah kedaluwarsa. Periksa kembali aplikasi Authenticator Anda.',
+        });
       } else {
         setEnrolling(null);
         setVerifyCode('');
@@ -290,20 +354,26 @@ export default function ManajemenMfaPage() {
         await loadFactors();
       }
     } catch {
-      setFeedback({ type: 'error', text: 'Terjadi kesalahan saat memverifikasi kode MFA.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Terjadi kesalahan saat memverifikasi kode MFA.' });
+      }
     } finally {
-      setBusy(false);
+      if (isMountedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
   async function handleUnenroll(factorId: string) {
+    if (busy) return;
     setFeedback(null);
     setBusy(true);
     try {
       const supabase = createSupabaseBrowserClient();
       const { error } = await supabase.auth.mfa.unenroll({ factorId });
+      if (!isMountedRef.current) return;
       if (error) {
-        setFeedback({ type: 'error', text: error.message || 'Gagal menghapus perangkat MFA.' });
+        setFeedback({ type: 'error', text: 'Gagal menghapus perangkat MFA. Silakan coba lagi.' });
       } else {
         if (enrolling?.factorId === factorId) {
           setEnrolling(null);
@@ -314,9 +384,13 @@ export default function ManajemenMfaPage() {
         await loadFactors();
       }
     } catch {
-      setFeedback({ type: 'error', text: 'Terjadi kesalahan saat menghapus perangkat MFA.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Terjadi kesalahan saat menghapus perangkat MFA.' });
+      }
     } finally {
-      setBusy(false);
+      if (isMountedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
@@ -326,7 +400,13 @@ export default function ManajemenMfaPage() {
     setSendingResetOtp(true);
     try {
       const res = await fetch('/api/akun/otp/send', { method: 'POST' });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Gagal mengirim OTP.' });
       } else {
@@ -335,21 +415,26 @@ export default function ManajemenMfaPage() {
         setFeedback({ type: 'success', text: data.message || 'Kode OTP dikirim ke email Anda.' });
       }
     } catch {
-      setFeedback({ type: 'error', text: 'Koneksi gagal saat mengirim kode OTP.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Koneksi gagal saat mengirim kode OTP.' });
+      }
     } finally {
-      setSendingResetOtp(false);
+      if (isMountedRef.current) {
+        setSendingResetOtp(false);
+      }
     }
   }
 
   async function handleResetMfa(e: React.FormEvent) {
     e.preventDefault();
+    if (resettingMfa) return;
     if (!resetPassword) {
       setFeedback({ type: 'error', text: 'Kata sandi saat ini wajib diisi.' });
       return;
     }
     const cleanOtp = resetOtp.trim();
-    if (!cleanOtp) {
-      setFeedback({ type: 'error', text: 'Kode OTP email wajib diisi.' });
+    if (cleanOtp.length !== 6) {
+      setFeedback({ type: 'error', text: 'Masukkan 6 digit kode OTP email.' });
       return;
     }
     setFeedback(null);
@@ -363,7 +448,13 @@ export default function ManajemenMfaPage() {
           otpCode: cleanOtp,
         }),
       });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Gagal mereset MFA.' });
       } else {
@@ -376,9 +467,13 @@ export default function ManajemenMfaPage() {
         await loadFactors();
       }
     } catch {
-      setFeedback({ type: 'error', text: 'Koneksi gagal saat mereset MFA.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Koneksi gagal saat mereset MFA.' });
+      }
     } finally {
-      setResettingMfa(false);
+      if (isMountedRef.current) {
+        setResettingMfa(false);
+      }
     }
   }
 
@@ -386,9 +481,28 @@ export default function ManajemenMfaPage() {
 
   if (loading) {
     return (
-      <div className="max-w-5xl mx-auto glass-card rounded-3xl p-8 sm:p-10 text-center text-sm text-slate-500 flex items-center justify-center gap-2.5">
-        <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
-        <span>Memuat pengaturan MFA...</span>
+      <div
+        aria-busy="true"
+        aria-label="Memuat pengaturan MFA"
+        className="max-w-5xl mx-auto space-y-5 animate-pulse"
+      >
+        <div className="glass-card rounded-3xl p-5 sm:p-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-2xl bg-slate-200 shrink-0" />
+            <div className="space-y-2">
+              <div className="h-5 w-48 rounded-lg bg-slate-200" />
+              <div className="h-3.5 w-72 max-w-full rounded-lg bg-slate-200/80" />
+            </div>
+          </div>
+          <div className="h-7 w-24 rounded-full bg-slate-200" />
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+          <div className="md:col-span-6 glass-card rounded-3xl p-6 h-56" />
+          <div className="md:col-span-6 space-y-5">
+            <div className="glass-card rounded-3xl p-6 h-36" />
+            <div className="glass-card rounded-3xl p-6 h-56" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -399,10 +513,11 @@ export default function ManajemenMfaPage() {
       <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start sm:items-center gap-3.5 min-w-0">
           <div
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${verifiedCount > 0
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+              verifiedCount > 0
                 ? 'bg-emerald-100 text-emerald-700'
                 : 'bg-amber-100 text-amber-700'
-              }`}
+            }`}
           >
             {verifiedCount > 0 ? (
               <ShieldCheck className="w-5 h-5" />
@@ -422,14 +537,16 @@ export default function ManajemenMfaPage() {
           </div>
         </div>
         <span
-          className={`self-start sm:self-center shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold ${verifiedCount > 0
+          className={`self-start sm:self-center shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold ${
+            verifiedCount > 0
               ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
               : 'bg-amber-50 border border-amber-200 text-amber-800'
-            }`}
+          }`}
         >
           <span
-            className={`w-2 h-2 rounded-full ${verifiedCount > 0 ? 'bg-emerald-500' : 'bg-amber-500'
-              }`}
+            className={`w-2 h-2 rounded-full ${
+              verifiedCount > 0 ? 'bg-emerald-500' : 'bg-amber-500'
+            }`}
           />
           {verifiedCount > 0 ? 'MFA Aktif' : 'MFA Nonaktif'}
         </span>
@@ -437,12 +554,13 @@ export default function ManajemenMfaPage() {
 
       {feedback && (
         <div
-          role="alert"
+          role={feedback.type === 'error' ? 'alert' : 'status'}
           aria-live="polite"
-          className={`p-3.5 sm:p-4 rounded-2xl text-xs font-medium flex items-start sm:items-center justify-between gap-3 ${feedback.type === 'error'
+          className={`p-3.5 sm:p-4 rounded-2xl text-xs font-medium flex items-start sm:items-center justify-between gap-3 ${
+            feedback.type === 'error'
               ? 'bg-rose-50 border border-rose-200 text-rose-700'
               : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-            }`}
+          }`}
         >
           <div className="flex items-start sm:items-center gap-2.5 min-w-0">
             {feedback.type === 'error' ? (
@@ -450,13 +568,13 @@ export default function ManajemenMfaPage() {
             ) : (
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
             )}
-            <span className="break-words">{feedback.text}</span>
+            <span className="break-words leading-relaxed">{feedback.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
             aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 transition shrink-0"
+            className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 transition shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -488,16 +606,18 @@ export default function ManajemenMfaPage() {
                 <input
                   id="mfa-friendly-name"
                   type="text"
+                  disabled={busy}
                   value={friendlyName}
                   onChange={(e) => setFriendlyName(e.target.value)}
                   placeholder="Contoh: HP Utama"
                   maxLength={50}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition"
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition disabled:bg-slate-100"
                 />
               </div>
               <button
                 type="button"
                 disabled={busy}
+                aria-busy={busy || undefined}
                 onClick={handleStartEnroll}
                 className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition"
               >
@@ -525,12 +645,12 @@ export default function ManajemenMfaPage() {
                       onClick={handleCopySecret}
                       title="Salin secret"
                       aria-label="Salin secret MFA"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition shrink-0"
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition shrink-0"
                     >
                       {copiedSecret ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <Check className="w-4 h-4 text-emerald-600" />
                       ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                        <Copy className="w-4 h-4" />
                       )}
                     </button>
                   </div>
@@ -547,14 +667,15 @@ export default function ManajemenMfaPage() {
                 <input
                   id="mfa-verify-code"
                   required
+                  disabled={busy}
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
                   maxLength={6}
                   value={verifyCode}
-                  onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, ''))}
+                  onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="000000"
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition"
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition disabled:bg-slate-100"
                 />
               </div>
 
@@ -562,6 +683,7 @@ export default function ManajemenMfaPage() {
                 <button
                   type="submit"
                   disabled={busy}
+                  aria-busy={busy || undefined}
                   className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition"
                 >
                   {busy && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -604,10 +726,11 @@ export default function ManajemenMfaPage() {
                         {f.friendly_name || 'Authenticator App'}
                       </p>
                       <span
-                        className={`inline-block mt-1.5 text-[10px] font-semibold px-2.5 py-0.5 rounded-full ${f.status === 'verified'
+                        className={`inline-block mt-1.5 text-[10px] font-semibold px-2.5 py-0.5 rounded-full ${
+                          f.status === 'verified'
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
                             : 'bg-amber-50 text-amber-700 border border-amber-200/70'
-                          }`}
+                        }`}
                       >
                         {f.status === 'verified' ? 'AKTIF' : 'MENUNGGU VERIFIKASI'}
                       </span>
@@ -616,7 +739,7 @@ export default function ManajemenMfaPage() {
                       type="button"
                       disabled={busy}
                       onClick={() => setConfirmUnenroll(f)}
-                      className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center p-2 rounded-xl text-rose-600 hover:bg-rose-50 disabled:opacity-50 transition shrink-0"
+                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center p-2 rounded-xl text-rose-600 hover:bg-rose-50 disabled:opacity-50 transition shrink-0"
                       title="Hapus MFA"
                       aria-label={`Hapus perangkat ${f.friendly_name || 'Authenticator App'}`}
                     >
@@ -645,6 +768,9 @@ export default function ManajemenMfaPage() {
               label="Kata Sandi Saat Ini"
               value={resetPassword}
               onChange={setResetPassword}
+              disabled={resettingMfa}
+              maxLength={128}
+              autoComplete="current-password"
               placeholder="Masukkan kata sandi sekarang"
             />
 
@@ -659,18 +785,20 @@ export default function ManajemenMfaPage() {
                 <input
                   id="mfa-reset-otp"
                   required
+                  disabled={resettingMfa}
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
                   maxLength={6}
                   value={resetOtp}
-                  onChange={(e) => setResetOtp(e.target.value.replace(/\D/g, ''))}
+                  onChange={(e) => setResetOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="000000"
-                  className="flex-1 min-w-0 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-mono tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition"
+                  className="flex-1 min-w-0 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-mono tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition disabled:bg-slate-100"
                 />
                 <button
                   type="button"
                   disabled={sendingResetOtp || resettingMfa || resetOtpCooldown > 0}
+                  aria-busy={sendingResetOtp || undefined}
                   onClick={handleSendResetOtp}
                   className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-60 text-white px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0"
                 >
@@ -694,7 +822,8 @@ export default function ManajemenMfaPage() {
 
             <button
               type="submit"
-              disabled={resettingMfa}
+              disabled={resettingMfa || !resetPassword.trim() || resetOtp.trim().length !== 6}
+              aria-busy={resettingMfa || undefined}
               className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition"
             >
               {resettingMfa && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -706,13 +835,13 @@ export default function ManajemenMfaPage() {
 
       {/* Backup Recovery Codes MFA */}
       <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-emerald-700" />
+              <KeyRound className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>Kode Pemulihan Cadangan (Backup Recovery Codes)</span>
             </h2>
-            <p className="text-xs text-slate-600 max-w-2xl">
+            <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
               Buat 8 kode pemulihan satu kali pakai sebagai cadangan apabila perangkat Authenticator
               Anda hilang atau rusak. Kode hanya ditampilkan sekali saat dibuat.
             </p>
@@ -720,8 +849,9 @@ export default function ManajemenMfaPage() {
           <button
             type="button"
             disabled={generatingCodes}
-            onClick={handleGenerateRecoveryCodes}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition"
+            aria-busy={generatingCodes || undefined}
+            onClick={handleClickGenerateRecoveryCodes}
+            className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition shrink-0"
           >
             {generatingCodes ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -740,7 +870,7 @@ export default function ManajemenMfaPage() {
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-2xl px-4 py-3">
             <span>
               Sisa kode aktif:{' '}
-              <strong className="text-emerald-700">
+              <strong className="text-emerald-700 tabular-nums">
                 {recoveryStats.remainingCount} / {recoveryStats.totalCount}
               </strong>
             </span>
@@ -748,7 +878,7 @@ export default function ManajemenMfaPage() {
               !Number.isNaN(new Date(recoveryStats.lastGeneratedAt).getTime()) && (
                 <span>
                   • Terakhir dibuat:{' '}
-                  <strong>
+                  <strong className="tabular-nums">
                     {new Date(recoveryStats.lastGeneratedAt).toLocaleString('id-ID')}
                   </strong>
                 </span>
@@ -765,7 +895,7 @@ export default function ManajemenMfaPage() {
               <button
                 type="button"
                 onClick={() => void handleCopyRecoveryCodes()}
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100/50 transition"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-semibold hover:bg-amber-100/50 transition"
               >
                 {copiedCodes ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copiedCodes ? 'Tersalin!' : 'Salin Semua Kode'}</span>
@@ -775,7 +905,7 @@ export default function ManajemenMfaPage() {
               {generatedCodes.map((code) => (
                 <div
                   key={code}
-                  className="px-3 py-2 rounded-xl bg-white border border-amber-200 font-mono text-xs font-bold text-center text-slate-900 tracking-wider"
+                  className="px-3 py-2 rounded-xl bg-white border border-amber-200 font-mono text-xs font-bold text-center text-slate-900 tracking-wider select-all"
                 >
                   {code}
                 </div>
@@ -786,57 +916,86 @@ export default function ManajemenMfaPage() {
       </div>
 
       {/* Modal Konfirmasi Hapus Faktor MFA */}
-      {confirmUnenroll && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-unenroll-title"
-          onClick={() => {
-            if (!busy) setConfirmUnenroll(null);
-          }}
-        >
-          <div
-            className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-3xl p-6 shadow-2xl border border-slate-200 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h3 id="confirm-unenroll-title" className="text-base font-bold text-slate-900">
-                  Hapus Perangkat MFA?
-                </h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Perangkat <strong>{confirmUnenroll.friendly_name || 'Authenticator App'}</strong>{' '}
-                  akan dihapus dari akun Anda dan tidak dapat lagi digunakan untuk verifikasi login.
-                </p>
-              </div>
-            </div>
+      <Modal
+        open={Boolean(confirmUnenroll)}
+        onClose={() => setConfirmUnenroll(null)}
+        disableClose={busy}
+        title="Hapus Perangkat MFA?"
+        description={confirmUnenroll?.friendly_name || 'Authenticator App'}
+        maxWidthClass="max-w-md"
+      >
+        {confirmUnenroll && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed break-words">
+              Perangkat <strong>{confirmUnenroll.friendly_name || 'Authenticator App'}</strong> akan
+              dihapus dari akun Anda dan tidak dapat lagi digunakan untuk verifikasi login.
+            </p>
 
-            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => setConfirmUnenroll(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-700 text-xs font-semibold transition"
+                className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-700 text-xs font-semibold transition"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => handleUnenroll(confirmUnenroll.id)}
-                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+                aria-busy={busy || undefined}
+                onClick={() => void handleUnenroll(confirmUnenroll.id)}
+                className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
               >
-                {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                 <span>{busy ? 'Menghapus...' : 'Ya, Hapus Perangkat'}</span>
               </button>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Modal Konfirmasi Buat Ulang Kode Pemulihan */}
+      <Modal
+        open={confirmRegenerateCodes}
+        onClose={() => setConfirmRegenerateCodes(false)}
+        disableClose={generatingCodes}
+        title="Buat Ulang 8 Kode Pemulihan?"
+        description="Seluruh kode pemulihan lama Anda akan hangus dan tidak berlaku lagi."
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Saat ini Anda masih memiliki{' '}
+            <strong>{recoveryStats?.remainingCount ?? 0} kode pemulihan aktif</strong>. Membuat
+            ulang akan menonaktifkan seluruh kode sebelumnya dan menggantinya dengan 8 kode baru.
+          </p>
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={generatingCodes}
+              onClick={() => setConfirmRegenerateCodes(false)}
+              className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-700 text-xs font-semibold transition"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={generatingCodes}
+              aria-busy={generatingCodes || undefined}
+              onClick={() => void executeGenerateRecoveryCodes()}
+              className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+            >
+              {generatingCodes ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RotateCcw className="w-3.5 h-3.5" />
+              )}
+              <span>{generatingCodes ? 'Membuat Kode...' : 'Ya, Buat Ulang Kode'}</span>
+            </button>
+          </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

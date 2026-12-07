@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getCurrentUserWithRoles } from '@/lib/auth/session';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { isWebPushConfigured } from '@/lib/notifications/vapid';
+import { sanitizeApiError } from '@/lib/security/api-error';
 import type { NotificationCategoryRow } from '@/lib/notifications/types';
 
 const HH_MM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -43,10 +44,10 @@ export async function GET() {
   const db = createSupabaseAdminClient();
 
   const [
-    { data: categories },
-    { data: userPrefs },
-    { data: userSettings },
-    { data: devices },
+    { data: categories, error: categoriesErr },
+    { data: userPrefs, error: prefsErr },
+    { data: userSettings, error: settingsErr },
+    { data: devices, error: devicesErr },
   ] = await Promise.all([
     db
       .from('notification_categories')
@@ -67,6 +68,20 @@ export async function GET() {
       .eq('user_id', session.userId)
       .order('last_seen_at', { ascending: false }),
   ]);
+
+  const loadErr = categoriesErr || prefsErr || settingsErr || devicesErr;
+  if (loadErr) {
+    return NextResponse.json(
+      {
+        error: sanitizeApiError(
+          loadErr,
+          'Gagal memuat preferensi & daftar perangkat.',
+          'GET /api/notifikasi/preferensi'
+        ),
+      },
+      { status: 500 }
+    );
+  }
 
   const prefMap = new Map<string, { push_enabled: boolean; in_app_enabled: boolean }>();
   for (const p of userPrefs || []) {
@@ -120,13 +135,35 @@ export async function PATCH(request: Request) {
     );
   }
 
+  if (
+    parsed.data.quietHours?.enabled &&
+    parsed.data.quietHours.start === parsed.data.quietHours.end
+  ) {
+    return NextResponse.json(
+      { error: 'Jam mulai dan jam selesai Jam Tenang tidak boleh sama.' },
+      { status: 400 }
+    );
+  }
+
   const db = createSupabaseAdminClient();
   const nowIso = new Date().toISOString();
 
   if (parsed.data.preferences && parsed.data.preferences.length > 0) {
-    const { data: categories } = await db
+    const { data: categories, error: catErr } = await db
       .from('notification_categories')
       .select('key, allow_user_opt_out');
+    if (catErr) {
+      return NextResponse.json(
+        {
+          error: sanitizeApiError(
+            catErr,
+            'Gagal memverifikasi daftar kategori notifikasi.',
+            'PATCH /api/notifikasi/preferensi'
+          ),
+        },
+        { status: 500 }
+      );
+    }
 
     const catMap = new Map<string, boolean>();
     for (const c of categories || []) {

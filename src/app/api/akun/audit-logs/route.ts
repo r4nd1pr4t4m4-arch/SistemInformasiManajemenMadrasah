@@ -11,7 +11,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ logs: [] });
   }
 
-  const moduleFilter = request.nextUrl.searchParams.get('module');
+  const rawModule = (request.nextUrl.searchParams.get('module') || '').trim().toUpperCase();
+  const moduleFilter =
+    rawModule && rawModule !== 'ALL' && /^[A-Z0-9_-]{1,64}$/.test(rawModule) ? rawModule : null;
   const rawLimit = Number(request.nextUrl.searchParams.get('limit') || '50');
   const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
 
@@ -24,7 +26,7 @@ export async function GET(request: NextRequest) {
     .order('created_at', { ascending: false })
     .limit(limit);
 
-  if (moduleFilter && moduleFilter !== 'ALL') {
+  if (moduleFilter) {
     query = query.eq('module', moduleFilter);
   }
 

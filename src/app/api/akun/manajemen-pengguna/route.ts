@@ -247,7 +247,12 @@ export async function PATCH(request: Request) {
   }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = UpdateUserSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -481,7 +486,13 @@ export async function PATCH(request: Request) {
 
     if (updateErr || !updatedUser) {
       return NextResponse.json(
-        { error: updateErr?.message || 'Gagal memperbarui status akun.' },
+        {
+          error: sanitizeApiError(
+            updateErr,
+            'Gagal memperbarui status akun.',
+            'PATCH /api/akun/manajemen-pengguna'
+          ),
+        },
         { status: 500 }
       );
     }
@@ -511,7 +522,7 @@ export async function PATCH(request: Request) {
     if (sendEmail && action !== 'UPDATE_ROLE' && targetUser.email) {
       if (!isGmailSmtpConfigured()) {
         emailWarning =
-          'Status akun berhasil diperbarui, tetapi email notifikasi belum terkirim karena GMAIL_SMTP_USER/GMAIL_SMTP_APP_PASSWORD belum dikonfigurasi.';
+          'Status akun berhasil diperbarui, tetapi email notifikasi belum terkirim karena layanan SMTP email belum aktif.';
       } else {
         try {
           const { data: inst } = await supabase
@@ -571,10 +582,9 @@ export async function PATCH(request: Request) {
           });
           emailSent = true;
         } catch (mailErr) {
+          console.error('[SIMMS Mail Error] PATCH /api/akun/manajemen-pengguna:', mailErr);
           emailWarning =
-            mailErr instanceof Error
-              ? `Status akun diperbarui, namun email gagal dikirim: ${mailErr.message}`
-              : 'Status akun diperbarui, namun email gagal dikirim.';
+            'Status akun berhasil diperbarui, namun email notifikasi gagal dikirim ke pendaftar.';
         }
       }
     }

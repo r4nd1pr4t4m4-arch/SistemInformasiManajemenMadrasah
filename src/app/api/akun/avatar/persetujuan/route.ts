@@ -37,7 +37,13 @@ export async function PATCH(request: Request) {
   }
 
   try {
-    const parsed = ReviewSchema.safeParse(await request.json());
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
+    const parsed = ReviewSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: 'Data persetujuan foto profil tidak valid.' }, { status: 400 });
     }
@@ -59,7 +65,7 @@ export async function PATCH(request: Request) {
     const nowIso = new Date().toISOString();
     const nextStatus = parsed.data.action === 'APPROVE' ? 'DISETUJUI' : 'DITOLAK';
 
-    const { error: updErr } = await supabase
+    const { data: updatedReq, error: updErr } = await supabase
       .from('profile_avatar_change_requests')
       .update({
         status: nextStatus,
@@ -68,9 +74,16 @@ export async function PATCH(request: Request) {
         review_notes: parsed.data.review_notes || null,
       })
       .eq('id', req.id)
-      .eq('status', 'MENUNGGU');
+      .eq('status', 'MENUNGGU')
+      .select('id');
 
     if (updErr) return NextResponse.json({ error: sanitizeApiError(updErr) }, { status: 500 });
+    if (!updatedReq || updatedReq.length === 0) {
+      return NextResponse.json(
+        { error: 'Pengajuan ini sudah diproses oleh admin lain.' },
+        { status: 409 }
+      );
+    }
 
     if (nextStatus === 'DISETUJUI') {
       const { error: profErr } = await supabase

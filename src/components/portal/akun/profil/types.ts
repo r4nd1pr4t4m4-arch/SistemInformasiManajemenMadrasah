@@ -63,7 +63,16 @@ export const DEFAULT_ACCOUNT_PROFILE: AccountProfile = {
   roles: [],
   mfaEnabled: false,
   canChangeAvatar: true,
+  avatarUpdatedAt: null,
+  nextAvatarChangeAt: null,
   remainingDays: 0,
+  pendingAvatarRequest: null,
+  latestAvatarRequest: null,
+  pendingNameRequest: null,
+  lastRejectedNameRequest: null,
+  canRequestNameChange: true,
+  nextNameChangeAt: null,
+  nameRemainingDays: 0,
 };
 
 export const ALLOWED_AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
@@ -94,15 +103,40 @@ export function normalizeAccountProfile(raw: Partial<AccountProfile>): AccountPr
 
 export function formatIndonesianDate(isoDate: string | null | undefined): string | null {
   if (!isoDate) return null;
-  return new Date(isoDate).toLocaleDateString('id-ID', {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString('id-ID', {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
   });
 }
 
-export function formatIndonesianDateTime(isoDate: string): string {
-  return new Date(isoDate).toLocaleString('id-ID');
+export function formatIndonesianDateTime(isoDate: string | null | undefined): string {
+  if (!isoDate) return '-';
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return '-';
+  return date.toLocaleString('id-ID');
+}
+
+export function isSafeDisplayImageUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed)) return true;
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  return /^https:\/\//i.test(trimmed) || /^http:\/\//i.test(trimmed);
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatRoleLabel(role: string): string {
+  return role.replace(/_/g, ' ');
 }
 
 export function validateAvatarFile(file: File, profile: AccountProfile): string | null {
@@ -114,6 +148,9 @@ export function validateAvatarFile(file: File, profile: AccountProfile): string 
   }
   if (!ALLOWED_AVATAR_TYPES.includes(file.type as (typeof ALLOWED_AVATAR_TYPES)[number])) {
     return 'Format foto profil harus JPG, PNG, atau WebP.';
+  }
+  if (file.size <= 0) {
+    return 'File foto profil kosong atau tidak dapat dibaca.';
   }
   if (file.size > MAX_AVATAR_BYTES) {
     return 'Ukuran foto profil maksimal 2 MB.';

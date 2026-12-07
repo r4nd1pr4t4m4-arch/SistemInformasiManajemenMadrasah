@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   BarChart3,
@@ -11,10 +12,12 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
-  X,
+  Unlock,
 } from 'lucide-react';
 import { PermissionDeniedState } from '@/components/ui/state-views';
+import { Modal } from '@/components/ui/primitives';
 import { useToast } from '@/components/providers/toast-provider';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import type { AppRole } from '@/types/database';
 import {
   AdminPushAnalyticsTab,
@@ -29,6 +32,7 @@ import {
 } from '@/components/notifications/admin-push-dashboard-tabs';
 
 export default function ManagePushNotificationsDashboardPage() {
+  const router = useRouter();
   const toast = useToast();
   const [activeTab, setActiveTab] = useState<'analytics' | 'broadcast' | 'policy'>('analytics');
 
@@ -45,6 +49,8 @@ export default function ManagePushNotificationsDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadReqIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const redirectingRef = useRef(false);
 
   // Broadcast Form state
   const [categoryKey, setCategoryKey] = useState('');
@@ -62,8 +68,9 @@ export default function ManagePushNotificationsDashboardPage() {
   const [campaignStatusFilter, setCampaignStatusFilter] = useState('');
   const [campaignPage, setCampaignPage] = useState(1);
 
-  // Policy Filter state
+  // Policy Filter & Confirmation Modal state
   const [policySearch, setPolicySearch] = useState('');
+  const [confirmPolicyTarget, setConfirmPolicyTarget] = useState<AllowedCategory | null>(null);
 
   // Queue Batch Processor state (Anti-Timeout Vercel Hobby)
   const [processingQueue, setProcessingQueue] = useState(false);
@@ -72,10 +79,20 @@ export default function ManagePushNotificationsDashboardPage() {
   const [updatingPolicyKey, setUpdatingPolicyKey] = useState<string | null>(null);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
     };
   }, []);
+
+  const handleSessionExpired = useCallback(() => {
+    if (redirectingRef.current) return;
+    redirectingRef.current = true;
+    clearPortalSessionCache();
+    toast.error('Sesi login Anda telah berakhir. Mengalihkan ke halaman login...');
+    router.replace('/login?next=/portal/notifikasi/kelola');
+  }, [router, toast]);
 
   const loadAll = useCallback(
     async (silent = false) => {
@@ -93,20 +110,20 @@ export default function ManagePushNotificationsDashboardPage() {
           fetch('/api/admin/notifikasi/kebijakan', { cache: 'no-store' }),
         ]);
 
-        if (reqId !== loadReqIdRef.current) return;
+        if (!isMountedRef.current || reqId !== loadReqIdRef.current) return;
 
-        if (
-          anaRes.status === 401 ||
-          anaRes.status === 403 ||
-          bcRes.status === 401 ||
-          bcRes.status === 403
-        ) {
+        if (anaRes.status === 401 || bcRes.status === 401 || polRes.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+
+        if (anaRes.status === 403 || bcRes.status === 403 || polRes.status === 403) {
           setAccessDenied(true);
           return;
         }
 
         if (!anaRes.ok || !bcRes.ok || !polRes.ok) {
-          if (!silent) {
+          if (!silent && isMountedRef.current) {
             setLoadError('Gagal memuat sebagian data dashboard notifikasi dari server.');
           }
           return;
@@ -118,7 +135,7 @@ export default function ManagePushNotificationsDashboardPage() {
           polRes.json(),
         ]);
 
-        if (reqId !== loadReqIdRef.current) return;
+        if (!isMountedRef.current || reqId !== loadReqIdRef.current) return;
 
         const cats = (bcData.allowedCategories || []) as AllowedCategory[];
         if (cats.length === 0) {
@@ -141,16 +158,16 @@ export default function ManagePushNotificationsDashboardPage() {
         );
         setLoadError(null);
       } catch {
-        if (reqId === loadReqIdRef.current && !silent) {
+        if (isMountedRef.current && reqId === loadReqIdRef.current && !silent) {
           setLoadError('Tidak dapat terhubung ke server. Periksa koneksi internet Anda.');
         }
       } finally {
-        if (reqId === loadReqIdRef.current && !silent) {
+        if (isMountedRef.current && reqId === loadReqIdRef.current && !silent) {
           setLoading(false);
         }
       }
     },
-    [analyticsDays]
+    [analyticsDays, handleSessionExpired]
   );
 
   useEffect(() => {
@@ -159,17 +176,6 @@ export default function ManagePushNotificationsDashboardPage() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [loadAll]);
-
-  useEffect(() => {
-    if (!confirmBroadcastOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !sendingBroadcast) {
-        setConfirmBroadcastOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmBroadcastOpen, sendingBroadcast]);
 
   const selectedCategoryObj = useMemo(
     () => allowedCategories.find((c) => c.key === categoryKey) ?? null,
@@ -205,15 +211,25 @@ export default function ManagePushNotificationsDashboardPage() {
       let loops = 0;
 
       try {
-        while (loops < 15) {
+        while (loops < 15 && isMountedRef.current) {
           loops += 1;
           const res = await fetch('/api/admin/notifikasi/process-queue', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ campaignId, batchSize: 40 }),
           });
-          if (!res.ok) break;
+          if (!isMountedRef.current) break;
+          if (res.status === 401) {
+            handleSessionExpired();
+            return;
+          }
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            toast.error(errData.error || 'Pemrosesan batch antrean terhenti karena kesalahan server.');
+            break;
+          }
           const data = await res.json();
+          if (!isMountedRef.current) break;
           totalSentSession += Number(data.sent || 0);
           const rem = Number(data.remaining || 0);
           setQueueProgressText(
@@ -224,22 +240,30 @@ export default function ManagePushNotificationsDashboardPage() {
           }
         }
       } catch {
-        toast.error('Terjadi gangguan jaringan saat memproses antrean push.');
+        if (isMountedRef.current) {
+          toast.error('Terjadi gangguan jaringan saat memproses antrean push.');
+        }
       } finally {
-        setProcessingQueue(false);
-        await loadAll(true);
-        if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
-        queueTimerRef.current = setTimeout(() => {
-          setQueueProgressText(null);
-          queueTimerRef.current = null;
-        }, 4000);
+        if (isMountedRef.current) {
+          setProcessingQueue(false);
+          await loadAll(true);
+          if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
+          queueTimerRef.current = setTimeout(() => {
+            if (isMountedRef.current) {
+              setQueueProgressText(null);
+            }
+            queueTimerRef.current = null;
+          }, 4000);
+        }
       }
     },
-    [processingQueue, loadAll, toast]
+    [processingQueue, loadAll, toast, handleSessionExpired]
   );
 
   function handlePreValidateBroadcast(e: React.FormEvent) {
     e.preventDefault();
+    if (sendingBroadcast || processingQueue) return;
+
     const cleanTitle = title.trim();
     const cleanBody = body.trim();
     const cleanUrl = url.trim() || '/portal';
@@ -256,8 +280,10 @@ export default function ManagePushNotificationsDashboardPage() {
       toast.error('Isi pesan notifikasi minimal 5 karakter.');
       return;
     }
-    if (!cleanUrl.startsWith('/')) {
-      toast.error('Tautan tujuan (Deep Link) harus diawali dengan "/" (contoh: /portal).');
+    if (!cleanUrl.startsWith('/') || cleanUrl.startsWith('//')) {
+      toast.error(
+        'Tautan tujuan (Deep Link) harus berupa path internal yang diawali "/" (contoh: /portal).'
+      );
       return;
     }
     if (targetMode === 'ROLES' && selectedRoles.length === 0) {
@@ -289,7 +315,14 @@ export default function ManagePushNotificationsDashboardPage() {
           classroomIds: targetMode === 'CLASSROOMS' ? selectedClassrooms : undefined,
         }),
       });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        setConfirmBroadcastOpen(false);
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (!res.ok) {
         toast.error(data.error || 'Gagal mengirim broadcast notifikasi.');
         return;
@@ -298,6 +331,7 @@ export default function ManagePushNotificationsDashboardPage() {
       setConfirmBroadcastOpen(false);
       setTitle('');
       setBody('');
+      setUrl('/portal');
       toast.success(
         `Broadcast berhasil dibuat: ${data.inAppCount || 0} notifikasi in-app & ${
           data.pushQueuedCount || 0
@@ -310,14 +344,19 @@ export default function ManagePushNotificationsDashboardPage() {
         await loadAll(true);
       }
     } catch {
-      toast.error('Gagal terhubung ke server saat mengirim broadcast.');
+      if (isMountedRef.current) {
+        toast.error('Gagal terhubung ke server saat mengirim broadcast.');
+      }
     } finally {
-      setSendingBroadcast(false);
+      if (isMountedRef.current) {
+        setSendingBroadcast(false);
+      }
     }
   }
 
-  async function handleTogglePolicyLock(cat: AllowedCategory) {
-    if (updatingPolicyKey) return;
+  async function handleConfirmTogglePolicyLock() {
+    if (!confirmPolicyTarget || updatingPolicyKey) return;
+    const cat = confirmPolicyTarget;
     setUpdatingPolicyKey(cat.key);
     try {
       const nextAllowOptOut = !cat.allow_user_opt_out;
@@ -329,7 +368,14 @@ export default function ManagePushNotificationsDashboardPage() {
           allowUserOptOut: nextAllowOptOut,
         }),
       });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        setConfirmPolicyTarget(null);
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (res.ok) {
         setPolicyCategories((prev) =>
           prev.map((c) =>
@@ -341,6 +387,7 @@ export default function ManagePushNotificationsDashboardPage() {
             c.key === cat.key ? { ...c, allow_user_opt_out: nextAllowOptOut } : c
           )
         );
+        setConfirmPolicyTarget(null);
         toast.success(
           `Kebijakan "${cat.label}" diubah menjadi: ${
             nextAllowOptOut
@@ -352,9 +399,13 @@ export default function ManagePushNotificationsDashboardPage() {
         toast.error(data.error || 'Gagal mengubah kebijakan kategori.');
       }
     } catch {
-      toast.error('Terjadi kesalahan jaringan saat memperbarui kebijakan.');
+      if (isMountedRef.current) {
+        toast.error('Terjadi kesalahan jaringan saat memperbarui kebijakan.');
+      }
     } finally {
-      setUpdatingPolicyKey(null);
+      if (isMountedRef.current) {
+        setUpdatingPolicyKey(null);
+      }
     }
   }
 
@@ -451,7 +502,8 @@ export default function ManagePushNotificationsDashboardPage() {
                 type="button"
                 onClick={() => void drainQueueBatches()}
                 disabled={processingQueue}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm transition disabled:opacity-60"
+                aria-busy={processingQueue}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm transition disabled:opacity-60"
               >
                 {processingQueue ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -465,7 +517,8 @@ export default function ManagePushNotificationsDashboardPage() {
               type="button"
               onClick={() => void loadAll(false)}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white transition disabled:opacity-60"
+              aria-busy={loading}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white transition disabled:opacity-60"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`}
@@ -488,11 +541,17 @@ export default function ManagePushNotificationsDashboardPage() {
         <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-xs text-amber-900 flex items-start gap-3">
           <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
           <div className="min-w-0">
-            <p className="font-bold">Kunci VAPID Web Push Belum Dikonfigurasi</p>
+            <p className="font-bold">Layanan Web Push Belum Dikonfigurasi</p>
             <p className="mt-0.5 leading-relaxed break-words">
-              Jalankan perintah <code>npm run push:vapid</code> di terminal untuk menghasilkan{' '}
-              <code>NEXT_PUBLIC_VAPID_PUBLIC_KEY</code> dan <code>VAPID_PRIVATE_KEY</code>, lalu
-              tambahkan ke <code>.env.local</code> dan Environment Variables Vercel.
+              {isFullAdmin ? (
+                <>
+                  Jalankan perintah <code>npm run push:vapid</code> di terminal untuk menghasilkan{' '}
+                  <code>NEXT_PUBLIC_VAPID_PUBLIC_KEY</code> dan <code>VAPID_PRIVATE_KEY</code>, lalu
+                  tambahkan ke environment variables server.
+                </>
+              ) : (
+                'Pengiriman Web Push perangkat belum aktif. Hubungi Superadmin atau Operator Madrasah untuk menyelesaikan konfigurasi layanan push.'
+              )}
             </p>
           </div>
         </div>
@@ -504,12 +563,12 @@ export default function ManagePushNotificationsDashboardPage() {
           <AlertTriangle className="w-9 h-9 text-rose-500 mx-auto" />
           <div>
             <p className="text-sm font-bold text-slate-900">Gagal Memuat Data Dashboard</p>
-            <p className="text-xs text-slate-500 mt-0.5">{loadError}</p>
+            <p className="text-xs text-slate-500 mt-0.5 break-words">{loadError}</p>
           </div>
           <button
             type="button"
             onClick={() => void loadAll(false)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Coba Lagi</span>
@@ -524,9 +583,11 @@ export default function ManagePushNotificationsDashboardPage() {
         className="grid grid-cols-1 sm:grid-cols-3 gap-2 border-b border-slate-200 pb-3"
       >
         <button
+          id="admin-notif-tab-analytics"
           type="button"
           role="tab"
           aria-selected={activeTab === 'analytics'}
+          aria-controls="admin-notif-panel-analytics"
           onClick={() => setActiveTab('analytics')}
           className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition min-h-[42px] ${
             activeTab === 'analytics'
@@ -539,9 +600,11 @@ export default function ManagePushNotificationsDashboardPage() {
         </button>
 
         <button
+          id="admin-notif-tab-broadcast"
           type="button"
           role="tab"
           aria-selected={activeTab === 'broadcast'}
+          aria-controls="admin-notif-panel-broadcast"
           onClick={() => setActiveTab('broadcast')}
           className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition min-h-[42px] ${
             activeTab === 'broadcast'
@@ -553,7 +616,7 @@ export default function ManagePushNotificationsDashboardPage() {
           <span className="truncate">Kirim Broadcast &amp; Antrean</span>
           {(summary?.pendingQueueCount ?? 0) > 0 && (
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 tabular-nums ${
                 activeTab === 'broadcast'
                   ? 'bg-white text-emerald-800'
                   : 'bg-amber-500 text-slate-950'
@@ -565,9 +628,11 @@ export default function ManagePushNotificationsDashboardPage() {
         </button>
 
         <button
+          id="admin-notif-tab-policy"
           type="button"
           role="tab"
           aria-selected={activeTab === 'policy'}
+          aria-controls="admin-notif-panel-policy"
           onClick={() => setActiveTab('policy')}
           className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition min-h-[42px] ${
             activeTab === 'policy'
@@ -633,108 +698,146 @@ export default function ManagePushNotificationsDashboardPage() {
           setPolicySearch={setPolicySearch}
           filteredPolicyCategories={filteredPolicyCategories}
           updatingPolicyKey={updatingPolicyKey}
-          onTogglePolicyLock={(cat) => void handleTogglePolicyLock(cat)}
+          onTogglePolicyLock={(cat) => setConfirmPolicyTarget(cat)}
         />
       )}
 
       {/* Modal Konfirmasi Kirim Broadcast */}
-      {confirmBroadcastOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-broadcast-title"
-          onClick={() => {
-            if (!sendingBroadcast) setConfirmBroadcastOpen(false);
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 my-auto max-h-[90dvh] overflow-y-auto"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                  <Send className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3
-                    id="confirm-broadcast-title"
-                    className="text-sm sm:text-base font-bold text-slate-900"
-                  >
-                    Konfirmasi Pengiriman Broadcast
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Pastikan rincian pesan dan target penerima sudah sesuai.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={sendingBroadcast}
-                onClick={() => setConfirmBroadcastOpen(false)}
-                aria-label="Tutup modal konfirmasi"
-                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      <Modal
+        open={confirmBroadcastOpen}
+        onClose={() => setConfirmBroadcastOpen(false)}
+        disableClose={sendingBroadcast}
+        title="Konfirmasi Pengiriman Broadcast"
+        description="Pastikan rincian pesan dan target penerima sudah sesuai sebelum dikirim."
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-2.5 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-slate-500 shrink-0">Kategori</span>
+              <span className="font-bold text-slate-900 text-right break-words">
+                {selectedCategoryObj?.label || categoryKey}
+              </span>
             </div>
-
-            <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-2.5 text-xs">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-slate-500 shrink-0">Kategori</span>
-                <span className="font-bold text-slate-900 text-right break-words">
-                  {selectedCategoryObj?.label || categoryKey}
-                </span>
-              </div>
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-slate-500 shrink-0">Target Penerima</span>
-                <span className="font-semibold text-emerald-800 text-right break-words">
-                  {formatTargetModeSummary(
-                    targetMode,
-                    selectedRoles.length,
-                    selectedClassrooms.length
-                  )}
-                </span>
-              </div>
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-slate-500 shrink-0">Tautan Tujuan</span>
-                <span className="font-mono text-[11px] text-slate-700 text-right break-all">
-                  {url.trim() || '/portal'}
-                </span>
-              </div>
-              <div className="pt-2 border-t border-slate-200/80 space-y-1">
-                <p className="font-bold text-slate-900 break-words">{title.trim()}</p>
-                <p className="text-slate-600 leading-relaxed break-words">{body.trim()}</p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={sendingBroadcast}
-                onClick={() => setConfirmBroadcastOpen(false)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
-              >
-                Periksa Kembali
-              </button>
-              <button
-                type="button"
-                disabled={sendingBroadcast}
-                onClick={() => void handleConfirmSendBroadcast()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-60"
-              >
-                {sendingBroadcast ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-slate-500 shrink-0">Target Penerima</span>
+              <span className="font-semibold text-emerald-800 text-right break-words">
+                {formatTargetModeSummary(
+                  targetMode,
+                  selectedRoles.length,
+                  selectedClassrooms.length
                 )}
-                <span>Ya, Kirim Broadcast Sekarang</span>
+              </span>
+            </div>
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-slate-500 shrink-0">Tautan Tujuan</span>
+              <span className="font-mono text-[11px] text-slate-700 text-right break-all">
+                {url.trim() || '/portal'}
+              </span>
+            </div>
+            <div className="pt-2 border-t border-slate-200/80 space-y-1">
+              <p className="font-bold text-slate-900 break-words">{title.trim()}</p>
+              <p className="text-slate-600 leading-relaxed break-words">{body.trim()}</p>
+            </div>
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={sendingBroadcast}
+              onClick={() => setConfirmBroadcastOpen(false)}
+              className="w-full sm:w-auto min-h-[42px] px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+            >
+              Periksa Kembali
+            </button>
+            <button
+              type="button"
+              disabled={sendingBroadcast}
+              aria-busy={sendingBroadcast}
+              onClick={() => void handleConfirmSendBroadcast()}
+              className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-60"
+            >
+              {sendingBroadcast ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>{sendingBroadcast ? 'Mengirim...' : 'Ya, Kirim Broadcast Sekarang'}</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal Konfirmasi Ubah Kebijakan Kategori */}
+      <Modal
+        open={Boolean(confirmPolicyTarget)}
+        onClose={() => setConfirmPolicyTarget(null)}
+        disableClose={Boolean(updatingPolicyKey)}
+        title={
+          confirmPolicyTarget?.allow_user_opt_out
+            ? 'Kunci Kategori sebagai Wajib?'
+            : 'Buka Kunci Kategori Notifikasi?'
+        }
+        description={confirmPolicyTarget?.label}
+        maxWidthClass="max-w-md"
+      >
+        {confirmPolicyTarget && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed break-words">
+              {confirmPolicyTarget.allow_user_opt_out ? (
+                <>
+                  Kategori <strong>{confirmPolicyTarget.label}</strong> akan dikunci sebagai{' '}
+                  <strong>Wajib</strong> untuk seluruh pengguna. Pengguna tidak dapat mematikan
+                  notifikasi kategori ini dan tetap menerimanya meskipun Jam Tenang aktif.
+                </>
+              ) : (
+                <>
+                  Kategori <strong>{confirmPolicyTarget.label}</strong> akan diubah menjadi{' '}
+                  <strong>Opsional</strong>, sehingga pengguna dapat mengatur atau menonaktifkannya
+                  melalui halaman Preferensi Notifikasi.
+                </>
+              )}
+            </p>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(updatingPolicyKey)}
+                onClick={() => setConfirmPolicyTarget(null)}
+                className="w-full sm:w-auto min-h-[42px] px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(updatingPolicyKey)}
+                aria-busy={Boolean(updatingPolicyKey)}
+                onClick={() => void handleConfirmTogglePolicyLock()}
+                className={`w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold text-white transition disabled:opacity-60 ${
+                  confirmPolicyTarget.allow_user_opt_out
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {updatingPolicyKey ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : confirmPolicyTarget.allow_user_opt_out ? (
+                  <Lock className="w-3.5 h-3.5" />
+                ) : (
+                  <Unlock className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {updatingPolicyKey
+                    ? 'Menyimpan...'
+                    : confirmPolicyTarget.allow_user_opt_out
+                      ? 'Ya, Kunci Kategori'
+                      : 'Ya, Buka Kunci'}
+                </span>
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

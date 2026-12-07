@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
   FileSpreadsheet,
   Filter,
   Image as ImageIcon,
+  Info,
   Laptop,
   Loader2,
   RefreshCw,
@@ -23,6 +25,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { MANDATORY_MOBILE_PWA_ROLES } from '@/config/portal-navigation';
+import { PERMISSIONS } from '@/lib/auth/rbac';
+import {
+  clearPortalSessionCache,
+  usePortalSession,
+} from '@/lib/hooks/use-portal-session';
+import { useToast } from '@/components/providers/toast-provider';
+import { Modal } from '@/components/ui/primitives';
+import { PermissionDeniedState } from '@/components/ui/state-views';
 import {
   exportPwaMonitoringToPng,
   exportPwaMonitoringToXlsx,
@@ -153,11 +163,16 @@ function renderStatusBadge(status: ActivityStatus) {
 }
 
 export function AdminPwaMonitoringWorkspace() {
+  const router = useRouter();
+  const toast = useToast();
+  const { loading: sessionLoading, hasPermission } = usePortalSession();
+  const canView = hasPermission(PERMISSIONS.PWA_MONITORING_VIEW);
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'png' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [data, setData] = useState<PwaMonitoringResponse | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -167,22 +182,27 @@ export function AdminPwaMonitoringWorkspace() {
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [page, setPage] = useState(1);
   const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
+  const [detailModalUser, setDetailModalUser] = useState<PwaUserRow | null>(null);
 
   const requestSeqRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFirstSearchEffectRef = useRef(true);
+  const isMountedRef = useRef(true);
+  const redirectingRef = useRef(false);
 
-  const showToast = useCallback((type: 'ok' | 'err', text: string) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4500);
-  }, []);
+  const handleSessionExpired = useCallback(() => {
+    if (redirectingRef.current) return;
+    redirectingRef.current = true;
+    clearPortalSessionCache();
+    toast.error('Sesi login Anda telah berakhir. Mengalihkan ke halaman login...');
+    router.replace('/login?next=/portal/akun/monitoring-pwa');
+  }, [router, toast]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      isMountedRef.current = false;
       abortRef.current?.abort();
     };
   }, []);
@@ -200,6 +220,13 @@ export function AdminPwaMonitoringWorkspace() {
   }, [searchInput]);
 
   const fetchMonitoring = useCallback(async () => {
+    if (sessionLoading) return;
+    if (!canView) {
+      setAccessDenied(true);
+      setLoading(false);
+      return;
+    }
+
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -226,28 +253,50 @@ export function AdminPwaMonitoringWorkspace() {
         cache: 'no-store',
         signal: controller.signal,
       });
+      if (!isMountedRef.current || seq !== requestSeqRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      if (res.status === 403) {
+        setAccessDenied(true);
+        return;
+      }
+
       const json = await res.json().catch(() => null);
-      if (seq !== requestSeqRef.current) return;
+      if (!isMountedRef.current || seq !== requestSeqRef.current) return;
       if (!res.ok || !json) {
         throw new Error(json?.error || 'Gagal memuat data monitoring PWA.');
       }
 
       hasLoadedOnceRef.current = true;
+      setAccessDenied(false);
       const typed = json as PwaMonitoringResponse;
       setData(typed);
       if (typed.pagination.page !== page) {
         setPage(typed.pagination.page);
       }
     } catch (err) {
-      if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+      if (!isMountedRef.current || controller.signal.aborted || seq !== requestSeqRef.current) {
+        return;
+      }
       setError((err as Error).message || 'Gagal memuat data monitoring PWA.');
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (isMountedRef.current && seq === requestSeqRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [debouncedQuery, page, platformFilter, roleFilter, statusFilter]);
+  }, [
+    canView,
+    debouncedQuery,
+    handleSessionExpired,
+    page,
+    platformFilter,
+    roleFilter,
+    sessionLoading,
+    statusFilter,
+  ]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -282,7 +331,8 @@ export function AdminPwaMonitoringWorkspace() {
     platformFilter !== 'ALL' ||
     Boolean(activeQueryForExport);
 
-  async function fetchAllFilteredForExport(): Promise<PwaMonitoringResponse> {
+  async function fetchAllFilteredForExport(): Promise<PwaMonitoringResponse | null> {
+    if (!canView) return null;
     const qs = new URLSearchParams({
       status: statusFilter,
       role: roleFilter,
@@ -294,6 +344,14 @@ export function AdminPwaMonitoringWorkspace() {
     const res = await fetch(`/api/admin/pwa/installations?${qs.toString()}`, {
       cache: 'no-store',
     });
+    if (res.status === 401) {
+      handleSessionExpired();
+      return null;
+    }
+    if (res.status === 403) {
+      setAccessDenied(true);
+      return null;
+    }
     const json = (await res.json().catch(() => null)) as PwaMonitoringResponse | null;
     if (!res.ok || !json) {
       throw new Error('Gagal memuat data sesuai filter untuk ekspor.');
@@ -319,60 +377,94 @@ export function AdminPwaMonitoringWorkspace() {
   }
 
   async function handleExportXlsx() {
-    if (exportingFormat) return;
+    if (!canView || exportingFormat) return;
     setExportingFormat('xlsx');
     try {
       const json = await fetchAllFilteredForExport();
+      if (!json || !isMountedRef.current) return;
       await exportPwaMonitoringToXlsx({
         items: json.items,
         summary: json.summary,
         filters: getActiveFilterLabels(),
       });
-      showToast('ok', `Berhasil mengekspor ${json.items.length} data pengguna ke Excel (.xlsx).`);
+      if (isMountedRef.current) {
+        toast.success(`Berhasil mengekspor ${json.items.length} data pengguna ke Excel (.xlsx).`);
+      }
     } catch (err) {
-      const msg = (err as Error).message || 'Gagal mengekspor Excel (.xlsx).';
-      showToast('err', msg);
+      if (isMountedRef.current) {
+        const msg = (err as Error).message || 'Gagal mengekspor Excel (.xlsx).';
+        toast.error(msg);
+      }
     } finally {
-      setExportingFormat(null);
+      if (isMountedRef.current) {
+        setExportingFormat(null);
+      }
     }
   }
 
   async function handleExportPng() {
-    if (exportingFormat) return;
+    if (!canView || exportingFormat) return;
     setExportingFormat('png');
     try {
       const json = await fetchAllFilteredForExport();
+      if (!json || !isMountedRef.current) return;
       await exportPwaMonitoringToPng({
         items: json.items,
         filters: getActiveFilterLabels(),
       });
-      showToast('ok', `Berhasil mengekspor laporan gambar (.png) untuk ${json.items.length} pengguna.`);
+      if (isMountedRef.current) {
+        toast.success(
+          `Berhasil mengekspor laporan gambar (.png) untuk ${json.items.length} pengguna.`
+        );
+      }
     } catch (err) {
-      const msg = (err as Error).message || 'Gagal mengekspor gambar (.png).';
-      showToast('err', msg);
+      if (isMountedRef.current) {
+        const msg = (err as Error).message || 'Gagal mengekspor gambar (.png).';
+        toast.error(msg);
+      }
     } finally {
-      setExportingFormat(null);
+      if (isMountedRef.current) {
+        setExportingFormat(null);
+      }
     }
   }
 
-  if (loading && !data) {
+  if (!sessionLoading && accessDenied) {
+    return (
+      <div className="max-w-4xl mx-auto mt-6">
+        <PermissionDeniedState />
+      </div>
+    );
+  }
+
+  if ((loading || sessionLoading) && !data) {
     return (
       <div
         role="status"
         aria-live="polite"
-        className="max-w-7xl mx-auto glass-card rounded-3xl p-8 sm:p-12 text-center space-y-3 border border-slate-200/80"
+        aria-busy="true"
+        className="max-w-7xl mx-auto w-full min-w-0 space-y-5 animate-pulse"
       >
-        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center mx-auto shadow-sm">
-          <Loader2 className="w-5 h-5 animate-spin" />
+        <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-2 flex-1 min-w-0">
+            <div className="h-6 w-56 rounded-lg bg-slate-200" />
+            <div className="h-3.5 w-80 max-w-full rounded-lg bg-slate-200/80" />
+          </div>
+          <div className="flex gap-2">
+            <div className="h-10 w-28 rounded-xl bg-slate-200" />
+            <div className="h-10 w-28 rounded-xl bg-slate-200" />
+          </div>
         </div>
-        <div className="space-y-1">
-          <p className="text-sm sm:text-base font-bold text-slate-900">
-            Memuat Monitoring Instalasi PWA
-          </p>
-          <p className="text-xs text-slate-500">
-            Menghitung tingkat adopsi perangkat Android, iOS, dan Desktop...
-          </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          {[1, 2, 3, 4].map((card) => (
+            <div key={card} className="modular-card rounded-2xl p-4 space-y-2.5">
+              <div className="h-3.5 w-28 rounded-md bg-slate-200" />
+              <div className="h-7 w-20 rounded-md bg-slate-200" />
+              <div className="h-2.5 w-full rounded-full bg-slate-200/70" />
+            </div>
+          ))}
         </div>
+        <div className="glass-card rounded-3xl p-5 h-64" />
       </div>
     );
   }
@@ -389,36 +481,6 @@ export function AdminPwaMonitoringWorkspace() {
 
   return (
     <div className="max-w-7xl mx-auto w-full min-w-0 space-y-5 sm:space-y-6 pb-8">
-      {/* Floating Toast */}
-      {toast && (
-        <div
-          role={toast.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl text-xs font-medium border flex items-start justify-between gap-2.5 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-            ) : (
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-            )}
-            <span className="min-w-0 break-words leading-relaxed">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 text-slate-500 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Header */}
       <div className="glass-card rounded-3xl p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 min-w-0">
         <div className="min-w-0 space-y-1">
@@ -438,6 +500,7 @@ export function AdminPwaMonitoringWorkspace() {
           <button
             type="button"
             disabled={Boolean(exportingFormat) || !data}
+            aria-busy={exportingFormat === 'xlsx' || undefined}
             onClick={() => void handleExportXlsx()}
             className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-50 text-white text-xs font-semibold transition shadow-xs"
             title="Ekspor seluruh data sesuai filter aktif ke Excel (.xlsx)"
@@ -452,6 +515,7 @@ export function AdminPwaMonitoringWorkspace() {
           <button
             type="button"
             disabled={Boolean(exportingFormat) || !data}
+            aria-busy={exportingFormat === 'png' || undefined}
             onClick={() => void handleExportPng()}
             className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] disabled:opacity-50 text-white text-xs font-semibold transition shadow-xs"
             title="Ekspor laporan ringkas sesuai filter aktif ke gambar (.png)"
@@ -466,6 +530,7 @@ export function AdminPwaMonitoringWorkspace() {
           <button
             type="button"
             disabled={refreshing}
+            aria-busy={refreshing || undefined}
             onClick={() => void fetchMonitoring()}
             className="col-span-2 sm:col-span-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-700 text-xs font-semibold transition disabled:opacity-50"
           >
@@ -839,22 +904,33 @@ export function AdminPwaMonitoringWorkspace() {
 
                     {u.device_count > 0 && (
                       <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          onClick={() => setExpandedUserId(isExpanded ? null : u.user_id)}
-                          className="w-full min-h-[34px] flex items-center justify-between gap-2 text-left text-[11px] font-semibold text-slate-800 hover:text-emerald-700"
-                        >
-                          <span className="break-words min-w-0">
-                            {u.device_count} perangkat (
-                            {u.platforms.map((p) => PLATFORM_LABELS[p] || p).join(', ')})
-                          </span>
-                          {isExpanded ? (
-                            <ChevronUp className="w-4 h-4 shrink-0 text-slate-400" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 shrink-0 text-slate-400" />
-                          )}
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() => setExpandedUserId(isExpanded ? null : u.user_id)}
+                            className="flex-1 min-w-0 min-h-[36px] flex items-center justify-between gap-2 text-left text-[11px] font-semibold text-slate-800 hover:text-emerald-700"
+                          >
+                            <span className="break-words min-w-0">
+                              {u.device_count} perangkat (
+                              {u.platforms.map((p) => PLATFORM_LABELS[p] || p).join(', ')})
+                            </span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4 shrink-0 text-slate-400" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 shrink-0 text-slate-400" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDetailModalUser(u)}
+                            aria-label={`Lihat detail perangkat ${u.full_name}`}
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 text-[11px] font-semibold shrink-0 transition"
+                          >
+                            <Info className="w-3.5 h-3.5" />
+                            <span>Detail</span>
+                          </button>
+                        </div>
                         {isExpanded && (
                           <div className="space-y-1.5 rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px]">
                             {u.devices.map((d) => (
@@ -916,24 +992,35 @@ export function AdminPwaMonitoringWorkspace() {
                             <span className="text-slate-400">-</span>
                           ) : (
                             <div className="space-y-1">
-                              <button
-                                type="button"
-                                aria-expanded={isExpanded}
-                                onClick={() =>
-                                  setExpandedUserId(isExpanded ? null : u.user_id)
-                                }
-                                className="inline-flex items-center gap-1 text-left font-semibold text-slate-800 hover:text-emerald-700"
-                              >
-                                <span className="break-words">
-                                  {u.device_count} perangkat (
-                                  {u.platforms.map((p) => PLATFORM_LABELS[p] || p).join(', ')})
-                                </span>
-                                {isExpanded ? (
-                                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-                                ) : (
-                                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                                )}
-                              </button>
+                              <div className="flex items-start gap-2">
+                                <button
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  onClick={() =>
+                                    setExpandedUserId(isExpanded ? null : u.user_id)
+                                  }
+                                  className="inline-flex items-center gap-1 text-left font-semibold text-slate-800 hover:text-emerald-700"
+                                >
+                                  <span className="break-words">
+                                    {u.device_count} perangkat (
+                                    {u.platforms.map((p) => PLATFORM_LABELS[p] || p).join(', ')})
+                                  </span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailModalUser(u)}
+                                  aria-label={`Lihat detail perangkat ${u.full_name}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-800 text-[10px] font-semibold shrink-0 transition"
+                                >
+                                  <Info className="w-3 h-3" />
+                                  <span>Detail</span>
+                                </button>
+                              </div>
                               {isExpanded && (
                                 <div className="mt-1.5 space-y-1.5 rounded-xl bg-slate-50 border border-slate-200 p-2 text-[11px]">
                                   {u.devices.map((d) => (
@@ -1012,6 +1099,94 @@ export function AdminPwaMonitoringWorkspace() {
           </div>
         )}
       </div>
+      {/* Modal Detail Perangkat Pengguna */}
+      <Modal
+        open={Boolean(detailModalUser)}
+        onClose={() => setDetailModalUser(null)}
+        title={`Detail Perangkat PWA — ${detailModalUser?.full_name || ''}`}
+        description={
+          detailModalUser
+            ? `${detailModalUser.primary_role} • ${detailModalUser.email || detailModalUser.phone || '-'}`
+            : undefined
+        }
+        maxWidthClass="max-w-lg"
+      >
+        {detailModalUser && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2">
+                {renderStatusBadge(detailModalUser.activity_status)}
+                <span className="text-slate-600 tabular-nums">
+                  Total sesi: <strong className="text-slate-900">{detailModalUser.total_launches}x</strong>
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                {detailModalUser.device_count} perangkat
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {detailModalUser.devices.map((d) => (
+                <div
+                  key={d.id}
+                  className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 break-words">
+                        {d.device_label || PLATFORM_LABELS[d.platform] || d.platform}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Platform: <strong className="text-slate-700">{PLATFORM_LABELS[d.platform] || d.platform}</strong>
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold shrink-0 tabular-nums">
+                      {d.launch_count}x buka
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-[11px]">
+                    <div className="min-w-0">
+                      <p className="text-[10px] text-slate-400">Mode Tampilan</p>
+                      <p className="font-semibold text-slate-700 truncate">
+                        {d.display_mode || 'standalone'}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] text-slate-400">Sumber Install</p>
+                      <p className="font-semibold text-slate-700 truncate">
+                        {d.install_source || '-'}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] text-slate-400">Tanggal Install</p>
+                      <p className="font-medium text-slate-700 tabular-nums">
+                        {formatDateTime(d.installed_at)}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] text-slate-400">Terakhir Aktif</p>
+                      <p className="font-medium text-slate-700 tabular-nums">
+                        {formatDateTime(d.last_seen_at)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setDetailModalUser(null)}
+                className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

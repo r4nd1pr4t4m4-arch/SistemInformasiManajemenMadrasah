@@ -37,7 +37,13 @@ export async function POST(request: Request) {
   }
 
   try {
-    const parsed = SubmitSchema.safeParse(await request.json());
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
+    const parsed = SubmitSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Data pengajuan tidak valid.' },
@@ -91,7 +97,13 @@ export async function POST(request: Request) {
       .select('*')
       .single();
 
-    if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+    if (error) {
+      const status = error.code === '23505' ? 409 : 500;
+      return NextResponse.json(
+        { error: sanitizeApiError(error, 'Gagal mengirim pengajuan perubahan nama.', 'POST /api/akun/nama') },
+        { status }
+      );
+    }
     return NextResponse.json({ request: data }, { status: 201 });
   } catch {
     return NextResponse.json({ error: 'Gagal mengirim pengajuan perubahan nama.' }, { status: 500 });
@@ -107,11 +119,23 @@ export async function DELETE() {
     return NextResponse.json({ error: 'Layanan database belum siap.' }, { status: 503 });
   }
   const supabase = createSupabaseAdminClient();
-  const { error } = await supabase
+  const { data: deletedRows, error } = await supabase
     .from('profile_name_change_requests')
     .delete()
     .eq('profile_id', session.userId)
-    .eq('status', 'MENUNGGU');
-  if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+    .eq('status', 'MENUNGGU')
+    .select('id');
+  if (error) {
+    return NextResponse.json(
+      { error: sanitizeApiError(error, 'Gagal membatalkan pengajuan perubahan nama.', 'DELETE /api/akun/nama') },
+      { status: 500 }
+    );
+  }
+  if (!deletedRows || deletedRows.length === 0) {
+    return NextResponse.json(
+      { error: 'Tidak ada pengajuan perubahan nama berstatus menunggu yang dapat dibatalkan.' },
+      { status: 404 }
+    );
+  }
   return NextResponse.json({ ok: true });
 }

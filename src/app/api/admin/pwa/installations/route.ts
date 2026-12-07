@@ -60,10 +60,14 @@ export async function GET(request: NextRequest) {
     const platformFilter = sp.get('platform') || 'ALL';
     const q = (sp.get('q') || '').trim().toLowerCase();
     const exportAll = sp.get('exportAll') === '1';
-    const page = Math.max(1, Number(sp.get('page') || 1) || 1);
+    const rawPage = Number(sp.get('page') || 1);
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
+    const rawPageSize = Number(sp.get('pageSize') || 25);
     const pageSize = exportAll
       ? 5000
-      : Math.min(100, Math.max(10, Number(sp.get('pageSize') || 25) || 25));
+      : Number.isFinite(rawPageSize)
+        ? Math.min(100, Math.max(10, Math.floor(rawPageSize)))
+        : 25;
 
     const [profilesRes, installsRes] = await Promise.all([
       supabase
@@ -85,8 +89,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: sanitizeApiError(installsRes.error) }, { status: 500 });
     }
 
+    const EXCLUDED_ACCOUNT_STATUSES = new Set(['REJECTED', 'DITOLAK', 'DITOLAK_PERMANEN']);
     const profiles = ((profilesRes.data || []) as RawProfileRow[]).filter(
-      (p) => (p.account_status || 'APPROVED') !== 'REJECTED'
+      (p) => !EXCLUDED_ACCOUNT_STATUSES.has((p.account_status || 'AKTIF').toUpperCase())
     );
     const validProfileIds = new Set(profiles.map((p) => p.id));
     const installs = ((installsRes.data || []) as RawInstallRow[]).filter((row) =>

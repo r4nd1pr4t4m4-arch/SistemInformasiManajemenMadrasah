@@ -4,16 +4,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Bell,
-  BellOff,
   Loader2,
   Send,
   SlidersHorizontal,
   Smartphone,
-  X,
 } from 'lucide-react';
 import { usePwa } from '@/components/providers/pwa-provider';
 import { useToast } from '@/components/providers/toast-provider';
-import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { Modal } from '@/components/ui/primitives';
+import {
+  clearPortalSessionCache,
+  usePortalSession,
+} from '@/lib/hooks/use-portal-session';
 import {
   NOTIF_BROADCAST_CHANNEL_NAME,
   NOTIF_READ_SYNC_EVENT,
@@ -41,6 +43,16 @@ import {
 } from '@/components/notifications/user-notification-tabs';
 
 const HH_MM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const TEST_PUSH_COOLDOWN_SEC = 30;
+
+function isSafeInternalUrl(url: string | null | undefined): string {
+  if (!url) return '/portal';
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  return '/portal';
+}
 
 export default function UserNotificationsPage() {
   const router = useRouter();
@@ -62,6 +74,9 @@ export default function UserNotificationsPage() {
   const [markingAll, setMarkingAll] = useState(false);
   const [markingItemId, setMarkingItemId] = useState<string | null>(null);
   const inboxReqIdRef = useRef(0);
+  const prefsReqIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const redirectingRef = useRef(false);
 
   // Preferences & Devices state
   const [categories, setCategories] = useState<CategoryPreferenceItem[]>([]);
@@ -93,6 +108,54 @@ export default function UserNotificationsPage() {
   );
   const [deactivatingDeviceId, setDeactivatingDeviceId] = useState<string | null>(null);
   const [sendingTest, setSendingTest] = useState(false);
+  const [testCooldownSec, setTestCooldownSec] = useState(0);
+
+  const hasUnsavedPreferences = useMemo(() => {
+    if (
+      quietHours.enabled !== initialQuietHours.enabled ||
+      quietHours.start !== initialQuietHours.start ||
+      quietHours.end !== initialQuietHours.end
+    ) {
+      return true;
+    }
+    const initMap = new Map(initialCategories.map((c) => [c.key, c]));
+    for (const curr of categories) {
+      const init = initMap.get(curr.key);
+      if (!init) continue;
+      if (curr.pushEnabled !== init.pushEnabled || curr.inAppEnabled !== init.inAppEnabled) {
+        return true;
+      }
+    }
+    return false;
+  }, [categories, initialCategories, quietHours, initialQuietHours]);
+
+  const hasUnsavedPreferencesRef = useRef(false);
+  useEffect(() => {
+    hasUnsavedPreferencesRef.current = hasUnsavedPreferences;
+  }, [hasUnsavedPreferences]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (testCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setTestCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [testCooldownSec]);
+
+  const handleSessionExpired = useCallback(() => {
+    if (redirectingRef.current) return;
+    redirectingRef.current = true;
+    clearPortalSessionCache();
+    toast.error('Sesi login Anda telah berakhir. Mengalihkan ke halaman login...');
+    router.replace('/login?next=/portal/akun/notifikasi');
+  }, [router, toast]);
 
   const loadInbox = useCallback(
     async (silent = false) => {
@@ -109,90 +172,110 @@ export default function UserNotificationsPage() {
         const res = await fetch(`/api/notifikasi?${qs.toString()}`, {
           cache: 'no-store',
         });
-        if (reqId !== inboxReqIdRef.current) return;
+        if (!isMountedRef.current || reqId !== inboxReqIdRef.current) return;
+
+        if (res.status === 401) {
+          handleSessionExpired();
+          return;
+        }
 
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          if (!silent) {
+          if (!silent && isMountedRef.current) {
             setInboxError(errData.error || 'Gagal memuat riwayat notifikasi.');
           }
           return;
         }
 
         const data = await res.json();
-        if (reqId !== inboxReqIdRef.current) return;
+        if (!isMountedRef.current || reqId !== inboxReqIdRef.current) return;
 
         setNotifications(Array.isArray(data.items) ? data.items : []);
         setUnreadCount(typeof data.unreadCount === 'number' ? data.unreadCount : 0);
         setInboxError(null);
       } catch {
-        if (reqId === inboxReqIdRef.current && !silent) {
+        if (isMountedRef.current && reqId === inboxReqIdRef.current && !silent) {
           setInboxError('Tidak dapat terhubung ke server. Periksa koneksi internet Anda.');
         }
       } finally {
-        if (reqId === inboxReqIdRef.current && !silent) {
+        if (isMountedRef.current && reqId === inboxReqIdRef.current && !silent) {
           setLoadingInbox(false);
         }
       }
     },
-    [filterUnread, filterCategory]
+    [filterUnread, filterCategory, handleSessionExpired]
   );
 
-  const loadPreferences = useCallback(async (silent = false) => {
-    if (!silent) {
-      setLoadingPrefs(true);
-      setPrefsError(null);
-    }
-    try {
-      const [res, sub] = await Promise.all([
-        fetch('/api/notifikasi/preferensi', { cache: 'no-store' }),
-        getExistingPushSubscription(),
-      ]);
-
-      if (isPushSupported()) {
-        setBrowserPermission(getNotificationPermission());
-      } else {
-        setBrowserPermission('unsupported');
+  const loadPreferences = useCallback(
+    async (silent = false) => {
+      const reqId = ++prefsReqIdRef.current;
+      if (!silent) {
+        setLoadingPrefs(true);
+        setPrefsError(null);
       }
-      setCurrentEndpoint(sub?.endpoint ?? null);
+      try {
+        const [res, sub] = await Promise.all([
+          fetch('/api/notifikasi/preferensi', { cache: 'no-store' }),
+          getExistingPushSubscription(),
+        ]);
+        if (!isMountedRef.current || reqId !== prefsReqIdRef.current) return;
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        if (!silent) {
-          setPrefsError(errData.error || 'Gagal memuat preferensi & daftar perangkat.');
+        if (isPushSupported()) {
+          setBrowserPermission(getNotificationPermission());
+        } else {
+          setBrowserPermission('unsupported');
         }
-        return;
-      }
+        setCurrentEndpoint(sub?.endpoint ?? null);
 
-      const data = await res.json();
-      const loadedCats: CategoryPreferenceItem[] = Array.isArray(data.categories)
-        ? data.categories
-        : [];
-      const loadedQuiet: QuietHoursState = data.quietHours
-        ? {
-            enabled: Boolean(data.quietHours.enabled),
-            start: String(data.quietHours.start || '22:00'),
-            end: String(data.quietHours.end || '05:00'),
+        if (res.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          if (!silent && isMountedRef.current) {
+            setPrefsError(errData.error || 'Gagal memuat preferensi & daftar perangkat.');
           }
-        : { enabled: false, start: '22:00', end: '05:00' };
+          return;
+        }
 
-      setCategories(loadedCats);
-      setInitialCategories(loadedCats);
-      setQuietHours(loadedQuiet);
-      setInitialQuietHours(loadedQuiet);
-      setDevices(Array.isArray(data.devices) ? data.devices : []);
-      setVapidConfigured(Boolean(data.vapidConfigured));
-      setPrefsError(null);
-    } catch {
-      if (!silent) {
-        setPrefsError('Gagal memuat data preferensi. Periksa koneksi internet Anda.');
+        const data = await res.json();
+        if (!isMountedRef.current || reqId !== prefsReqIdRef.current) return;
+
+        const loadedCats: CategoryPreferenceItem[] = Array.isArray(data.categories)
+          ? data.categories
+          : [];
+        const loadedQuiet: QuietHoursState = data.quietHours
+          ? {
+              enabled: Boolean(data.quietHours.enabled),
+              start: String(data.quietHours.start || '22:00'),
+              end: String(data.quietHours.end || '05:00'),
+            }
+          : { enabled: false, start: '22:00', end: '05:00' };
+
+        // Saat silent refresh (misal event sinkronisasi push), jangan timpa perubahan preferensi yang belum disimpan pengguna
+        if (!silent || !hasUnsavedPreferencesRef.current) {
+          setCategories(loadedCats);
+          setInitialCategories(loadedCats);
+          setQuietHours(loadedQuiet);
+          setInitialQuietHours(loadedQuiet);
+        }
+        setDevices(Array.isArray(data.devices) ? data.devices : []);
+        setVapidConfigured(Boolean(data.vapidConfigured));
+        setPrefsError(null);
+      } catch {
+        if (isMountedRef.current && reqId === prefsReqIdRef.current && !silent) {
+          setPrefsError('Gagal memuat data preferensi. Periksa koneksi internet Anda.');
+        }
+      } finally {
+        if (isMountedRef.current && reqId === prefsReqIdRef.current && !silent) {
+          setLoadingPrefs(false);
+        }
       }
-    } finally {
-      if (!silent) {
-        setLoadingPrefs(false);
-      }
-    }
-  }, []);
+    },
+    [handleSessionExpired]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -235,7 +318,7 @@ export default function UserNotificationsPage() {
           }
         };
       } catch {
-        // abaikan
+        // abaikan jika BroadcastChannel tidak didukung konteks saat ini
       }
     }
 
@@ -279,17 +362,6 @@ export default function UserNotificationsPage() {
     };
   }, [sessionUser?.userId, loadInbox]);
 
-  useEffect(() => {
-    if (!confirmDeactivateDevice) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deactivatingDeviceId) {
-        setConfirmDeactivateDevice(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmDeactivateDevice, deactivatingDeviceId]);
-
   const categoryLabelMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of categories) {
@@ -320,26 +392,6 @@ export default function UserNotificationsPage() {
     return filteredNotifications.slice(start, start + NOTIF_PAGE_SIZE);
   }, [filteredNotifications, safePage]);
 
-  const hasUnsavedPreferences = useMemo(() => {
-    if (
-      quietHours.enabled !== initialQuietHours.enabled ||
-      quietHours.start !== initialQuietHours.start ||
-      quietHours.end !== initialQuietHours.end
-    ) {
-      return true;
-    }
-    if (categories.length !== initialCategories.length) return false;
-    for (let i = 0; i < categories.length; i += 1) {
-      const curr = categories[i];
-      const init = initialCategories[i];
-      if (!init) continue;
-      if (curr.pushEnabled !== init.pushEnabled || curr.inAppEnabled !== init.inAppEnabled) {
-        return true;
-      }
-    }
-    return false;
-  }, [categories, initialCategories, quietHours, initialQuietHours]);
-
   async function handleMarkAllRead() {
     if (unreadCount === 0 || markingAll) return;
     setMarkingAll(true);
@@ -349,6 +401,11 @@ export default function UserNotificationsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ markAll: true }),
       });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       if (res.ok) {
         setUnreadCount(0);
         setNotifications((prev) =>
@@ -357,12 +414,17 @@ export default function UserNotificationsPage() {
         notifyNotificationReadSync();
         toast.success('Seluruh notifikasi berhasil ditandai sebagai sudah dibaca.');
       } else {
-        toast.error('Gagal menandai semua notifikasi sebagai dibaca.');
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.error || 'Gagal menandai semua notifikasi sebagai dibaca.');
       }
     } catch {
-      toast.error('Terjadi gangguan jaringan saat memperbarui status baca.');
+      if (isMountedRef.current) {
+        toast.error('Terjadi gangguan jaringan saat memperbarui status baca.');
+      }
     } finally {
-      setMarkingAll(false);
+      if (isMountedRef.current) {
+        setMarkingAll(false);
+      }
     }
   }
 
@@ -376,6 +438,11 @@ export default function UserNotificationsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: item.id }),
       });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       if (res.ok) {
         setUnreadCount((c) => Math.max(0, c - 1));
         setNotifications((prev) =>
@@ -385,12 +452,17 @@ export default function UserNotificationsPage() {
         );
         notifyNotificationReadSync();
       } else {
-        toast.error('Gagal memperbarui status baca notifikasi.');
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.error || 'Gagal memperbarui status baca notifikasi.');
       }
     } catch {
-      toast.error('Gagal terhubung ke server.');
+      if (isMountedRef.current) {
+        toast.error('Gagal terhubung ke server.');
+      }
     } finally {
-      setMarkingItemId(null);
+      if (isMountedRef.current) {
+        setMarkingItemId(null);
+      }
     }
   }
 
@@ -406,11 +478,19 @@ export default function UserNotificationsPage() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: item.id }),
-      }).then((res) => {
-        if (res.ok) notifyNotificationReadSync();
-      });
+      })
+        .then((res) => {
+          if (res.status === 401) {
+            handleSessionExpired();
+            return;
+          }
+          if (res.ok) notifyNotificationReadSync();
+        })
+        .catch(() => {
+          // Non-blocking: pengguna tetap diarahkan ke halaman tujuan
+        });
     }
-    router.push(item.url || '/portal');
+    router.push(isSafeInternalUrl(item.url));
   }
 
   function handleToggleCategory(
@@ -432,6 +512,7 @@ export default function UserNotificationsPage() {
   }
 
   async function handleSavePreferences() {
+    if (savingPrefs || !hasUnsavedPreferences) return;
     if (quietHours.enabled) {
       if (!HH_MM_RE.test(quietHours.start) || !HH_MM_RE.test(quietHours.end)) {
         toast.error('Format waktu Jam Tenang harus HH:MM (contoh: 22:00 - 05:00).');
@@ -457,7 +538,13 @@ export default function UserNotificationsPage() {
           quietHours,
         }),
       });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (res.ok) {
         setInitialCategories(categories);
         setInitialQuietHours(quietHours);
@@ -466,9 +553,13 @@ export default function UserNotificationsPage() {
         toast.error(data.error || 'Gagal menyimpan preferensi notifikasi.');
       }
     } catch {
-      toast.error('Terjadi kesalahan jaringan saat menyimpan preferensi.');
+      if (isMountedRef.current) {
+        toast.error('Terjadi kesalahan jaringan saat menyimpan preferensi.');
+      }
     } finally {
-      setSavingPrefs(false);
+      if (isMountedRef.current) {
+        setSavingPrefs(false);
+      }
     }
   }
 
@@ -482,20 +573,28 @@ export default function UserNotificationsPage() {
   );
 
   async function handleEnableCurrentDevice() {
+    if (togglingCurrentDevice) return;
     setTogglingCurrentDevice(true);
     try {
       const res = await subscribeCurrentDevice({
         audienceType: 'USER',
         platform: pwa.platform,
       });
+      if (!isMountedRef.current) return;
       if (res.ok) {
         toast.success('Langganan Web Push perangkat ini berhasil disinkronkan.');
         await loadPreferences(true);
       } else {
         toast.error(res.error || 'Gagal mengaktifkan Web Push di perangkat ini.');
       }
+    } catch {
+      if (isMountedRef.current) {
+        toast.error('Terjadi gangguan saat menyinkronkan Web Push di perangkat ini.');
+      }
     } finally {
-      setTogglingCurrentDevice(false);
+      if (isMountedRef.current) {
+        setTogglingCurrentDevice(false);
+      }
     }
   }
 
@@ -509,7 +608,14 @@ export default function UserNotificationsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ subscriptionId: target.id, reason: 'USER_DISABLED' }),
       });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        setConfirmDeactivateDevice(null);
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (res.ok) {
         toast.success(`Perangkat "${target.device_label}" berhasil dinonaktifkan.`);
         setConfirmDeactivateDevice(null);
@@ -518,18 +624,30 @@ export default function UserNotificationsPage() {
         toast.error(data.error || 'Gagal menonaktifkan perangkat.');
       }
     } catch {
-      toast.error('Gagal terhubung ke server saat menonaktifkan perangkat.');
+      if (isMountedRef.current) {
+        toast.error('Gagal terhubung ke server saat menonaktifkan perangkat.');
+      }
     } finally {
-      setDeactivatingDeviceId(null);
+      if (isMountedRef.current) {
+        setDeactivatingDeviceId(null);
+      }
     }
   }
 
   async function handleSendTestPush() {
+    if (sendingTest || testCooldownSec > 0) return;
     setSendingTest(true);
     try {
       const res = await fetch('/api/notifikasi/test', { method: 'POST' });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (res.ok) {
+        setTestCooldownSec(TEST_PUSH_COOLDOWN_SEC);
         toast.success(
           data.warning ||
             data.message ||
@@ -540,9 +658,13 @@ export default function UserNotificationsPage() {
         toast.error(data.error || 'Gagal mengirim notifikasi uji coba.');
       }
     } catch {
-      toast.error('Terjadi gangguan jaringan saat mengirim uji coba notifikasi.');
+      if (isMountedRef.current) {
+        toast.error('Terjadi gangguan jaringan saat mengirim uji coba notifikasi.');
+      }
     } finally {
-      setSendingTest(false);
+      if (isMountedRef.current) {
+        setSendingTest(false);
+      }
     }
   }
 
@@ -572,15 +694,22 @@ export default function UserNotificationsPage() {
             <button
               type="button"
               onClick={() => void handleSendTestPush()}
-              disabled={sendingTest}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-semibold text-white transition disabled:opacity-60"
+              disabled={sendingTest || testCooldownSec > 0}
+              aria-busy={sendingTest}
+              className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-semibold text-white transition disabled:opacity-60"
             >
               {sendingTest ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               ) : (
                 <Send className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>Uji Coba Notifikasi</span>
+              <span>
+                {sendingTest
+                  ? 'Mengirim Uji Coba...'
+                  : testCooldownSec > 0
+                    ? `Tunggu (${testCooldownSec}d)`
+                    : 'Uji Coba Notifikasi'}
+              </span>
             </button>
           </div>
         </div>
@@ -593,9 +722,11 @@ export default function UserNotificationsPage() {
         className="grid grid-cols-1 sm:grid-cols-3 gap-2 border-b border-slate-200 pb-3"
       >
         <button
+          id="notif-tab-inbox"
           type="button"
           role="tab"
           aria-selected={activeTab === 'inbox'}
+          aria-controls="notif-panel-inbox"
           onClick={() => setActiveTab('inbox')}
           className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition min-h-[42px] ${
             activeTab === 'inbox'
@@ -607,7 +738,7 @@ export default function UserNotificationsPage() {
           <span className="truncate">Kotak Masuk</span>
           {unreadCount > 0 && (
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 tabular-nums ${
                 activeTab === 'inbox'
                   ? 'bg-white text-emerald-800'
                   : 'bg-rose-600 text-white'
@@ -619,9 +750,11 @@ export default function UserNotificationsPage() {
         </button>
 
         <button
+          id="notif-tab-preferences"
           type="button"
           role="tab"
           aria-selected={activeTab === 'preferences'}
+          aria-controls="notif-panel-preferences"
           onClick={() => setActiveTab('preferences')}
           className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition min-h-[42px] ${
             activeTab === 'preferences'
@@ -642,9 +775,11 @@ export default function UserNotificationsPage() {
         </button>
 
         <button
+          id="notif-tab-devices"
           type="button"
           role="tab"
           aria-selected={activeTab === 'devices'}
+          aria-controls="notif-panel-devices"
           onClick={() => setActiveTab('devices')}
           className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition min-h-[42px] ${
             activeTab === 'devices'
@@ -718,76 +853,45 @@ export default function UserNotificationsPage() {
       )}
 
       {/* Modal Konfirmasi Nonaktifkan Perangkat Lain */}
-      {confirmDeactivateDevice && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-device-title"
-          onClick={() => {
-            if (!deactivatingDeviceId) setConfirmDeactivateDevice(null);
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 my-auto"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-100 text-rose-600 flex items-center justify-center shrink-0">
-                  <BellOff className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3
-                    id="deactivate-device-title"
-                    className="text-sm sm:text-base font-bold text-slate-900"
-                  >
-                    Nonaktifkan Perangkat Ini?
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    {confirmDeactivateDevice.device_label}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={Boolean(deactivatingDeviceId)}
-                onClick={() => setConfirmDeactivateDevice(null)}
-                aria-label="Tutup modal"
-                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-600 leading-relaxed">
+      <Modal
+        open={Boolean(confirmDeactivateDevice)}
+        onClose={() => setConfirmDeactivateDevice(null)}
+        disableClose={Boolean(deactivatingDeviceId)}
+        title="Nonaktifkan Perangkat Ini?"
+        description={confirmDeactivateDevice?.device_label}
+        maxWidthClass="max-w-md"
+      >
+        {confirmDeactivateDevice && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed break-words">
               Perangkat <strong>{confirmDeactivateDevice.device_label}</strong> tidak akan menerima
               Web Push Notification sampai Anda membuka dan masuk kembali ke akun SiM-M pada
               perangkat tersebut.
             </p>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2">
               <button
                 type="button"
                 disabled={Boolean(deactivatingDeviceId)}
                 onClick={() => setConfirmDeactivateDevice(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
               >
                 Batal
               </button>
               <button
                 type="button"
                 disabled={Boolean(deactivatingDeviceId)}
+                aria-busy={Boolean(deactivatingDeviceId)}
                 onClick={() => void handleConfirmDeactivateOtherDevice()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition disabled:opacity-60"
+                className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition disabled:opacity-60"
               >
                 {deactivatingDeviceId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Ya, Nonaktifkan</span>
+                <span>{deactivatingDeviceId ? 'Menonaktifkan...' : 'Ya, Nonaktifkan'}</span>
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

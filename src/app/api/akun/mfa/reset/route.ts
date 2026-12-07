@@ -1,14 +1,24 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
+import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { getCurrentUserWithRoles } from '@/lib/auth/session';
 import { OTP_COOKIE_NAME, verifySignedOtpToken } from '@/lib/auth/otp-token';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { recordAuditLog } from '@/lib/security/audit-log';
+import {
+  clearRateLimit,
+  getRateLimitState,
+  incrementRateLimit,
+} from '@/lib/security/rate-limit';
+
+const MFA_RESET_MAX_FAILS = 5;
+const MFA_RESET_WINDOW_SECONDS = 15 * 60;
+const MFA_RESET_LOCKOUT_MS = 15 * 60 * 1000;
 
 const ResetMfaSchema = z.object({
-  currentPassword: z.string().min(1),
+  currentPassword: z.string().min(1).max(128),
   otpCode: z.string().min(4).max(10),
 });
 
@@ -23,7 +33,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = ResetMfaSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -32,17 +47,42 @@ export async function POST(request: Request) {
       );
     }
 
-    // 1. Verifikasi kata sandi saat ini
-    const serverClient = await createSupabaseServerClient();
-    const { error: pwdErr } = await serverClient.auth.signInWithPassword({
+    const rateKey = `mfa_reset_confirm:${session.userId}`;
+    const rateState = await getRateLimitState(rateKey);
+    if (rateState.lockedUntil && rateState.lockedUntil > Date.now()) {
+      const waitMin = Math.max(1, Math.ceil((rateState.lockedUntil - Date.now()) / 60_000));
+      return NextResponse.json(
+        {
+          error: `Terlalu banyak percobaan reset MFA yang gagal. Silakan coba lagi dalam ${waitMin} menit.`,
+        },
+        { status: 429 }
+      );
+    }
+
+    const recordFailure = async () => {
+      await incrementRateLimit(rateKey, {
+        ttlSeconds: MFA_RESET_WINDOW_SECONDS,
+        lockoutThreshold: MFA_RESET_MAX_FAILS,
+        lockoutDurationMs: MFA_RESET_LOCKOUT_MS,
+      });
+    };
+
+    // 1. Verifikasi kata sandi saat ini secara stateless agar cookie sesi aktif tidak tertimpa
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!supabaseUrl || !supabaseAnonKey) {
+      return NextResponse.json({ error: 'Layanan autentikasi belum siap.' }, { status: 503 });
+    }
+    const verifyClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const { error: pwdErr } = await verifyClient.auth.signInWithPassword({
       email: session.email,
       password: parsed.data.currentPassword,
     });
     if (pwdErr) {
-      return NextResponse.json(
-        { error: 'Kata sandi saat ini salah.' },
-        { status: 400 }
-      );
+      await recordFailure();
+      return NextResponse.json({ error: 'Kata sandi saat ini salah.' }, { status: 400 });
     }
 
     // 2. Verifikasi kode OTP email
@@ -57,6 +97,7 @@ export async function POST(request: Request) {
 
     const otpCheck = await verifySignedOtpToken(token, session.userId, parsed.data.otpCode);
     if (!otpCheck.valid) {
+      await recordFailure();
       return NextResponse.json(
         { error: otpCheck.reason || 'Kode OTP tidak valid.' },
         { status: 400 }
@@ -69,7 +110,10 @@ export async function POST(request: Request) {
       userId: session.userId,
     });
     if (listErr) {
-      return NextResponse.json({ error: sanitizeApiError(listErr) }, { status: 500 });
+      return NextResponse.json(
+        { error: sanitizeApiError(listErr, 'Gagal memuat daftar perangkat MFA.', 'POST /api/akun/mfa/reset') },
+        { status: 500 }
+      );
     }
 
     const factors = factorList?.factors || [];
@@ -80,11 +124,30 @@ export async function POST(request: Request) {
       });
       if (delErr) {
         return NextResponse.json(
-          { error: `Gagal menghapus perangkat MFA: ${delErr.message}` },
+          {
+            error: sanitizeApiError(
+              delErr,
+              'Gagal menghapus perangkat MFA.',
+              'POST /api/akun/mfa/reset'
+            ),
+          },
           { status: 500 }
         );
       }
     }
+
+    await clearRateLimit(rateKey);
+
+    await recordAuditLog({
+      session,
+      request,
+      module: 'AUTH_SECURITY',
+      action: 'RESET_ALL_MFA',
+      entityType: 'profile',
+      entityId: session.userId,
+      summary: `Pengguna mereset seluruh faktor MFA (${factors.length} perangkat dihapus).`,
+      metadata: { removedCount: factors.length },
+    });
 
     const response = NextResponse.json({
       ok: true,

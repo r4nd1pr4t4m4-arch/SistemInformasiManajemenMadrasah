@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   CheckCircle2,
@@ -13,8 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
 import { PasswordInput } from '@/components/auth/password-strength-input';
+import { Modal } from '@/components/ui/primitives';
 
 interface MfaFactor {
   id: string;
@@ -23,6 +26,7 @@ interface MfaFactor {
 }
 
 export default function GantiKataSandiPage() {
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [email, setEmail] = useState<string>('');
   const [fullName, setFullName] = useState<string>('');
@@ -39,9 +43,33 @@ export default function GantiKataSandiPage() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [successModalOpen, setSuccessModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  const isMountedRef = useRef(true);
+  const redirectingRef = useRef(false);
+
+  const handleSessionExpired = useCallback(() => {
+    if (redirectingRef.current) return;
+    redirectingRef.current = true;
+    clearPortalSessionCache();
+    if (isMountedRef.current) {
+      setFeedback({
+        type: 'error',
+        text: 'Sesi login Anda telah berakhir. Mengalihkan ke halaman login...',
+      });
+    }
+    router.replace('/login?next=/portal/akun/kata-sandi');
+  }, [router]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -60,12 +88,18 @@ export default function GantiKataSandiPage() {
         return;
       }
       try {
-        const [meRes, mfaResult] = await Promise.all([
-          fetch('/api/auth/me', { signal: controller.signal, cache: 'no-store' }).then((r) =>
-            r.ok ? r.json() : null
-          ),
+        const [meHttpRes, mfaResult] = await Promise.all([
+          fetch('/api/auth/me', { signal: controller.signal, cache: 'no-store' }),
           createSupabaseBrowserClient().auth.mfa.listFactors(),
         ]);
+        if (!active) return;
+
+        if (meHttpRes.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+
+        const meRes = meHttpRes.ok ? await meHttpRes.json().catch(() => null) : null;
         if (!active) return;
 
         if (meRes?.user) {
@@ -100,7 +134,7 @@ export default function GantiKataSandiPage() {
       active = false;
       controller.abort();
     };
-  }, []);
+  }, [handleSessionExpired]);
 
   async function handleSendOtp() {
     if (!email || sendingOtp || resendCooldown > 0) return;
@@ -108,7 +142,13 @@ export default function GantiKataSandiPage() {
     setSendingOtp(true);
     try {
       const res = await fetch('/api/akun/otp/send', { method: 'POST' });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Gagal mengirim kode OTP.' });
       } else {
@@ -122,14 +162,19 @@ export default function GantiKataSandiPage() {
         });
       }
     } catch {
-      setFeedback({ type: 'error', text: 'Gagal terhubung ke server.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Gagal terhubung ke server.' });
+      }
     } finally {
-      setSendingOtp(false);
+      if (isMountedRef.current) {
+        setSendingOtp(false);
+      }
     }
   }
 
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setFeedback(null);
 
     if (!currentPassword) {
@@ -183,8 +228,12 @@ export default function GantiKataSandiPage() {
           factorId: selectedFactorId,
           code: verificationCode.trim(),
         });
+        if (!isMountedRef.current) return;
         if (mfaError) {
-          setFeedback({ type: 'error', text: `Verifikasi MFA gagal: ${mfaError.message}` });
+          setFeedback({
+            type: 'error',
+            text: 'Kode MFA Authenticator tidak valid atau sudah kedaluwarsa.',
+          });
           return;
         }
       }
@@ -199,7 +248,13 @@ export default function GantiKataSandiPage() {
           newPassword,
         }),
       });
+      if (!isMountedRef.current) return;
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Gagal memperbarui kata sandi.' });
         return;
@@ -211,17 +266,39 @@ export default function GantiKataSandiPage() {
       setVerificationCode('');
       setOtpSent(false);
       setFeedback({ type: 'success', text: 'Kata sandi akun berhasil diperbarui.' });
+      setSuccessModalOpen(true);
     } catch {
-      setFeedback({ type: 'error', text: 'Gagal terhubung ke server. Silakan coba lagi.' });
+      if (isMountedRef.current) {
+        setFeedback({ type: 'error', text: 'Gagal terhubung ke server. Silakan coba lagi.' });
+      }
     } finally {
-      setSubmitting(false);
+      if (isMountedRef.current) {
+        setSubmitting(false);
+      }
     }
   }
 
   if (loading) {
     return (
-      <div className="max-w-3xl mx-auto glass-card rounded-3xl p-10 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
-        <Loader2 className="w-4 h-4 animate-spin" /> Memuat keamanan akun...
+      <div
+        aria-busy="true"
+        aria-label="Memuat keamanan akun"
+        className="max-w-3xl mx-auto glass-card rounded-3xl p-5 sm:p-7 space-y-6 animate-pulse"
+      >
+        <div className="space-y-2">
+          <div className="h-5 w-44 rounded-lg bg-slate-200" />
+          <div className="h-3.5 w-3/4 rounded-lg bg-slate-200/80" />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="h-20 rounded-2xl bg-slate-200/70" />
+          <div className="h-20 rounded-2xl bg-slate-200/70" />
+        </div>
+        <div className="space-y-4">
+          <div className="h-11 rounded-xl bg-slate-200/70" />
+          <div className="h-24 rounded-2xl bg-slate-200/60" />
+          <div className="h-11 rounded-xl bg-slate-200/70" />
+          <div className="h-11 rounded-xl bg-slate-200/70" />
+        </div>
       </div>
     );
   }
@@ -245,6 +322,7 @@ export default function GantiKataSandiPage() {
           <button
             type="button"
             aria-pressed={method === 'otp'}
+            disabled={submitting}
             onClick={() => {
               setMethod('otp');
               setVerificationCode('');
@@ -267,6 +345,7 @@ export default function GantiKataSandiPage() {
           <button
             type="button"
             aria-pressed={method === 'mfa'}
+            disabled={submitting}
             onClick={() => {
               setMethod('mfa');
               setVerificationCode('');
@@ -304,13 +383,13 @@ export default function GantiKataSandiPage() {
               ) : (
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
               )}
-              <span className="break-words">{feedback.text}</span>
+              <span className="break-words leading-relaxed">{feedback.text}</span>
             </div>
             <button
               type="button"
               onClick={() => setFeedback(null)}
               aria-label="Tutup pesan"
-              className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+              className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -322,6 +401,9 @@ export default function GantiKataSandiPage() {
             label="Kata Sandi Saat Ini"
             value={currentPassword}
             onChange={setCurrentPassword}
+            disabled={submitting}
+            maxLength={128}
+            autoComplete="current-password"
             placeholder="Masukkan kata sandi Anda sekarang"
           />
 
@@ -334,9 +416,10 @@ export default function GantiKataSandiPage() {
                 </div>
                 <button
                   type="button"
-                  disabled={sendingOtp || !email || resendCooldown > 0}
+                  disabled={sendingOtp || submitting || !email || resendCooldown > 0}
+                  aria-busy={sendingOtp || undefined}
                   onClick={handleSendOtp}
-                  className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-60 text-white px-3.5 py-2 rounded-xl text-xs font-semibold transition shrink-0"
+                  className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-60 text-white px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0"
                 >
                   {sendingOtp ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -359,13 +442,15 @@ export default function GantiKataSandiPage() {
                 <input
                   id="pwd-otp-code"
                   required
+                  disabled={submitting}
                   type="text"
                   inputMode="numeric"
+                  autoComplete="one-time-code"
                   maxLength={6}
                   value={verificationCode}
                   onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="Masukkan kode OTP 6 digit dari email"
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
                 />
               </div>
             </div>
@@ -387,9 +472,10 @@ export default function GantiKataSandiPage() {
                 </label>
                 <select
                   id="pwd-mfa-factor"
+                  disabled={submitting}
                   value={selectedFactorId}
                   onChange={(e) => setSelectedFactorId(e.target.value)}
-                  className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm sm:text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm sm:text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
                 >
                   {factors.map((f) => (
                     <option key={f.id} value={f.id}>
@@ -405,13 +491,15 @@ export default function GantiKataSandiPage() {
                 <input
                   id="pwd-mfa-code"
                   required
+                  disabled={submitting}
                   type="text"
                   inputMode="numeric"
+                  autoComplete="one-time-code"
                   maxLength={6}
                   value={verificationCode}
                   onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="000000"
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
                 />
               </div>
             </div>
@@ -421,6 +509,9 @@ export default function GantiKataSandiPage() {
             label="Kata Sandi Baru"
             value={newPassword}
             onChange={setNewPassword}
+            disabled={submitting}
+            maxLength={128}
+            autoComplete="new-password"
             placeholder="Minimal 8 karakter kuat"
             showStrength={true}
             userName={fullName}
@@ -431,6 +522,9 @@ export default function GantiKataSandiPage() {
               label="Konfirmasi Kata Sandi Baru"
               value={confirmPassword}
               onChange={setConfirmPassword}
+              disabled={submitting}
+              maxLength={128}
+              autoComplete="new-password"
               placeholder="Ulangi kata sandi baru"
             />
             {confirmPassword.length > 0 && (
@@ -465,13 +559,49 @@ export default function GantiKataSandiPage() {
               !newPassword.trim() ||
               !confirmPassword.trim()
             }
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold px-6 py-3 rounded-2xl text-sm transition"
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold px-6 py-3 rounded-2xl text-sm transition"
           >
             {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
             {submitting ? 'Memverifikasi & Menyimpan...' : 'Verifikasi & Ganti Kata Sandi'}
           </button>
         </form>
       </div>
+
+      {/* Modal Sukses Perubahan Kata Sandi */}
+      <Modal
+        open={successModalOpen}
+        onClose={() => setSuccessModalOpen(false)}
+        title="Kata Sandi Berhasil Diperbarui"
+        description="Gunakan kata sandi baru pada login berikutnya."
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-900 flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              Demi keamanan ekstra, Anda dapat meninjau aktivitas login atau mengeluarkan sesi di
+              perangkat lain melalui halaman Keamanan Akun.
+            </p>
+          </div>
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setSuccessModalOpen(false)}
+              className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
+            >
+              Tutup
+            </button>
+            <Link
+              href="/portal/akun/keamanan"
+              onClick={() => setSuccessModalOpen(false)}
+              className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Kelola Sesi &amp; Keamanan
+            </Link>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

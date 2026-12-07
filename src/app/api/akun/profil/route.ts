@@ -61,26 +61,61 @@ export async function GET() {
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ profile: session });
+    return NextResponse.json({
+      profile: {
+        full_name: session.fullName,
+        email: session.email,
+        phone: null,
+        avatar_url: session.avatarUrl,
+        primary_role: session.primaryRole,
+        roles: session.roles,
+        mfaEnabled: false,
+        canChangeAvatar: true,
+        avatarUpdatedAt: null,
+        nextAvatarChangeAt: null,
+        remainingDays: 0,
+        pendingAvatarRequest: null,
+        latestAvatarRequest: null,
+        pendingNameRequest: null,
+        lastRejectedNameRequest: null,
+        canRequestNameChange: true,
+        nextNameChangeAt: null,
+        nameRemainingDays: 0,
+      },
+    });
   }
 
   const supabase = createSupabaseAdminClient();
-  const [{ data }, { data: authUserRes }, { data: factorRes }, { data: avatarReqs }] =
-    await Promise.all([
-      supabase
-        .from('profiles')
-        .select('id, full_name, email, phone, avatar_url, primary_role, created_at')
-        .eq('id', session.userId)
-        .maybeSingle(),
-      supabase.auth.admin.getUserById(session.userId),
-      supabase.auth.admin.mfa.listFactors({ userId: session.userId }),
-      supabase
-        .from('profile_avatar_change_requests')
-        .select('id, new_avatar_url, status, review_notes, reviewed_at, created_at')
-        .eq('profile_id', session.userId)
-        .order('created_at', { ascending: false })
-        .limit(5),
-    ]);
+  const [
+    { data, error: profileErr },
+    { data: authUserRes },
+    { data: factorRes },
+    { data: avatarReqs, error: avatarReqsErr },
+  ] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('id, full_name, email, phone, avatar_url, primary_role, created_at')
+      .eq('id', session.userId)
+      .maybeSingle(),
+    supabase.auth.admin.getUserById(session.userId),
+    supabase.auth.admin.mfa.listFactors({ userId: session.userId }),
+    supabase
+      .from('profile_avatar_change_requests')
+      .select('id, new_avatar_url, status, review_notes, reviewed_at, created_at')
+      .eq('profile_id', session.userId)
+      .order('created_at', { ascending: false })
+      .limit(5),
+  ]);
+
+  if (profileErr) {
+    return NextResponse.json(
+      { error: sanitizeApiError(profileErr, 'Gagal memuat profil akun.', 'GET /api/akun/profil') },
+      { status: 500 }
+    );
+  }
+  if (avatarReqsErr) {
+    console.error('[SIMMS API Error] GET /api/akun/profil avatar_requests:', avatarReqsErr);
+  }
 
   const avatarUpdatedAt =
     (authUserRes?.user?.user_metadata?.avatar_updated_at as string | undefined) || null;
@@ -116,7 +151,12 @@ export async function PATCH(request: Request) {
   }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = UpdateProfileSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(

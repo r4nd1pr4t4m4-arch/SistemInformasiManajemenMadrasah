@@ -2,12 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Eye,
   KeyRound,
   Loader2,
@@ -20,9 +23,10 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { OfflineQueuePanel } from '@/components/pwa/offline-queue-panel';
+import { Modal } from '@/components/ui/primitives';
 
 interface AuditLogRow {
   id: string;
@@ -55,7 +59,8 @@ function formatSafeAuditTime(dateStr: string): string {
 }
 
 export default function AkunKeamananPage() {
-  const { hasPermission } = usePortalSession();
+  const router = useRouter();
+  const { hasPermission, loading: sessionLoading } = usePortalSession();
   const canViewAuditLogs = hasPermission(PERMISSIONS.USER_MANAGEMENT_VIEW);
 
   const [revoking, setRevoking] = useState(false);
@@ -70,10 +75,29 @@ export default function AkunKeamananPage() {
   const [search, setSearch] = useState('');
   const [logPage, setLogPage] = useState(1);
   const [selectedLog, setSelectedLog] = useState<AuditLogRow | null>(null);
+  const [copiedMeta, setCopiedMeta] = useState(false);
+
   const logsAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSessionExpired = useCallback(() => {
+    clearPortalSessionCache();
+    router.replace('/login?next=/portal/akun/keamanan');
+  }, [router]);
 
   const loadAuditLogs = useCallback(async () => {
-    if (!canViewAuditLogs) return;
+    if (sessionLoading || !canViewAuditLogs) return;
     logsAbortRef.current?.abort();
     const controller = new AbortController();
     logsAbortRef.current = controller;
@@ -87,8 +111,19 @@ export default function AkunKeamananPage() {
         cache: 'no-store',
         signal: controller.signal,
       });
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isMountedRef.current) return;
+      if (res.status === 403) {
+        setLogs([]);
+        setLogsError(
+          data.error || 'Anda tidak memiliki hak akses untuk melihat log audit keamanan.'
+        );
+        return;
+      }
       if (res.ok) {
         const nextLogs: AuditLogRow[] = Array.isArray(data.logs) ? data.logs : [];
         setLogs(nextLogs);
@@ -104,15 +139,15 @@ export default function AkunKeamananPage() {
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && isMountedRef.current) {
         setLogsError('Tidak dapat terhubung ke server saat memuat log audit.');
       }
     } finally {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && isMountedRef.current) {
         setLoadingLogs(false);
       }
     }
-  }, [canViewAuditLogs, moduleFilter]);
+  }, [sessionLoading, canViewAuditLogs, moduleFilter, handleSessionExpired]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -124,28 +159,18 @@ export default function AkunKeamananPage() {
     };
   }, [loadAuditLogs]);
 
-  // Escape key untuk menutup modal konfirmasi & detail log
-  useEffect(() => {
-    if (!confirmRevokeOpen && !selectedLog) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (selectedLog) {
-        setSelectedLog(null);
-      } else if (confirmRevokeOpen && !revoking) {
-        setConfirmRevokeOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmRevokeOpen, selectedLog, revoking]);
-
   async function handleRevokeOtherSessions() {
     if (revoking) return;
     setRevoking(true);
     setFeedback(null);
     try {
       const res = await fetch('/api/akun/sessions/revoke-others', { method: 'POST' });
+      if (res.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
+      if (!isMountedRef.current) return;
       if (res.ok) {
         setConfirmRevokeOpen(false);
         setFeedback({
@@ -160,9 +185,28 @@ export default function AkunKeamananPage() {
         });
       }
     } catch {
-      setFeedback({ type: 'err', text: 'Terjadi kesalahan jaringan.' });
+      if (!isMountedRef.current) return;
+      setFeedback({ type: 'err', text: 'Terjadi kesalahan jaringan. Periksa koneksi Anda.' });
     } finally {
-      setRevoking(false);
+      if (isMountedRef.current) {
+        setRevoking(false);
+      }
+    }
+  }
+
+  async function handleCopyMetadata(metadata: Record<string, unknown>) {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(metadata, null, 2));
+      if (!isMountedRef.current) return;
+      setCopiedMeta(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current) setCopiedMeta(false);
+      }, 2000);
+    } catch {
+      // Clipboard tidak tersedia di konteks browser tertentu
     }
   }
 
@@ -214,14 +258,14 @@ export default function AkunKeamananPage() {
           <div className="flex flex-wrap gap-2 shrink-0">
             <Link
               href="/portal/akun/kata-sandi"
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-700 text-xs font-semibold text-slate-700 transition"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-700 text-xs font-semibold text-slate-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             >
               <KeyRound className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
               <span>Ganti Kata Sandi</span>
             </Link>
             <Link
               href="/portal/akun/mfa"
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-700 text-xs font-semibold text-slate-700 transition"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-700 text-xs font-semibold text-slate-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             >
               <Smartphone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
               <span>Kelola MFA &amp; Kode</span>
@@ -251,7 +295,7 @@ export default function AkunKeamananPage() {
               type="button"
               onClick={() => setFeedback(null)}
               aria-label="Tutup pesan status"
-              className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+              className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -274,7 +318,7 @@ export default function AkunKeamananPage() {
             type="button"
             disabled={revoking}
             onClick={() => setConfirmRevokeOpen(true)}
-            className="w-full sm:w-auto min-h-[42px] shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold transition shadow-xs"
+            className="w-full sm:w-auto min-h-[42px] shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold transition shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
           >
             {revoking ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -287,16 +331,21 @@ export default function AkunKeamananPage() {
       </div>
 
       {/* Panel Antrean Sinkronisasi Offline */}
-      <OfflineQueuePanel />
+      <OfflineQueuePanel onSessionExpired={handleSessionExpired} />
 
       {/* Log Audit Keamanan (Khusus Admin / Manajemen Pengguna) */}
       {canViewAuditLogs && (
         <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4 min-w-0">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 flex flex-wrap items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
                 <span>Log Audit Keamanan Sistem</span>
+                {!loadingLogs && (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold tabular-nums">
+                    {filteredLogs.length} catatan
+                  </span>
+                )}
               </h2>
               <p className="text-xs text-slate-500 leading-relaxed">
                 Rekam jejak aktivitas sensitif (keamanan akun, persetujuan pengguna, keuangan, dan
@@ -307,7 +356,7 @@ export default function AkunKeamananPage() {
               type="button"
               disabled={loadingLogs}
               onClick={() => void loadAuditLogs()}
-              className="w-full sm:w-auto min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 transition shrink-0"
+              className="w-full sm:w-auto min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingLogs ? 'animate-spin' : ''}`} />
               <span>Muat Ulang</span>
@@ -416,8 +465,11 @@ export default function AkunKeamananPage() {
                   <button
                     key={row.id}
                     type="button"
-                    onClick={() => setSelectedLog(row)}
-                    className="w-full text-left rounded-2xl bg-white border border-slate-200 p-3.5 space-y-1.5 hover:border-emerald-300 transition"
+                    onClick={() => {
+                      setCopiedMeta(false);
+                      setSelectedLog(row);
+                    }}
+                    className="w-full text-left rounded-2xl bg-white border border-slate-200 p-3.5 space-y-1.5 hover:border-emerald-300 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-bold text-[10px]">
@@ -488,9 +540,12 @@ export default function AkunKeamananPage() {
                         <td className="px-3.5 py-2.5 text-right">
                           <button
                             type="button"
-                            onClick={() => setSelectedLog(row)}
+                            onClick={() => {
+                              setCopiedMeta(false);
+                              setSelectedLog(row);
+                            }}
                             aria-label={`Lihat detail log ${row.action}`}
-                            className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition"
+                            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition"
                             title="Lihat Detail Log"
                           >
                             <Eye className="w-4 h-4" />
@@ -519,7 +574,7 @@ export default function AkunKeamananPage() {
                     <button
                       type="button"
                       disabled={safeLogPage <= 1}
-                      onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+                      onClick={() => setLogPage(Math.max(1, safeLogPage - 1))}
                       className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 font-semibold text-slate-700 disabled:opacity-40"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" /> Sebelumnya
@@ -530,7 +585,7 @@ export default function AkunKeamananPage() {
                     <button
                       type="button"
                       disabled={safeLogPage >= totalLogPages}
-                      onClick={() => setLogPage((p) => Math.min(totalLogPages, p + 1))}
+                      onClick={() => setLogPage(Math.min(totalLogPages, safeLogPage + 1))}
                       className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 font-semibold text-slate-700 disabled:opacity-40"
                     >
                       Berikutnya <ChevronRight className="w-3.5 h-3.5" />
@@ -544,157 +599,138 @@ export default function AkunKeamananPage() {
       )}
 
       {/* Modal Konfirmasi Akhiri Sesi Perangkat Lain */}
-      {confirmRevokeOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="revoke-sessions-title"
-          onClick={() => {
-            if (!revoking) setConfirmRevokeOpen(false);
-          }}
-          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-100 text-rose-600 flex items-center justify-center shrink-0">
-                <LogOut className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h2 id="revoke-sessions-title" className="text-base font-bold text-slate-900">
-                  Keluarkan Semua Perangkat Lain?
-                </h2>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Seluruh sesi login Anda di perangkat atau browser lain akan langsung diakhiri.
-                  Sesi di perangkat ini tetap aktif.
-                </p>
-              </div>
-            </div>
+      <Modal
+        open={confirmRevokeOpen}
+        onClose={() => {
+          if (!revoking) setConfirmRevokeOpen(false);
+        }}
+        title="Keluarkan Semua Perangkat Lain?"
+        description="Seluruh sesi login Anda di perangkat atau browser lain akan langsung diakhiri. Sesi di perangkat ini tetap aktif."
+        maxWidthClass="max-w-md"
+        disableClose={revoking}
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 rounded-2xl bg-rose-50/70 border border-rose-200/80 p-3.5 text-xs text-rose-900">
+            <LogOut className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              Perangkat lain yang masih terhubung harus masuk kembali menggunakan kata sandi (dan
+              MFA jika aktif).
+            </p>
+          </div>
 
-            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={revoking}
-                onClick={() => setConfirmRevokeOpen(false)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={revoking}
-                aria-busy={revoking}
-                onClick={() => void handleRevokeOtherSessions()}
-                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
-              >
-                {revoking && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Ya, Keluarkan Perangkat Lain</span>
-              </button>
-            </div>
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              disabled={revoking}
+              onClick={() => setConfirmRevokeOpen(false)}
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={revoking}
+              aria-busy={revoking}
+              onClick={() => void handleRevokeOtherSessions()}
+              className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold transition"
+            >
+              {revoking && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Ya, Keluarkan Perangkat Lain</span>
+            </button>
           </div>
         </div>
-      )}
+      </Modal>
 
       {/* Modal Detail Log Audit */}
-      {selectedLog && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="audit-detail-title"
-          onClick={() => setSelectedLog(null)}
-          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
-          >
-            <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-100 shrink-0">
-              <div className="min-w-0">
-                <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-bold text-[10px]">
-                  {selectedLog.module}
-                </span>
-                <h2
-                  id="audit-detail-title"
-                  className="text-sm sm:text-base font-bold text-slate-900 font-mono mt-1 [overflow-wrap:anywhere]"
-                >
-                  {selectedLog.action}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedLog(null)}
-                aria-label="Tutup detail log"
-                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 sm:p-6 space-y-3 overflow-y-auto text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5">
-                <div>
-                  <p className="text-[10px] font-bold uppercase text-slate-400">Waktu</p>
-                  <p className="font-mono text-slate-800 mt-0.5">
-                    {formatSafeAuditTime(selectedLog.created_at)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[10px] font-bold uppercase text-slate-400">Alamat IP</p>
-                  <p className="font-mono text-slate-800 mt-0.5">{selectedLog.ip_address || '-'}</p>
-                </div>
-                <div className="sm:col-span-2">
-                  <p className="text-[10px] font-bold uppercase text-slate-400">Aktor &amp; Peran</p>
-                  <p className="font-semibold text-slate-800 mt-0.5 [overflow-wrap:anywhere]">
-                    {selectedLog.actor_email || '-'}
-                  </p>
-                  {selectedLog.actor_roles && selectedLog.actor_roles.length > 0 && (
-                    <p className="text-[11px] text-slate-500">
-                      {selectedLog.actor_roles.join(', ')}
-                    </p>
-                  )}
-                </div>
-                {(selectedLog.entity_type || selectedLog.entity_id) && (
-                  <div className="sm:col-span-2">
-                    <p className="text-[10px] font-bold uppercase text-slate-400">Entitas</p>
-                    <p className="font-mono text-slate-700 mt-0.5 [overflow-wrap:anywhere]">
-                      {selectedLog.entity_type || '-'}
-                      {selectedLog.entity_id ? ` • ${selectedLog.entity_id}` : ''}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Ringkasan</p>
-                <p className="text-slate-700 leading-relaxed [overflow-wrap:anywhere]">
-                  {selectedLog.summary || '-'}
+      <Modal
+        open={Boolean(selectedLog)}
+        onClose={() => setSelectedLog(null)}
+        title={selectedLog ? selectedLog.action : 'Detail Log Audit'}
+        description={selectedLog ? `Modul: ${selectedLog.module}` : undefined}
+        maxWidthClass="max-w-lg"
+      >
+        {selectedLog && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5">
+              <div>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Waktu</p>
+                <p className="font-mono text-slate-800 mt-0.5">
+                  {formatSafeAuditTime(selectedLog.created_at)}
                 </p>
               </div>
-
-              {selectedLog.metadata && Object.keys(selectedLog.metadata).length > 0 && (
-                <div className="space-y-1">
-                  <p className="text-[10px] font-bold uppercase text-slate-400">Metadata</p>
-                  <pre className="p-3 rounded-xl bg-slate-900 text-slate-100 font-mono text-[11px] overflow-x-auto leading-relaxed">
-                    {JSON.stringify(selectedLog.metadata, null, 2)}
-                  </pre>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Alamat IP</p>
+                <p className="font-mono text-slate-800 mt-0.5">{selectedLog.ip_address || '-'}</p>
+              </div>
+              <div className="sm:col-span-2">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Aktor &amp; Peran</p>
+                <p className="font-semibold text-slate-800 mt-0.5 [overflow-wrap:anywhere]">
+                  {selectedLog.actor_email || '-'}
+                </p>
+                {selectedLog.actor_roles && selectedLog.actor_roles.length > 0 && (
+                  <p className="text-[11px] text-slate-500">
+                    {selectedLog.actor_roles.join(', ')}
+                  </p>
+                )}
+              </div>
+              {(selectedLog.entity_type || selectedLog.entity_id) && (
+                <div className="sm:col-span-2">
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Entitas</p>
+                  <p className="font-mono text-slate-700 mt-0.5 [overflow-wrap:anywhere]">
+                    {selectedLog.entity_type || '-'}
+                    {selectedLog.entity_id ? ` • ${selectedLog.entity_id}` : ''}
+                  </p>
                 </div>
               )}
             </div>
 
-            <div className="px-5 sm:px-6 py-3.5 border-t border-slate-100 bg-slate-50/80 flex justify-end shrink-0">
+            <div className="space-y-1">
+              <p className="text-[10px] font-bold uppercase text-slate-400">Ringkasan</p>
+              <p className="text-slate-700 leading-relaxed [overflow-wrap:anywhere]">
+                {selectedLog.summary || '-'}
+              </p>
+            </div>
+
+            {selectedLog.metadata && Object.keys(selectedLog.metadata).length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Metadata</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMetadata(selectedLog.metadata!)}
+                    className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition"
+                  >
+                    {copiedMeta ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        <span>Tersalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Salin JSON</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="p-3 rounded-xl bg-slate-900 text-slate-100 font-mono text-[11px] max-h-64 overflow-auto leading-relaxed">
+                  {JSON.stringify(selectedLog.metadata, null, 2)}
+                </pre>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-slate-100 flex justify-end">
               <button
                 type="button"
                 onClick={() => setSelectedLog(null)}
-                className="w-full sm:w-auto min-h-[40px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+                className="w-full sm:w-auto min-h-[42px] px-5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition"
               >
                 Tutup
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 }

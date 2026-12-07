@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getCurrentUserWithRoles } from '@/lib/auth/session';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import { sanitizeApiError } from '@/lib/security/api-error';
 
 const MarkReadSchema = z.object({
   id: z.string().uuid().optional(),
@@ -18,9 +19,10 @@ export async function GET(request: Request) {
   }
 
   const url = new URL(request.url);
-  const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || 20), 1), 100);
+  const rawLimit = Number(url.searchParams.get('limit') || 20);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 100) : 20;
   const onlyUnread = url.searchParams.get('unread') === '1';
-  const categoryKey = url.searchParams.get('category') || '';
+  const categoryKey = (url.searchParams.get('category') || '').trim().slice(0, 80);
 
   const db = createSupabaseAdminClient();
 
@@ -48,7 +50,10 @@ export async function GET(request: Request) {
   ]);
 
   if (error) {
-    return NextResponse.json({ error: 'Gagal memuat notifikasi.' }, { status: 500 });
+    return NextResponse.json(
+      { error: sanitizeApiError(error, 'Gagal memuat notifikasi.', 'GET /api/notifikasi') },
+      { status: 500 }
+    );
   }
 
   return NextResponse.json({
@@ -76,17 +81,41 @@ export async function PATCH(request: Request) {
   const nowIso = new Date().toISOString();
 
   if (parsed.data.markAll) {
-    await db
+    const { error } = await db
       .from('in_app_notifications')
       .update({ is_read: true, read_at: nowIso })
       .eq('user_id', session.userId)
       .eq('is_read', false);
+    if (error) {
+      return NextResponse.json(
+        {
+          error: sanitizeApiError(
+            error,
+            'Gagal memperbarui status baca notifikasi.',
+            'PATCH /api/notifikasi'
+          ),
+        },
+        { status: 500 }
+      );
+    }
   } else if (parsed.data.id) {
-    await db
+    const { error } = await db
       .from('in_app_notifications')
       .update({ is_read: true, read_at: nowIso })
       .eq('id', parsed.data.id)
       .eq('user_id', session.userId);
+    if (error) {
+      return NextResponse.json(
+        {
+          error: sanitizeApiError(
+            error,
+            'Gagal memperbarui status baca notifikasi.',
+            'PATCH /api/notifikasi'
+          ),
+        },
+        { status: 500 }
+      );
+    }
   }
 
   return NextResponse.json({ ok: true });

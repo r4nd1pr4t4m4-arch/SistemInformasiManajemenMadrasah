@@ -9,6 +9,15 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { syncProfileContactToEntities } from '@/lib/sdm/sync';
 import { EMAIL_CHANGE_OTP_COOKIE } from '../send-otp/route';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import {
+  clearRateLimit,
+  getRateLimitState,
+  incrementRateLimit,
+} from '@/lib/security/rate-limit';
+
+const CONFIRM_EMAIL_MAX_FAILS = 5;
+const CONFIRM_EMAIL_WINDOW_SECONDS = 15 * 60;
+const CONFIRM_EMAIL_LOCKOUT_MS = 15 * 60 * 1000;
 
 const ConfirmEmailChangeSchema = z.object({
   newEmail: z.string().email('Format alamat email baru tidak valid.'),
@@ -28,7 +37,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = ConfirmEmailChangeSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -36,6 +50,26 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const rateKey = `email_change_confirm:${session.userId}`;
+    const rateState = await getRateLimitState(rateKey);
+    if (rateState.lockedUntil && rateState.lockedUntil > Date.now()) {
+      const waitMin = Math.max(1, Math.ceil((rateState.lockedUntil - Date.now()) / 60_000));
+      return NextResponse.json(
+        {
+          error: `Terlalu banyak percobaan verifikasi yang gagal. Silakan coba lagi dalam ${waitMin} menit.`,
+        },
+        { status: 429 }
+      );
+    }
+
+    const recordFailure = async () => {
+      await incrementRateLimit(rateKey, {
+        ttlSeconds: CONFIRM_EMAIL_WINDOW_SECONDS,
+        lockoutThreshold: CONFIRM_EMAIL_MAX_FAILS,
+        lockoutDurationMs: CONFIRM_EMAIL_LOCKOUT_MS,
+      });
+    };
 
     const normalizedNewEmail = parsed.data.newEmail.trim().toLowerCase();
     if (normalizedNewEmail === session.email.trim().toLowerCase()) {
@@ -59,6 +93,7 @@ export async function POST(request: Request) {
       password: parsed.data.currentPassword,
     });
     if (pwdErr) {
+      await recordFailure();
       return NextResponse.json({ error: 'Kata sandi saat ini salah.' }, { status: 400 });
     }
     const serverClient = await createSupabaseServerClient();
@@ -89,6 +124,7 @@ export async function POST(request: Request) {
         code: mfaInput,
       });
       if (mfaVerifyErr) {
+        await recordFailure();
         return NextResponse.json(
           { error: 'Kode MFA tidak valid atau sudah kedaluwarsa.' },
           { status: 400 }
@@ -115,6 +151,7 @@ export async function POST(request: Request) {
       parsed.data.otpCode.trim()
     );
     if (!otpCheck.valid) {
+      await recordFailure();
       return NextResponse.json(
         { error: otpCheck.reason || 'Kode OTP email baru tidak valid.' },
         { status: 400 }
@@ -130,17 +167,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: sanitizeApiError(updateAuthErr) }, { status: 400 });
     }
 
-    await admin
+    const { error: updateProfileErr } = await admin
       .from('profiles')
       .update({
         email: normalizedNewEmail,
         updated_at: new Date().toISOString(),
       })
       .eq('id', session.userId);
+    if (updateProfileErr) {
+      console.error('[SIMMS API Error] POST /api/akun/email/confirm profiles:', updateProfileErr);
+    }
 
     await syncProfileContactToEntities(admin, session.userId, {
       email: normalizedNewEmail,
     });
+
+    await clearRateLimit(rateKey);
 
     const response = NextResponse.json({
       ok: true,

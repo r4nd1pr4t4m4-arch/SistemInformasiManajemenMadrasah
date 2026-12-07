@@ -4,6 +4,11 @@ import { getCurrentUserWithRoles } from '@/lib/auth/session';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { recordAuditLog } from '@/lib/security/audit-log';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { getRateLimitState, incrementRateLimit } from '@/lib/security/rate-limit';
+
+const RECOVERY_GEN_MAX_PER_WINDOW = 5;
+const RECOVERY_GEN_WINDOW_SECONDS = 15 * 60;
+const RECOVERY_GEN_LOCKOUT_MS = 15 * 60 * 1000;
 
 function generateRecoveryCode(): string {
   const raw = crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -57,6 +62,18 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Database belum dikonfigurasi.' }, { status: 503 });
   }
 
+  const rateKey = `mfa_recovery_gen:${session.userId}`;
+  const rateState = await getRateLimitState(rateKey);
+  if (rateState.lockedUntil && rateState.lockedUntil > Date.now()) {
+    const waitMin = Math.max(1, Math.ceil((rateState.lockedUntil - Date.now()) / 60_000));
+    return NextResponse.json(
+      {
+        error: `Terlalu banyak permintaan pembuatan kode pemulihan. Silakan coba lagi dalam ${waitMin} menit.`,
+      },
+      { status: 429 }
+    );
+  }
+
   const supabase = createSupabaseAdminClient();
   const codes = Array.from({ length: 8 }, () => generateRecoveryCode());
   const hashedRows = codes.map((code) => ({
@@ -83,6 +100,12 @@ export async function POST(request: Request) {
       { status: 500 }
     );
   }
+
+  await incrementRateLimit(rateKey, {
+    ttlSeconds: RECOVERY_GEN_WINDOW_SECONDS,
+    lockoutThreshold: RECOVERY_GEN_MAX_PER_WINDOW,
+    lockoutDurationMs: RECOVERY_GEN_LOCKOUT_MS,
+  });
 
   await recordAuditLog({
     session,

@@ -7,10 +7,16 @@ import { sanitizeApiError } from '@/lib/security/api-error';
 const AVATAR_COOLDOWN_DAYS = 45;
 const AVATAR_COOLDOWN_MS = AVATAR_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
 
+const MAX_AVATAR_DECODED_BYTES = 2 * 1024 * 1024;
+
 function isSafeAvatarUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-    return true;
+  const dataUrlMatch = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(trimmed);
+  if (dataUrlMatch) {
+    const base64Body = dataUrlMatch[2];
+    const padding = base64Body.endsWith('==') ? 2 : base64Body.endsWith('=') ? 1 : 0;
+    const decodedBytes = Math.floor((base64Body.length * 3) / 4) - padding;
+    return decodedBytes > 0 && decodedBytes <= MAX_AVATAR_DECODED_BYTES;
   }
   if (trimmed.startsWith('/')) {
     return !trimmed.startsWith('//');
@@ -42,7 +48,13 @@ export async function POST(request: Request) {
   }
 
   try {
-    const parsed = SubmitAvatarSchema.safeParse(await request.json());
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
+    const parsed = SubmitAvatarSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Data foto profil tidak valid.' },
@@ -110,7 +122,15 @@ export async function POST(request: Request) {
       .single();
 
     if (insErr) {
-      return NextResponse.json({ error: sanitizeApiError(insErr) }, { status: 500 });
+      const status = insErr.code === '23505' ? 409 : 500;
+      const fallback =
+        status === 409
+          ? 'Pengajuan foto profil Anda masih menunggu persetujuan Admin.'
+          : 'Gagal mengajukan perubahan foto profil.';
+      return NextResponse.json(
+        { error: sanitizeApiError(insErr, fallback, 'POST /api/akun/avatar') },
+        { status }
+      );
     }
 
     return NextResponse.json({

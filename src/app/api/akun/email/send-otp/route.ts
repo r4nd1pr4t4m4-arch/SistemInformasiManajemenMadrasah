@@ -10,8 +10,15 @@ import {
   sendInstitutionalEmail,
 } from '@/lib/email/mailer';
 import { buildEmailChangeOtpEmail } from '@/lib/email/templates';
+import { escapeLikePattern } from '@/lib/sdm/sync';
+import { getRateLimitState, incrementRateLimit } from '@/lib/security/rate-limit';
+import { sanitizeApiError } from '@/lib/security/api-error';
 
 export const EMAIL_CHANGE_OTP_COOKIE = 'simms_email_change_otp';
+const OTP_SEND_COOLDOWN_SECONDS = 60;
+const OTP_SEND_MAX_PER_WINDOW = 5;
+const OTP_SEND_WINDOW_SECONDS = 15 * 60;
+const OTP_SEND_LOCKOUT_MS = 15 * 60 * 1000;
 
 const SendEmailOtpSchema = z.object({
   newEmail: z.string().email('Format alamat email baru tidak valid.'),
@@ -30,20 +37,49 @@ export async function POST(request: Request) {
   if (!isGmailSmtpConfigured()) {
     return NextResponse.json(
       {
-        error:
-          'GMAIL_SMTP_USER dan GMAIL_SMTP_APP_PASSWORD belum dikonfigurasi pada environment variables.',
+        error: 'Layanan pengiriman email OTP belum aktif. Hubungi Administrator Madrasah.',
       },
       { status: 503 }
     );
   }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = SendEmailOtpSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Alamat email baru tidak valid.' },
         { status: 400 }
+      );
+    }
+
+    const cooldownKey = `email_change_otp_cd:${session.userId}`;
+    const windowKey = `email_change_otp_win:${session.userId}`;
+    const [cooldownState, windowState] = await Promise.all([
+      getRateLimitState(cooldownKey),
+      getRateLimitState(windowKey),
+    ]);
+
+    if (windowState.lockedUntil && windowState.lockedUntil > Date.now()) {
+      const waitMin = Math.max(1, Math.ceil((windowState.lockedUntil - Date.now()) / 60_000));
+      return NextResponse.json(
+        {
+          error: `Terlalu banyak permintaan kode OTP. Silakan coba lagi dalam ${waitMin} menit.`,
+        },
+        { status: 429 }
+      );
+    }
+    if (cooldownState.count > 0) {
+      return NextResponse.json(
+        {
+          error: `Mohon tunggu ${OTP_SEND_COOLDOWN_SECONDS} detik sebelum mengirim ulang kode OTP.`,
+        },
+        { status: 429 }
       );
     }
 
@@ -59,7 +95,7 @@ export async function POST(request: Request) {
     const { data: existingProfile } = await admin
       .from('profiles')
       .select('id')
-      .ilike('email', normalizedNewEmail)
+      .ilike('email', escapeLikePattern(normalizedNewEmail))
       .neq('id', session.userId)
       .maybeSingle();
 
@@ -70,10 +106,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const [school, otp] = await Promise.all([
-      getInstitutionSettings(),
-      Promise.resolve(generateNumericOtp()),
-    ]);
+    const school = await getInstitutionSettings();
+    const otp = generateNumericOtp();
 
     // Ikat token OTP ke userId + alamat email baru
     const signedToken = createSignedOtpToken(`${session.userId}:${normalizedNewEmail}`, otp);
@@ -93,6 +127,15 @@ export async function POST(request: Request) {
       ...emailPayload,
     });
 
+    await Promise.all([
+      incrementRateLimit(cooldownKey, { ttlSeconds: OTP_SEND_COOLDOWN_SECONDS }),
+      incrementRateLimit(windowKey, {
+        ttlSeconds: OTP_SEND_WINDOW_SECONDS,
+        lockoutThreshold: OTP_SEND_MAX_PER_WINDOW,
+        lockoutDurationMs: OTP_SEND_LOCKOUT_MS,
+      }),
+    ]);
+
     const response = NextResponse.json({
       ok: true,
       message: `Kode OTP 6 digit telah dikirim ke alamat email baru (${normalizedNewEmail}).`,
@@ -108,13 +151,13 @@ export async function POST(request: Request) {
 
     return response;
   } catch (error) {
-    console.error('Email change OTP send error:', error);
     return NextResponse.json(
       {
-        error:
-          error instanceof Error
-            ? `Gagal mengirim email OTP: ${error.message}`
-            : 'Gagal mengirim kode OTP ke alamat email baru.',
+        error: sanitizeApiError(
+          error,
+          'Gagal mengirim kode OTP ke alamat email baru. Silakan coba beberapa saat lagi.',
+          'POST /api/akun/email/send-otp'
+        ),
       },
       { status: 500 }
     );

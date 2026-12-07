@@ -36,7 +36,7 @@ export async function POST(request: Request) {
     if (!session) {
       return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
     }
-    const { error } = await db
+    const { data: updatedRows, error } = await db
       .from('push_subscriptions')
       .update({
         is_active: false,
@@ -45,10 +45,17 @@ export async function POST(request: Request) {
         updated_at: nowIso,
       })
       .eq('id', parsed.data.subscriptionId)
-      .eq('user_id', session.userId);
+      .eq('user_id', session.userId)
+      .select('id');
 
     if (error) {
       return NextResponse.json({ error: 'Gagal menonaktifkan perangkat.' }, { status: 500 });
+    }
+    if (!updatedRows || updatedRows.length === 0) {
+      return NextResponse.json(
+        { error: 'Perangkat tidak ditemukan atau bukan milik akun Anda.' },
+        { status: 404 }
+      );
     }
     return NextResponse.json({ ok: true });
   }

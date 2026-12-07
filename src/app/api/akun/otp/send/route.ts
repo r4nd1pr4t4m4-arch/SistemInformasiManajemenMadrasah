@@ -12,6 +12,13 @@ import {
   sendInstitutionalEmail,
 } from '@/lib/email/mailer';
 import { buildPasswordOtpEmail } from '@/lib/email/templates';
+import { getRateLimitState, incrementRateLimit } from '@/lib/security/rate-limit';
+import { sanitizeApiError } from '@/lib/security/api-error';
+
+const PWD_OTP_COOLDOWN_SECONDS = 60;
+const PWD_OTP_MAX_PER_WINDOW = 5;
+const PWD_OTP_WINDOW_SECONDS = 15 * 60;
+const PWD_OTP_LOCKOUT_MS = 15 * 60 * 1000;
 
 export async function POST() {
   const session = await getCurrentUserWithRoles();
@@ -25,18 +32,40 @@ export async function POST() {
   if (!isGmailSmtpConfigured()) {
     return NextResponse.json(
       {
-        error:
-          'GMAIL_SMTP_USER dan GMAIL_SMTP_APP_PASSWORD belum dikonfigurasi pada environment variables.',
+        error: 'Layanan pengiriman email OTP belum aktif. Hubungi Administrator Madrasah.',
       },
       { status: 503 }
     );
   }
 
+  const cooldownKey = `pwd_otp_cd:${session.userId}`;
+  const windowKey = `pwd_otp_win:${session.userId}`;
+  const [cooldownState, windowState] = await Promise.all([
+    getRateLimitState(cooldownKey),
+    getRateLimitState(windowKey),
+  ]);
+
+  if (windowState.lockedUntil && windowState.lockedUntil > Date.now()) {
+    const waitMin = Math.max(1, Math.ceil((windowState.lockedUntil - Date.now()) / 60_000));
+    return NextResponse.json(
+      {
+        error: `Terlalu banyak permintaan kode OTP. Silakan coba lagi dalam ${waitMin} menit.`,
+      },
+      { status: 429 }
+    );
+  }
+  if (cooldownState.count > 0) {
+    return NextResponse.json(
+      {
+        error: `Mohon tunggu ${PWD_OTP_COOLDOWN_SECONDS} detik sebelum mengirim ulang kode OTP.`,
+      },
+      { status: 429 }
+    );
+  }
+
   try {
-    const [school, otp] = await Promise.all([
-      getInstitutionSettings(),
-      Promise.resolve(generateNumericOtp()),
-    ]);
+    const school = await getInstitutionSettings();
+    const otp = generateNumericOtp();
 
     const signedToken = createSignedOtpToken(session.userId, otp);
     const emailPayload = buildPasswordOtpEmail({
@@ -55,6 +84,15 @@ export async function POST() {
       ...emailPayload,
     });
 
+    await Promise.all([
+      incrementRateLimit(cooldownKey, { ttlSeconds: PWD_OTP_COOLDOWN_SECONDS }),
+      incrementRateLimit(windowKey, {
+        ttlSeconds: PWD_OTP_WINDOW_SECONDS,
+        lockoutThreshold: PWD_OTP_MAX_PER_WINDOW,
+        lockoutDurationMs: PWD_OTP_LOCKOUT_MS,
+      }),
+    ]);
+
     const response = NextResponse.json({
       ok: true,
       message: `Kode OTP 6 digit telah dikirim ke ${session.email}.`,
@@ -70,13 +108,13 @@ export async function POST() {
 
     return response;
   } catch (error) {
-    console.error('Nodemailer OTP send error:', error);
     return NextResponse.json(
       {
-        error:
-          error instanceof Error
-            ? `Gagal mengirim email OTP: ${error.message}`
-            : 'Gagal mengirim email OTP melalui Gmail SMTP.',
+        error: sanitizeApiError(
+          error,
+          'Gagal mengirim kode OTP ke email Anda. Silakan coba beberapa saat lagi.',
+          'POST /api/akun/otp/send'
+        ),
       },
       { status: 500 }
     );

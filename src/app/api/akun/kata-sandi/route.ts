@@ -15,12 +15,21 @@ import {
 } from '@/lib/email/mailer';
 import { buildPasswordChangedEmail } from '@/lib/email/templates';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import {
+  clearRateLimit,
+  getRateLimitState,
+  incrementRateLimit,
+} from '@/lib/security/rate-limit';
+
+const PWD_CHANGE_MAX_FAILS = 5;
+const PWD_CHANGE_WINDOW_SECONDS = 15 * 60;
+const PWD_CHANGE_LOCKOUT_MS = 15 * 60 * 1000;
 
 const ChangePasswordSchema = z.object({
   method: z.enum(['otp', 'mfa']).default('otp'),
-  currentPassword: z.string().min(1),
-  otpCode: z.string().optional().default(''),
-  newPassword: z.string().min(8),
+  currentPassword: z.string().min(1).max(128),
+  otpCode: z.string().max(10).optional().default(''),
+  newPassword: z.string().min(8).max(128),
 });
 
 export async function POST(request: Request) {
@@ -34,14 +43,46 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = ChangePasswordSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: 'Kata sandi saat ini dan kata sandi baru (minimal 8 karakter) wajib diisi.' },
+        { error: 'Kata sandi saat ini dan kata sandi baru (8–128 karakter) wajib diisi.' },
         { status: 400 }
       );
     }
+
+    if (parsed.data.newPassword === parsed.data.currentPassword) {
+      return NextResponse.json(
+        { error: 'Kata sandi baru harus berbeda dari kata sandi saat ini.' },
+        { status: 400 }
+      );
+    }
+
+    const rateKey = `pwd_change_confirm:${session.userId}`;
+    const rateState = await getRateLimitState(rateKey);
+    if (rateState.lockedUntil && rateState.lockedUntil > Date.now()) {
+      const waitMin = Math.max(1, Math.ceil((rateState.lockedUntil - Date.now()) / 60_000));
+      return NextResponse.json(
+        {
+          error: `Terlalu banyak percobaan verifikasi yang gagal. Silakan coba lagi dalam ${waitMin} menit.`,
+        },
+        { status: 429 }
+      );
+    }
+
+    const recordFailure = async () => {
+      await incrementRateLimit(rateKey, {
+        ttlSeconds: PWD_CHANGE_WINDOW_SECONDS,
+        lockoutThreshold: PWD_CHANGE_MAX_FAILS,
+        lockoutDurationMs: PWD_CHANGE_LOCKOUT_MS,
+      });
+    };
 
     // 1. Jika menggunakan MFA, pastikan sesi saat ini sudah AAL2 sebelum verifikasi password
     const serverClient = await createSupabaseServerClient();
@@ -69,6 +110,7 @@ export async function POST(request: Request) {
       password: parsed.data.currentPassword,
     });
     if (pwdErr) {
+      await recordFailure();
       return NextResponse.json(
         { error: 'Kata sandi saat ini salah.' },
         { status: 400 }
@@ -101,6 +143,7 @@ export async function POST(request: Request) {
 
       const check = await verifySignedOtpToken(token, session.userId, parsed.data.otpCode);
       if (!check.valid) {
+        await recordFailure();
         return NextResponse.json(
           { error: check.reason || 'Kode OTP tidak valid.' },
           { status: 400 }
@@ -116,6 +159,8 @@ export async function POST(request: Request) {
     if (error) {
       return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
     }
+
+    await clearRateLimit(rateKey);
 
     if (isGmailSmtpConfigured()) {
       try {

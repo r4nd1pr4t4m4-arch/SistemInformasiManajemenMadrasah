@@ -151,6 +151,16 @@ export function formatTargetModeSummary(
   }
 }
 
+function formatCampaignTimestamp(isoDate: string | null | undefined): string {
+  if (!isoDate) return '-';
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return '-';
+  return parsed.toLocaleString('id-ID', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+}
+
 export function AdminPushAnalyticsTab({
   analyticsDays,
   setAnalyticsDays,
@@ -167,7 +177,12 @@ export function AdminPushAnalyticsTab({
   const platformEntries = Object.entries(subs?.platforms || {}).sort((a, b) => b[1] - a[1]);
 
   return (
-    <div className="space-y-6">
+    <div
+      id="admin-notif-panel-analytics"
+      role="tabpanel"
+      aria-labelledby="admin-notif-tab-analytics"
+      className="space-y-6"
+    >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200/80 px-4 py-3 shadow-xs">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
           <Calendar className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -179,7 +194,7 @@ export function AdminPushAnalyticsTab({
               key={d}
               type="button"
               onClick={() => setAnalyticsDays(d)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold transition ${
                 analyticsDays === d
                   ? 'bg-emerald-600 text-white shadow-xs'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -191,13 +206,24 @@ export function AdminPushAnalyticsTab({
         </div>
       </div>
 
+      {loading && !analytics ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse" aria-busy="true">
+          {[1, 2, 3, 4].map((card) => (
+            <div key={card} className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-3">
+              <div className="h-3.5 w-28 rounded-md bg-slate-200" />
+              <div className="h-7 w-20 rounded-md bg-slate-200" />
+              <div className="h-3 w-40 max-w-full rounded-md bg-slate-200/70" />
+            </div>
+          ))}
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500">Perangkat Aktif</span>
             <Smartphone className="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
-          <p className="text-2xl font-extrabold text-slate-900 mt-2">
+          <p className="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums">
             {subs?.activeTotal ?? 0}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
@@ -212,7 +238,7 @@ export function AdminPushAnalyticsTab({
             </span>
             <Activity className="w-4 h-4 text-teal-600 shrink-0" />
           </div>
-          <p className="text-2xl font-extrabold text-emerald-700 mt-2">
+          <p className="text-2xl font-extrabold text-emerald-700 mt-2 tabular-nums">
             {summary?.deliveryRate ?? 0}%
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
@@ -227,7 +253,7 @@ export function AdminPushAnalyticsTab({
             </span>
             <MousePointerClick className="w-4 h-4 text-indigo-600 shrink-0" />
           </div>
-          <p className="text-2xl font-extrabold text-indigo-700 mt-2">
+          <p className="text-2xl font-extrabold text-indigo-700 mt-2 tabular-nums">
             {summary?.clickRate ?? 0}%
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
@@ -242,7 +268,7 @@ export function AdminPushAnalyticsTab({
             </span>
             <Layers className="w-4 h-4 text-amber-600 shrink-0" />
           </div>
-          <p className="text-2xl font-extrabold text-slate-900 mt-2">
+          <p className="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums">
             {summary?.pendingQueueCount ?? 0}{' '}
             <span className="text-xs font-semibold text-slate-500">di antrean</span>
           </p>
@@ -251,6 +277,7 @@ export function AdminPushAnalyticsTab({
           </p>
         </div>
       </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs space-y-3.5">
@@ -528,7 +555,12 @@ export function AdminPushBroadcastTab({
   onDrainQueueBatches: (campaignId?: string) => void;
 }) {
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <div
+      id="admin-notif-panel-broadcast"
+      role="tabpanel"
+      aria-labelledby="admin-notif-tab-broadcast"
+      className="grid grid-cols-1 lg:grid-cols-12 gap-6"
+    >
       <form
         onSubmit={onPreValidateBroadcast}
         className="lg:col-span-5 bg-white rounded-3xl border border-slate-200/80 shadow-xs p-4 sm:p-6 space-y-4 h-fit min-w-0"
@@ -548,14 +580,18 @@ export function AdminPushBroadcastTab({
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1">
+          <label
+            htmlFor="broadcast-category"
+            className="block text-xs font-bold text-slate-700 mb-1"
+          >
             Kategori Notifikasi (Sesuai Wewenang Peran Anda)
           </label>
           <select
+            id="broadcast-category"
             value={categoryKey}
             onChange={(e) => onCategoryChange(e.target.value)}
             required
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full min-h-[42px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             {allowedCategories.map((c) => (
               <option key={c.key} value={c.key}>
@@ -571,13 +607,17 @@ export function AdminPushBroadcastTab({
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1">
+          <label
+            htmlFor="broadcast-target-mode"
+            className="block text-xs font-bold text-slate-700 mb-1"
+          >
             Target Penerima
           </label>
           <select
+            id="broadcast-target-mode"
             value={targetMode}
             onChange={(e) => setTargetMode(e.target.value as TargetMode)}
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full min-h-[42px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="ALL_USERS">Semua Pengguna Portal (Login)</option>
             {selectedCategoryObj?.is_public_eligible && (
@@ -695,53 +735,64 @@ export function AdminPushBroadcastTab({
 
         <div>
           <div className="flex items-center justify-between gap-2 mb-1">
-            <label className="text-xs font-bold text-slate-700">Judul Notifikasi</label>
-            <span className="text-[11px] text-slate-400">{title.length}/140</span>
+            <label htmlFor="broadcast-title" className="text-xs font-bold text-slate-700">
+              Judul Notifikasi
+            </label>
+            <span className="text-[11px] text-slate-400 tabular-nums">{title.length}/140</span>
           </div>
           <input
+            id="broadcast-title"
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             required
+            minLength={3}
             maxLength={140}
             placeholder="Contoh: Pengumuman Rapat Wali Murid Semester Genap"
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full min-h-[42px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm sm:text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
 
         <div>
           <div className="flex items-center justify-between gap-2 mb-1">
-            <label className="text-xs font-bold text-slate-700">Isi Pesan Singkat</label>
-            <span className="text-[11px] text-slate-400">{body.length}/320</span>
+            <label htmlFor="broadcast-body" className="text-xs font-bold text-slate-700">
+              Isi Pesan Singkat
+            </label>
+            <span className="text-[11px] text-slate-400 tabular-nums">{body.length}/320</span>
           </div>
           <textarea
+            id="broadcast-body"
             rows={3}
             value={body}
             onChange={(e) => setBody(e.target.value)}
             required
+            minLength={5}
             maxLength={320}
             placeholder="Tulis isi pemberitahuan yang jelas dan ringkas..."
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm sm:text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1">
+          <label htmlFor="broadcast-url" className="block text-xs font-bold text-slate-700 mb-1">
             Tautan Tujuan Saat Diklik (Deep Link)
           </label>
           <input
+            id="broadcast-url"
             type="text"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
+            maxLength={300}
             placeholder="/portal"
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full min-h-[42px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm sm:text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
 
         <button
           type="submit"
           disabled={sendingBroadcast || processingQueue || allowedCategories.length === 0}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-60"
+          aria-busy={sendingBroadcast || processingQueue}
+          className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-60"
         >
           {sendingBroadcast || processingQueue ? (
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -773,8 +824,8 @@ export function AdminPushBroadcastTab({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <div className="relative sm:col-span-7">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <div className="relative sm:col-span-7 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={campaignSearch}
@@ -784,7 +835,7 @@ export function AdminPushBroadcastTab({
                 }}
                 placeholder="Cari riwayat judul atau kategori..."
                 aria-label="Cari riwayat campaign"
-                className="w-full pl-8 pr-7 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[42px] pl-10 pr-10 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-sm sm:text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
               {campaignSearch && (
                 <button
@@ -794,14 +845,14 @@ export function AdminPushBroadcastTab({
                     setCampaignPage(1);
                   }}
                   aria-label="Bersihkan pencarian"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-5 min-w-0">
               <select
                 value={campaignStatusFilter}
                 onChange={(e) => {
@@ -809,7 +860,7 @@ export function AdminPushBroadcastTab({
                   setCampaignPage(1);
                 }}
                 aria-label="Filter status campaign"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="">Semua Status</option>
                 <option value="COMPLETED">COMPLETED (Selesai)</option>
@@ -877,11 +928,8 @@ export function AdminPushBroadcastTab({
                         {camp.status}
                       </span>
                     </div>
-                    <span className="text-[11px] text-slate-400">
-                      {new Date(camp.created_at).toLocaleString('id-ID', {
-                        dateStyle: 'medium',
-                        timeStyle: 'short',
-                      })}
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {formatCampaignTimestamp(camp.created_at)}
                     </span>
                   </div>
 
@@ -916,8 +964,9 @@ export function AdminPushBroadcastTab({
                       <button
                         type="button"
                         disabled={processingQueue}
+                        aria-busy={processingQueue}
                         onClick={() => onDrainQueueBatches(camp.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold transition disabled:opacity-50"
+                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold transition disabled:opacity-50"
                       >
                         {processingQueue ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -949,12 +998,12 @@ export function AdminPushBroadcastTab({
                 type="button"
                 disabled={safeCampaignPage <= 1}
                 onClick={() => setCampaignPage((p) => Math.max(1, p - 1))}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold disabled:opacity-40 transition"
+                className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold disabled:opacity-40 transition"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
                 <span>Sebelumnya</span>
               </button>
-              <span className="px-2 py-1 font-bold text-slate-700">
+              <span className="px-2 py-1 font-bold text-slate-700 tabular-nums">
                 {safeCampaignPage} / {totalCampaignPages}
               </span>
               <button
@@ -963,7 +1012,7 @@ export function AdminPushBroadcastTab({
                 onClick={() =>
                   setCampaignPage((p) => Math.min(totalCampaignPages, p + 1))
                 }
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold disabled:opacity-40 transition"
+                className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold disabled:opacity-40 transition"
               >
                 <span>Berikutnya</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -990,7 +1039,12 @@ export function AdminPushPolicyTab({
   onTogglePolicyLock: (cat: AllowedCategory) => void;
 }) {
   return (
-    <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+    <div
+      id="admin-notif-panel-policy"
+      role="tabpanel"
+      aria-labelledby="admin-notif-tab-policy"
+      className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden"
+    >
       <div className="p-4 sm:p-6 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-bold text-slate-900">
@@ -1004,21 +1058,21 @@ export function AdminPushPolicyTab({
         </div>
 
         <div className="relative w-full sm:w-64 shrink-0">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={policySearch}
             onChange={(e) => setPolicySearch(e.target.value)}
             placeholder="Cari kategori kebijakan..."
             aria-label="Cari kategori kebijakan"
-            className="w-full pl-8 pr-7 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full min-h-[42px] pl-10 pr-10 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-sm sm:text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
           {policySearch && (
             <button
               type="button"
               onClick={() => setPolicySearch('')}
               aria-label="Hapus pencarian kebijakan"
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -1035,6 +1089,7 @@ export function AdminPushPolicyTab({
           filteredPolicyCategories.map((cat) => {
             const isLocked = !cat.allow_user_opt_out;
             const busy = updatingPolicyKey === cat.key;
+            const disabled = busy || cat.canEdit === false;
             return (
               <div
                 key={cat.key}
@@ -1067,12 +1122,13 @@ export function AdminPushPolicyTab({
                   </p>
                 </div>
 
-                <div className="shrink-0 self-end sm:self-center">
+                <div className="shrink-0 w-full sm:w-auto sm:self-center">
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={disabled}
+                    aria-busy={busy}
                     onClick={() => onTogglePolicyLock(cat)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition disabled:opacity-50 ${
+                    className={`w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition disabled:opacity-50 ${
                       isLocked
                         ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
                         : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'

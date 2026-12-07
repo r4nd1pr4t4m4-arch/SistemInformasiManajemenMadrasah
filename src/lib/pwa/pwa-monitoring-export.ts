@@ -63,8 +63,10 @@ const ACTIVITY_LABELS: Record<PwaExportUserRow['activity_status'], string> = {
 
 function formatDateId(iso: string | null): string {
   if (!iso) return '-';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '-';
   try {
-    return new Date(iso).toLocaleDateString('id-ID', {
+    return d.toLocaleDateString('id-ID', {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -74,6 +76,13 @@ function formatDateId(iso: string | null): string {
   } catch {
     return '-';
   }
+}
+
+function sanitizeExcelCell(value: string): string {
+  if (/^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
 }
 
 function buildFileSlug(filters: PwaExportFilters): string {
@@ -93,10 +102,10 @@ export async function exportPwaMonitoringToXlsx(params: {
 
   const userRows = items.map((u, idx) => ({
     No: idx + 1,
-    'Nama Lengkap': u.full_name,
-    Peran: u.primary_role,
-    Email: u.email || '-',
-    'No. HP': u.phone || '-',
+    'Nama Lengkap': sanitizeExcelCell(u.full_name),
+    Peran: sanitizeExcelCell(u.primary_role),
+    Email: sanitizeExcelCell(u.email || '-'),
+    'No. HP': sanitizeExcelCell(u.phone || '-'),
     'Status PWA': ACTIVITY_LABELS[u.activity_status] || u.activity_status,
     'Jumlah Perangkat': u.device_count,
     Platform:
@@ -105,12 +114,14 @@ export async function exportPwaMonitoringToXlsx(params: {
         : '-',
     'Detail Perangkat':
       u.devices.length > 0
-        ? u.devices
-            .map(
-              (d) =>
-                `${d.device_label || PLATFORM_LABELS[d.platform] || d.platform} (${d.launch_count}x)`
-            )
-            .join('; ')
+        ? sanitizeExcelCell(
+            u.devices
+              .map(
+                (d) =>
+                  `${d.device_label || PLATFORM_LABELS[d.platform] || d.platform} (${d.launch_count}x)`
+              )
+              .join('; ')
+          )
         : '-',
     'Tanggal Install Pertama': formatDateId(u.first_installed_at),
     'Terakhir Aktif di PWA': formatDateId(u.last_seen_at),

@@ -7,6 +7,7 @@ import {
   isFullNotificationAdmin,
 } from '@/lib/notifications/category-access';
 import { isWebPushConfigured } from '@/lib/notifications/vapid';
+import { sanitizeApiError } from '@/lib/security/api-error';
 
 export async function GET(request: Request) {
   const guard = await requireApiRoles(NOTIFICATION_DASHBOARD_ROLES);
@@ -22,7 +23,8 @@ export async function GET(request: Request) {
   }
 
   const url = new URL(request.url);
-  const days = Math.min(Math.max(Number(url.searchParams.get('days') || 30), 7), 90);
+  const rawDays = Number(url.searchParams.get('days') || 30);
+  const days = Number.isFinite(rawDays) ? Math.min(Math.max(Math.floor(rawDays), 7), 90) : 30;
   const sinceIso = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
   const allowedKeys = getAllowedNotificationCategoriesForRoles(session.roles);
@@ -46,10 +48,10 @@ export async function GET(request: Request) {
   }
 
   const [
-    { data: campaigns },
-    { data: subs },
-    { data: categories },
-    { count: pendingQueueCount },
+    { data: campaigns, error: campErr },
+    { data: subs, error: subsErr },
+    { data: categories, error: catErr },
+    { count: pendingQueueCount, error: queueErr },
   ] = await Promise.all([
     campaignsQuery,
     db
@@ -64,6 +66,20 @@ export async function GET(request: Request) {
       .select('id', { count: 'exact', head: true })
       .in('status', ['PENDING', 'PROCESSING']),
   ]);
+
+  const loadErr = campErr || subsErr || catErr || queueErr;
+  if (loadErr) {
+    return NextResponse.json(
+      {
+        error: sanitizeApiError(
+          loadErr,
+          'Gagal memuat data analitik notifikasi.',
+          'GET /api/admin/notifikasi/analytics'
+        ),
+      },
+      { status: 500 }
+    );
+  }
 
   const catLabelMap = new Map<string, string>();
   for (const c of categories || []) {
