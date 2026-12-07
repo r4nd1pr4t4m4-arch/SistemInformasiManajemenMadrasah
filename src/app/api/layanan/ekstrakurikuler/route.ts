@@ -98,6 +98,8 @@ export async function GET() {
   const isAdmin = isEkskulAdmin(guard.session);
   const currentTeacherId = guard.session.teacherAssignments?.teacherId || null;
   const canManagePortfolio = hasAnyRole(guard.session, [...PORTFOLIO_MANAGE_ROLES]);
+  const canFetchStudentsList =
+    isAdmin || canManagePortfolio || hasAnyRole(guard.session, [...MEMBER_ENTRY_ROLES]);
 
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({
@@ -156,12 +158,14 @@ export async function GET() {
       .select('*, student:students(id, full_name, nis)')
       .order('achieved_date', { ascending: false })
       .limit(200),
-    supabase
-      .from('students')
-      .select('id, full_name, nis')
-      .eq('status', 'AKTIF')
-      .order('full_name')
-      .limit(300),
+    canFetchStudentsList
+      ? supabase
+          .from('students')
+          .select('id, full_name, nis')
+          .eq('status', 'AKTIF')
+          .order('full_name')
+          .limit(300)
+      : Promise.resolve({ data: [] as Array<{ id: string; full_name: string; nis: string | null }> }),
     isAdmin
       ? supabase.from('teachers_staff').select('id, full_name').eq('is_active', true).order('full_name')
       : Promise.resolve({ data: [] as Array<{ id: string; full_name: string }> }),
@@ -432,6 +436,33 @@ export async function POST(request: Request) {
         );
       }
 
+      if (action === 'UPDATE_TEAM') {
+        const existingTeamId = (p.data as { id?: string }).id;
+        const { data: existingTeam } = await supabase
+          .from('extracurricular_teams')
+          .select('id, extracurricular_id, academic_year_id')
+          .eq('id', existingTeamId || '')
+          .maybeSingle();
+        if (!existingTeam || existingTeam.academic_year_id !== activeYearId) {
+          return NextResponse.json(
+            { error: 'Tim ekstrakurikuler pada semester aktif tidak ditemukan.' },
+            { status: 404 }
+          );
+        }
+        const allowedExisting = await canManageEkskulMembers(
+          supabase,
+          guard.session,
+          existingTeam.extracurricular_id as string,
+          activeYearId
+        );
+        if (!allowedExisting) {
+          return NextResponse.json(
+            { error: 'Hanya Admin atau Pembina ekstrakurikuler asal tim yang dapat mengubah tim ini.' },
+            { status: 403 }
+          );
+        }
+      }
+
       const allowed = await canManageEkskulMembers(
         supabase,
         guard.session,
@@ -517,10 +548,20 @@ export async function POST(request: Request) {
           title: z.string().trim().min(3, 'Judul prestasi minimal 3 karakter.'),
           category: z.string().trim().default('AKADEMIK'),
           level: z.string().trim().default('KABUPATEN'),
-          achieved_date: z.string().min(8, 'Tanggal perolehan wajib diisi.'),
-          organizer: z.string().optional().nullable(),
-          certificate_url: z.string().optional().nullable(),
-          description: z.string().optional().nullable(),
+          achieved_date: z
+            .string()
+            .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal perolehan tidak valid.'),
+          organizer: z.string().trim().optional().nullable(),
+          certificate_url: z
+            .string()
+            .trim()
+            .refine(
+              (val) => !val || /^https?:\/\//i.test(val) || val.startsWith('/'),
+              { message: 'URL sertifikat harus menggunakan HTTP(S) atau path relatif.' }
+            )
+            .optional()
+            .nullable(),
+          description: z.string().trim().optional().nullable(),
         })
         .safeParse(body);
       if (!p.success) {
@@ -531,7 +572,13 @@ export async function POST(request: Request) {
       }
       const { data, error } = await supabase
         .from('student_portfolios')
-        .insert({ ...p.data, created_by: guard.session.userId })
+        .insert({
+          ...p.data,
+          organizer: p.data.organizer || null,
+          certificate_url: p.data.certificate_url || null,
+          description: p.data.description || null,
+          created_by: guard.session.userId,
+        })
         .select('*')
         .single();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
@@ -552,7 +599,9 @@ export async function DELETE(request: Request) {
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');
   const target = searchParams.get('target') || 'ekskul';
-  if (!id) return NextResponse.json({ error: 'ID wajib diisi.' }, { status: 400 });
+  if (!id || !z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'ID data ekstrakurikuler tidak valid.' }, { status: 400 });
+  }
 
   const supabase = createSupabaseAdminClient();
   const activeAcademicYear = await getActiveAcademicTerm(supabase);

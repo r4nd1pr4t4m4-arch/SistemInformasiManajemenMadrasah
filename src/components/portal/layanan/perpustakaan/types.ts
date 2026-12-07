@@ -53,6 +53,8 @@ export interface MemberRow {
   status?: string | null;
   joined_at?: string | null;
   is_auto_registered: boolean;
+  avatar_url?: string | null;
+  photo_url?: string | null;
 }
 
 export interface ToastState {

@@ -333,13 +333,10 @@ export async function GET(request: NextRequest) {
       status: upstream.status === 206 ? 206 : 200,
       headers,
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
       {
-        error:
-          err instanceof Error
-            ? `Gagal memuat aliran E-Book: ${err.message}`
-            : 'Gagal memuat aliran E-Book.',
+        error: 'Gagal memuat aliran E-Book dari server penyimpanan. Silakan coba beberapa saat lagi.',
       },
       { status: 500 }
     );

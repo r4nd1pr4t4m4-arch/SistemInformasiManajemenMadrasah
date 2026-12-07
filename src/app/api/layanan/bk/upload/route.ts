@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
@@ -11,6 +12,41 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 const MAX_FILE_SIZE_BYTES = Math.floor(1.5 * 1024 * 1024); // 1.5 MB
+
+function detectImageMagicMime(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
 
 export async function POST(request: Request) {
   const guard = await requireApiRoles(PERMISSIONS.BK_KASUS_ACCESS);
@@ -32,38 +68,45 @@ export async function POST(request: Request) {
       );
     }
 
-    if (file.size > MAX_FILE_SIZE_BYTES) {
+    if (file.size <= 0 || file.size > MAX_FILE_SIZE_BYTES) {
       return NextResponse.json(
-        { error: 'Ukuran gambar maksimal 1,5 MB per file.' },
+        { error: 'Ukuran gambar harus lebih dari 0 byte dan maksimal 1,5 MB per file.' },
         { status: 400 }
       );
     }
 
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
+    const detectedMime = detectImageMagicMime(buffer);
+    if (!detectedMime) {
+      return NextResponse.json(
+        { error: 'Isi berkas bukan gambar PNG, JPG, atau WEBP yang valid.' },
+        { status: 400 }
+      );
+    }
+
     const mimeToExt: Record<string, string> = {
       'image/jpeg': 'jpg',
-      'image/jpg': 'jpg',
       'image/png': 'png',
       'image/webp': 'webp',
     };
-    const safeExt = mimeToExt[file.type] || 'jpg';
+    const safeExt = mimeToExt[detectedMime] || 'jpg';
     const safeCategory = category.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'bk';
     const userId = guard.session.userId;
-    const randomSuffix = Math.random().toString(36).slice(2, 8);
+    const randomSuffix = randomBytes(4).toString('hex');
     const fileName = `${safeCategory.toLowerCase()}-${userId.slice(0, 8)}-${Date.now()}-${randomSuffix}.${safeExt}`;
 
     if (isR2Configured()) {
       const uploaded = await uploadBufferToR2({
         folder: 'bk-evidence',
         fileName,
-        contentType: file.type,
+        contentType: detectedMime,
         body: buffer,
       });
       return NextResponse.json({
         url: uploaded.publicUrl,
         name: file.name,
-        mimeType: file.type,
+        mimeType: detectedMime,
         size: file.size,
       });
     }
@@ -80,7 +123,7 @@ export async function POST(request: Request) {
       const { error: uploadErr } = await supabase.storage
         .from(bucketName)
         .upload(objectKey, buffer, {
-          contentType: file.type,
+          contentType: detectedMime,
           upsert: true,
         });
 
@@ -89,7 +132,7 @@ export async function POST(request: Request) {
         return NextResponse.json({
           url: pub.publicUrl,
           name: file.name,
-          mimeType: file.type,
+          mimeType: detectedMime,
           size: file.size,
         });
       }
@@ -98,9 +141,9 @@ export async function POST(request: Request) {
     // Fallback data URL karena batas ukuran <= 1.5 MB
     const base64 = buffer.toString('base64');
     return NextResponse.json({
-      url: `data:${file.type};base64,${base64}`,
+      url: `data:${detectedMime};base64,${base64}`,
       name: file.name,
-      mimeType: file.type,
+      mimeType: detectedMime,
       size: file.size,
     });
   } catch (err) {

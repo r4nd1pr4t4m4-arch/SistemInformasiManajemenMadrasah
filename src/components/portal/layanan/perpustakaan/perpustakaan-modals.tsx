@@ -1,8 +1,9 @@
 'use client';
 
-import type { Dispatch, FormEvent, SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import { Crown, Loader2, Save, Trash2, X } from 'lucide-react';
 import { FlipbookReader } from '@/components/elibrary/flipbook-reader';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import type { BookFormat, BookFormState, BookRow, DeleteTarget } from './types';
 
 interface PerpustakaanModalsProps {
@@ -34,12 +35,41 @@ export function PerpustakaanModals({
   readingBook,
   onCloseReader,
 }: PerpustakaanModalsProps) {
+  const editModalRef = useRef<HTMLDivElement | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+
+  const isEditOpen = Boolean(canManage && editingBook);
+  const isDeleteOpen = Boolean(canManage && deleteTarget);
+
+  useFocusTrap(editModalRef, isEditOpen);
+  useFocusTrap(deleteModalRef, isDeleteOpen);
+
+  useEffect(() => {
+    if (!isEditOpen && !isDeleteOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (isDeleteOpen && !submittingAction) {
+        onCloseDeleteModal();
+      } else if (isEditOpen && submittingAction !== 'UPDATE_BOOK') {
+        onCloseEditBook();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDeleteOpen, isEditOpen, onCloseDeleteModal, onCloseEditBook, submittingAction]);
+
   return (
     <>
       {/* Modal Edit Buku */}
-      {canManage && editingBook && (
+      {isEditOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-book-modal-title"
@@ -48,11 +78,13 @@ export function PerpustakaanModals({
           }}
         >
           <div
+            ref={editModalRef}
+            tabIndex={-1}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90dvh] overflow-y-auto"
+            className="my-auto bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90dvh] overflow-y-auto focus:outline-none"
           >
             <div className="flex items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h2 id="edit-book-modal-title" className="text-base font-bold text-slate-900">
                   Edit Koleksi Buku / E-Book
                 </h2>
@@ -65,7 +97,7 @@ export function PerpustakaanModals({
                 disabled={submittingAction === 'UPDATE_BOOK'}
                 onClick={onCloseEditBook}
                 aria-label="Tutup modal edit buku"
-                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition disabled:opacity-50 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -264,19 +296,19 @@ export function PerpustakaanModals({
                 <span>Tandai sebagai Buku Premium (Butuh Izin Admin)</span>
               </label>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/80">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-slate-200/80">
                 <button
                   type="button"
                   disabled={submittingAction === 'UPDATE_BOOK'}
                   onClick={onCloseEditBook}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={Boolean(submittingAction)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-60"
+                  className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-60"
                 >
                   {submittingAction === 'UPDATE_BOOK' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -292,31 +324,34 @@ export function PerpustakaanModals({
       )}
 
       {/* Modal Konfirmasi Hapus Buku (Satuan / Batch) */}
-      {canManage && deleteTarget && (
+      {isDeleteOpen && deleteTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
-          role="dialog"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
+          role="alertdialog"
           aria-modal="true"
           aria-labelledby="delete-book-modal-title"
+          aria-describedby="delete-book-modal-desc"
           onClick={() => {
             if (!submittingAction) onCloseDeleteModal();
           }}
         >
           <div
+            ref={deleteModalRef}
+            tabIndex={-1}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
+            className="my-auto bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90dvh] overflow-y-auto focus:outline-none"
           >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
                 <Trash2 className="w-5 h-5" />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <h2 id="delete-book-modal-title" className="text-base font-bold text-slate-900">
                   {deleteTarget.mode === 'single'
                     ? 'Hapus Koleksi Buku?'
                     : `Hapus ${deleteTarget.ids.length} Buku Terpilih?`}
                 </h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
+                <p id="delete-book-modal-desc" className="text-xs text-slate-600 leading-relaxed break-words">
                   {deleteTarget.mode === 'single' ? (
                     <>
                       Buku <strong>{deleteTarget.book.title}</strong> akan dihapus permanen dari
@@ -333,12 +368,12 @@ export function PerpustakaanModals({
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/80">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-slate-200/80">
               <button
                 type="button"
                 disabled={Boolean(submittingAction)}
                 onClick={onCloseDeleteModal}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition disabled:opacity-50"
               >
                 Batal
               </button>
@@ -346,7 +381,7 @@ export function PerpustakaanModals({
                 type="button"
                 disabled={Boolean(submittingAction)}
                 onClick={onConfirmDeleteBook}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition disabled:opacity-60"
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition disabled:opacity-60"
               >
                 {(submittingAction === 'DELETE_BOOK' ||
                   submittingAction === 'DELETE_BOOKS_BATCH') && (

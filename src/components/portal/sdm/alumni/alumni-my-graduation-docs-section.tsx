@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Download,
@@ -52,36 +52,56 @@ function formatFileSize(bytes: number | null | undefined): string {
 export function AlumniMyGraduationDocsSection({
   isAlumniRole,
   refreshKey = 0,
+  onAuthError,
 }: {
   isAlumniRole: boolean;
   refreshKey?: number;
+  onAuthError?: (status: 401 | 403) => void;
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<MyGraduationDocsResponse | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const loadMyDocs = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/layanan/alumni/documents', { cache: 'no-store' });
-      const json = await res.json();
+      const res = await fetch('/api/layanan/alumni/documents', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
+      if (res.status === 401) {
+        onAuthError?.(401);
+        setError('Sesi Anda telah berakhir. Silakan masuk kembali.');
+        return;
+      }
       if (!res.ok) {
         throw new Error(json.error || 'Gagal memuat dokumen kelulusan.');
       }
       setData(json as MyGraduationDocsResponse);
     } catch (e) {
-      setError((e as Error).message);
+      if (controller.signal.aborted) return;
+      setError(e instanceof Error ? e.message : 'Gagal memuat dokumen kelulusan.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, []);
+  }, [onAuthError]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadMyDocs();
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [loadMyDocs, refreshKey]);
 
   // Untuk staf/admin yang bukan alumni dan tidak tertaut data lulusan, jangan tampilkan blok ini

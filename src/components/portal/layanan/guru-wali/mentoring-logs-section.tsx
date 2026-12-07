@@ -46,8 +46,9 @@ export function MentoringLogsSection({ logs, hasFormsColumn }: MentoringLogsSect
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
+            aria-pressed={aspectFilter === 'ALL'}
             onClick={() => setAspectFilter('ALL')}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+            className={`min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
               aspectFilter === 'ALL'
                 ? 'bg-slate-900 text-white'
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -60,8 +61,9 @@ export function MentoringLogsSection({ logs, hasFormsColumn }: MentoringLogsSect
               <button
                 key={key}
                 type="button"
+                aria-pressed={aspectFilter === key}
                 onClick={() => setAspectFilter(key)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                className={`min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
                   aspectFilter === key
                     ? 'bg-slate-900 text-white'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'

@@ -34,8 +34,17 @@ const CreateLetterRequestSchema = z.object({
     .optional()
     .nullable()
     .or(z.literal('')),
-  attachment_url: z.string().trim().optional().nullable(),
-  attachment_name: z.string().trim().optional().nullable(),
+  attachment_url: z
+    .string()
+    .trim()
+    .max(2000)
+    .refine(
+      (val) => !val || /^https?:\/\//i.test(val) || val.startsWith('/'),
+      'Tautan lampiran permohonan tidak valid.'
+    )
+    .optional()
+    .nullable(),
+  attachment_name: z.string().trim().max(200).optional().nullable(),
 });
 
 const ReviewLetterRequestSchema = z.object({
@@ -356,6 +365,12 @@ export async function PATCH(request: Request) {
 
     if (findErr || !existingReq) {
       return NextResponse.json({ error: 'Data permohonan surat tidak ditemukan.' }, { status: 404 });
+    }
+    if (existingReq.status === 'DISETUJUI' && parsed.data.action !== 'DISETUJUI') {
+      return NextResponse.json(
+        { error: 'Permohonan yang sudah disetujui dan diterbitkan surat resminya tidak dapat diubah statusnya.' },
+        { status: 409 }
+      );
     }
 
     let issuedLetterId: string | null = existingReq.issued_letter_id || null;

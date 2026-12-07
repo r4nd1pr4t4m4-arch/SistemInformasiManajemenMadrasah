@@ -899,7 +899,11 @@ export function FlipbookReader({
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               {isAuthError && (
                 <Link
-                  href="/login?next=%2Fe-library"
+                  href={
+                    isPublicMode
+                      ? '/login?next=%2Fe-library'
+                      : '/login?next=%2Fportal%2Flayanan%2Fperpustakaan%2Fkatalog'
+                  }
                   className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
                 >
                   <LogIn className="w-3.5 h-3.5" />

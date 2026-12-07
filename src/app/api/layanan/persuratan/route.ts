@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { recordAuditLog } from '@/lib/security/audit-log';
 
 export const LETTER_CATEGORIES = [
   'SURAT_KETERANGAN_AKTIF',
@@ -40,7 +41,16 @@ const BaseLetterPayloadSchema = z.object({
   student_id: z.string().uuid().optional().nullable().or(z.literal('')),
   teacher_id: z.string().uuid().optional().nullable().or(z.literal('')),
   summary: z.string().trim().optional().nullable(),
-  file_url: z.string().trim().optional().nullable(),
+  file_url: z
+    .string()
+    .trim()
+    .max(2000)
+    .refine(
+      (val) => !val || /^https?:\/\//i.test(val) || val.startsWith('/') || val.startsWith('data:image/'),
+      'Tautan berkas lampiran tidak valid.'
+    )
+    .optional()
+    .nullable(),
   classification_code: z.string().trim().max(40).optional().nullable(),
   priority: LetterPriorityEnum.optional().default('BIASA'),
   status: LetterStatusEnum.optional().default('TERBIT'),
@@ -229,6 +239,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
     }
 
+    await recordAuditLog({
+      session: guard.session,
+      request,
+      module: 'PERSURATAN_TTE',
+      action: 'CREATE_LETTER',
+      entityType: 'letters',
+      entityId: data?.id || null,
+      summary: `Mencatat arsip surat ${parsed.data.direction} "${normalizedNumber}" (${parsed.data.subject.trim()})`,
+    });
+
     return NextResponse.json({ letter: data });
   } catch {
     return NextResponse.json({ error: 'Gagal menyimpan arsip surat.' }, { status: 500 });
@@ -302,7 +322,7 @@ export async function PATCH(request: Request) {
       .update(enrichedUpdate)
       .eq('id', parsed.data.id)
       .select(LETTER_SELECT_QUERY)
-      .single();
+      .maybeSingle();
 
     if (error && isMissingColumnOrCheckError(error)) {
       const fallbackCategory = LEGACY_CATEGORIES.has(parsed.data.category)
@@ -316,7 +336,7 @@ export async function PATCH(request: Request) {
         })
         .eq('id', parsed.data.id)
         .select(LETTER_SELECT_QUERY)
-        .single();
+        .maybeSingle();
       data = fallbackRes.data;
       error = fallbackRes.error;
     }
@@ -324,6 +344,19 @@ export async function PATCH(request: Request) {
     if (error) {
       return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
     }
+    if (!data) {
+      return NextResponse.json({ error: 'Arsip surat tidak ditemukan.' }, { status: 404 });
+    }
+
+    await recordAuditLog({
+      session: guard.session,
+      request,
+      module: 'PERSURATAN_TTE',
+      action: 'UPDATE_LETTER',
+      entityType: 'letters',
+      entityId: parsed.data.id,
+      summary: `Memperbarui arsip surat "${normalizedNumber}" (${parsed.data.subject.trim()})`,
+    });
 
     return NextResponse.json({ letter: data });
   } catch {
@@ -351,11 +384,31 @@ export async function DELETE(request: NextRequest) {
     }
 
     const supabase = createSupabaseAdminClient();
+    const { data: existingLetter } = await supabase
+      .from('letters')
+      .select('id, letter_number, subject')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (!existingLetter) {
+      return NextResponse.json({ error: 'Arsip surat tidak ditemukan.' }, { status: 404 });
+    }
+
     const { error } = await supabase.from('letters').delete().eq('id', id);
 
     if (error) {
       return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
     }
+
+    await recordAuditLog({
+      session: guard.session,
+      request,
+      module: 'PERSURATAN_TTE',
+      action: 'DELETE_LETTER',
+      entityType: 'letters',
+      entityId: id,
+      summary: `Menghapus arsip surat "${existingLetter.letter_number}" (${existingLetter.subject})`,
+    });
 
     return NextResponse.json({ deleted: true, id });
   } catch {

@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';
 
 interface StudentOpt {
   id: string;
@@ -56,11 +58,23 @@ interface ToastState {
 type BkRecordType = 'PELANGGARAN' | 'PRESTASI' | 'KONSULTASI';
 
 function getTodayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+class HttpStatusError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 export default function BkPage() {
-  const { roles, hasPermission } = usePortalSession();
+  const { roles, hasPermission, loading: sessionLoading } = usePortalSession();
   const canManage = hasPermission(PERMISSIONS.BK_MANAGE);
   const isGuruBk = roles.includes('GURU_BK');
   const [loading, setLoading] = useState(true);
@@ -68,8 +82,12 @@ export default function BkPage() {
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [permissionDenied, setPermissionDenied] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
 
   const [students, setStudents] = useState<StudentOpt[]>([]);
   const [records, setRecords] = useState<BkRecordRow[]>([]);
@@ -97,6 +115,14 @@ export default function BkPage() {
   const effectiveRecordType: BkRecordType =
     !isGuruBk && bkForm.record_type === 'KONSULTASI' ? 'PELANGGARAN' : bkForm.record_type;
 
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
@@ -112,57 +138,105 @@ export default function BkPage() {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
+      refreshAbortRef.current?.abort();
     };
   }, []);
 
+  const isDeleteModalOpen = Boolean(canManage && confirmDeleteRecord);
+  useFocusTrap(deleteModalRef, isDeleteModalOpen);
+
   useEffect(() => {
-    if (!confirmDeleteRecord) return;
+    if (!isDeleteModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !deletingId) setConfirmDeleteRecord(null);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmDeleteRecord, deletingId]);
-
-  const fetchBkData = useCallback(async (targetAcademicYearId: string) => {
-    const qs = `?academicYearId=${encodeURIComponent(targetAcademicYearId)}`;
-    const [biRes, bkRes] = await Promise.all([
-      fetch('/api/akademik/buku-induk', { cache: 'no-store' }),
-      fetch(`/api/layanan/bk${qs}`, { cache: 'no-store' }),
-    ]);
-
-    const bi = await biRes.json().catch(() => null);
-    const bk = await bkRes.json().catch(() => null);
-
-    if (!bkRes.ok || !bk) {
-      throw new Error(bk?.error || 'Gagal memuat data Bimbingan Konseling dari server.');
-    }
-    if (!biRes.ok || !bi) {
-      throw new Error(bi?.error || 'Gagal memuat daftar siswa dari server.');
-    }
-
-    return {
-      students: (bi.students || []) as StudentOpt[],
-      records: (bk.records || []) as BkRecordRow[],
-      academicYears: (bk.academicYears || []) as AcademicYearOpt[],
-      activeAcademicYear: (bk.activeAcademicYear || null) as AcademicYearOpt | null,
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [isDeleteModalOpen, deletingId]);
+
+  const fetchBkData = useCallback(
+    async (targetAcademicYearId: string, includeStudents: boolean, signal?: AbortSignal) => {
+      const qs = `?academicYearId=${encodeURIComponent(targetAcademicYearId)}`;
+      const [bkRes, biRes] = await Promise.all([
+        fetch(`/api/layanan/bk${qs}`, { cache: 'no-store', signal }),
+        includeStudents
+          ? fetch('/api/akademik/buku-induk', { cache: 'no-store', signal })
+          : Promise.resolve(null),
+      ]);
+
+      const bk = await bkRes.json().catch(() => null);
+      if (bkRes.status === 401) {
+        throw new HttpStatusError(401, bk?.error || 'Sesi Anda telah berakhir. Silakan masuk kembali.');
+      }
+      if (bkRes.status === 403) {
+        throw new HttpStatusError(
+          403,
+          bk?.error || 'Anda tidak memiliki izin untuk mengakses Bimbingan Konseling.'
+        );
+      }
+      if (!bkRes.ok || !bk) {
+        throw new Error(bk?.error || 'Gagal memuat data Bimbingan Konseling dari server.');
+      }
+
+      let fetchedStudents: StudentOpt[] = [];
+      if (biRes) {
+        const bi = await biRes.json().catch(() => null);
+        if (biRes.status === 401) {
+          throw new HttpStatusError(401, bi?.error || 'Sesi Anda telah berakhir. Silakan masuk kembali.');
+        }
+        if (biRes.ok && bi) {
+          fetchedStudents = (bi.students || []) as StudentOpt[];
+        }
+      }
+
+      return {
+        students: fetchedStudents,
+        records: (bk.records || []) as BkRecordRow[],
+        academicYears: (bk.academicYears || []) as AcademicYearOpt[],
+        activeAcademicYear: (bk.activeAcademicYear || null) as AcademicYearOpt | null,
+      };
+    },
+    []
+  );
 
   const loadData = useCallback(
     async (
       mode: 'initial' | 'refresh' = 'refresh',
       targetYear: string = academicYearFilter
     ) => {
+      refreshAbortRef.current?.abort();
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
+
       if (mode === 'refresh') setRefreshing(true);
       try {
-        const data = await fetchBkData(targetYear);
-        setStudents(data.students);
-        setRecords(data.records);
-        setAcademicYears(data.academicYears);
-        setActiveAcademicYear(data.activeAcademicYear);
-        setLoadError(null);
+        const data = await fetchBkData(targetYear, canManage, controller.signal);
+        if (!controller.signal.aborted) {
+          if (canManage) setStudents(data.students);
+          setRecords(data.records);
+          setAcademicYears(data.academicYears);
+          setActiveAcademicYear(data.activeAcademicYear);
+          setLoadError(null);
+          setPermissionDenied(false);
+        }
       } catch (err) {
+        if (controller.signal.aborted) return;
+        if (err instanceof HttpStatusError) {
+          if (err.status === 401) {
+            setSessionExpired(true);
+            if (mode === 'initial') setLoadError(err.message);
+            return;
+          }
+          if (err.status === 403) {
+            setPermissionDenied(true);
+            return;
+          }
+        }
         const message =
           err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data BK.';
         if (mode === 'initial') {
@@ -171,41 +245,55 @@ export default function BkPage() {
           showToast(message, 'error');
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [academicYearFilter, fetchBkData, showToast]
+    [academicYearFilter, canManage, fetchBkData, showToast]
   );
 
   useEffect(() => {
-    let cancelled = false;
+    if (sessionLoading) return;
+    const controller = new AbortController();
     (async () => {
       try {
-        const data = await fetchBkData(academicYearFilter);
-        if (!cancelled) {
-          setStudents(data.students);
+        const data = await fetchBkData(academicYearFilter, canManage, controller.signal);
+        if (!controller.signal.aborted) {
+          if (canManage) setStudents(data.students);
           setRecords(data.records);
           setAcademicYears(data.academicYears);
           setActiveAcademicYear(data.activeAcademicYear);
           setLoadError(null);
+          setPermissionDenied(false);
         }
       } catch (err) {
-        if (!cancelled) {
-          setLoadError(
-            err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data BK.'
-          );
+        if (controller.signal.aborted) return;
+        if (err instanceof HttpStatusError) {
+          if (err.status === 401) {
+            setSessionExpired(true);
+            setLoadError(err.message);
+            return;
+          }
+          if (err.status === 403) {
+            setPermissionDenied(true);
+            return;
+          }
         }
+        setLoadError(
+          err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data BK.'
+        );
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [academicYearFilter, fetchBkData]);
+  }, [academicYearFilter, canManage, fetchBkData, sessionLoading]);
 
   function resetForm() {
     setEditingRecordId(null);
@@ -221,7 +309,7 @@ export default function BkPage() {
   }
 
   function startEditRecord(r: BkRecordRow) {
-    if (r.is_archived) return;
+    if (!canManage || r.is_archived) return;
     if (r.record_type === 'KONSULTASI' && !isGuruBk) {
       showToast('Hanya Guru BK yang dapat mengedit catatan Konsultasi BK.', 'error');
       return;
@@ -289,6 +377,10 @@ export default function BkPage() {
         ),
       });
       const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       if (!res.ok) {
         showToast(data?.error || 'Gagal menyimpan catatan BK.', 'error');
         return;
@@ -307,7 +399,12 @@ export default function BkPage() {
   }
 
   async function handleConfirmDeleteRecord() {
-    if (!confirmDeleteRecord || deletingId) return;
+    if (!canManage || !confirmDeleteRecord || deletingId) return;
+    if (confirmDeleteRecord.record_type === 'KONSULTASI' && !isGuruBk) {
+      showToast('Hanya Guru BK yang dapat menghapus catatan Konsultasi BK.', 'error');
+      setConfirmDeleteRecord(null);
+      return;
+    }
     setDeletingId(confirmDeleteRecord.id);
     try {
       const res = await fetch(
@@ -315,6 +412,10 @@ export default function BkPage() {
         { method: 'DELETE' }
       );
       const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       if (!res.ok) {
         showToast(data?.error || 'Gagal menghapus catatan BK.', 'error');
         return;
@@ -357,7 +458,8 @@ export default function BkPage() {
     return records.filter((r) => {
       if (typeFilter !== 'ALL' && r.record_type !== typeFilter) return false;
       if (q) {
-        const haystack = `${r.student?.full_name || ''} ${r.title} ${r.description || ''} ${r.incident_date}`.toLowerCase();
+        const haystack =
+          `${r.student?.full_name || ''} ${r.student?.nis || ''} ${r.title} ${r.description || ''} ${r.incident_date}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return true;
@@ -373,26 +475,40 @@ export default function BkPage() {
     );
   }
 
+  if (permissionDenied) {
+    return (
+      <div className="max-w-3xl mx-auto">
+        <PermissionDeniedState
+          title="Akses Bimbingan Konseling Dibatasi"
+          description="Peran akun Anda tidak memiliki izin untuk mengakses halaman Bimbingan Konseling ini."
+        />
+      </div>
+    );
+  }
+
   if (loadError) {
     return (
-      <div className="max-w-3xl mx-auto glass-card rounded-3xl p-8 text-center space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
-          <AlertCircle className="w-6 h-6" />
+      <>
+        <div className="max-w-3xl mx-auto glass-card rounded-3xl p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-base font-bold text-slate-900">Gagal Memuat Bimbingan Konseling</h1>
+            <p className="text-xs text-slate-500">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData('refresh', academicYearFilter)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Muat Ulang
+          </button>
         </div>
-        <div className="space-y-1">
-          <h1 className="text-base font-bold text-slate-900">Gagal Memuat Bimbingan Konseling</h1>
-          <p className="text-xs text-slate-500">{loadError}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadData('refresh', academicYearFilter)}
-          disabled={refreshing}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          Muat Ulang
-        </button>
-      </div>
+        <SessionExpiredModal open={sessionExpired} loginHref="/login?next=/portal/layanan/bk" />
+      </>
     );
   }
 
@@ -409,11 +525,19 @@ export default function BkPage() {
           }`}
         >
           {toast.type === 'error' ? (
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
           ) : (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
           )}
-          <span className="min-w-0 [overflow-wrap:anywhere]">{toast.message}</span>
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{toast.message}</span>
+          <button
+            type="button"
+            onClick={dismissToast}
+            aria-label="Tutup notifikasi"
+            className="shrink-0 p-1 rounded-lg hover:bg-black/5 text-current opacity-70 hover:opacity-100 transition"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -670,8 +794,9 @@ export default function BkPage() {
                 <button
                   key={tab.key}
                   type="button"
+                  aria-pressed={typeFilter === tab.key}
                   onClick={() => setTypeFilter(tab.key)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                  className={`min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
                     typeFilter === tab.key
                       ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -835,7 +960,7 @@ export default function BkPage() {
                             onClick={() => startEditRecord(r)}
                             aria-label={`Edit catatan ${r.title}`}
                             title="Edit catatan BK"
-                            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-700 text-slate-600 transition"
+                            className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white hover:border-emerald-300 hover:text-emerald-700 text-slate-600 transition disabled:opacity-50"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
@@ -845,7 +970,7 @@ export default function BkPage() {
                             onClick={() => setConfirmDeleteRecord(r)}
                             aria-label={`Hapus catatan ${r.title}`}
                             title="Hapus catatan BK"
-                            className="p-1.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-600 transition"
+                            className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-600 transition disabled:opacity-50"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -861,17 +986,22 @@ export default function BkPage() {
       </div>
 
       {/* Modal Konfirmasi Hapus Catatan BK (hanya untuk TA Aktif) */}
-      {confirmDeleteRecord && (
+      {isDeleteModalOpen && confirmDeleteRecord && (
         <div
-          role="dialog"
+          role="alertdialog"
           aria-modal="true"
           aria-labelledby="bk-delete-record-title"
+          aria-describedby="bk-delete-record-desc"
           onClick={(e) => {
             if (e.target === e.currentTarget && !deletingId) setConfirmDeleteRecord(null);
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
         >
-          <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+          <div
+            ref={deleteModalRef}
+            tabIndex={-1}
+            className="my-auto bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 focus:outline-none"
+          >
             <div className="flex items-start justify-between gap-2">
               <h2 id="bk-delete-record-title" className="text-base font-bold text-slate-900">
                 Hapus Catatan BK?
@@ -881,12 +1011,15 @@ export default function BkPage() {
                 disabled={Boolean(deletingId)}
                 onClick={() => setConfirmDeleteRecord(null)}
                 aria-label="Tutup modal"
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 disabled:opacity-40"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 disabled:opacity-40 transition shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed [overflow-wrap:anywhere]">
+            <p
+              id="bk-delete-record-desc"
+              className="text-xs text-slate-600 leading-relaxed [overflow-wrap:anywhere]"
+            >
               Catatan <strong>&ldquo;{confirmDeleteRecord.title}&rdquo;</strong> untuk{' '}
               <strong>{confirmDeleteRecord.student?.full_name || 'Siswa'}</strong> akan dihapus
               permanen.
@@ -896,7 +1029,7 @@ export default function BkPage() {
                 type="button"
                 disabled={Boolean(deletingId)}
                 onClick={() => setConfirmDeleteRecord(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40 transition"
               >
                 Batal
               </button>
@@ -904,7 +1037,7 @@ export default function BkPage() {
                 type="button"
                 disabled={Boolean(deletingId)}
                 onClick={() => void handleConfirmDeleteRecord()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50 transition"
               >
                 {deletingId ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -917,6 +1050,8 @@ export default function BkPage() {
           </div>
         </div>
       )}
+
+      <SessionExpiredModal open={sessionExpired} loginHref="/login?next=/portal/layanan/bk" />
     </div>
   );
 }

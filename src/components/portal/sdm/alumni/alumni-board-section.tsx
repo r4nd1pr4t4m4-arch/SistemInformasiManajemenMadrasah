@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Calendar,
   CheckCircle2,
@@ -9,7 +9,9 @@ import {
   Megaphone,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 export interface AlumniBoardPost {
   id: string;
@@ -32,12 +34,36 @@ export const BOARD_CATEGORY_LABELS: Record<AlumniBoardPost['category'], string> 
   INFO_ALUMNI: 'Info Jejaring Alumni',
 };
 
-export function AlumniBoardSection() {
+export function AlumniBoardSection({
+  canSubmitBoard = true,
+  onAuthError,
+}: {
+  canSubmitBoard?: boolean;
+  onAuthError?: (status: 401 | 403) => void;
+} = {}) {
   const [posts, setPosts] = useState<AlumniBoardPost[]>([]);
   const [isStaff, setIsStaff] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AlumniBoardPost | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(deleteModalRef, Boolean(deleteTarget));
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) setDeleteTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [deleteTarget, saving]);
 
   const [form, setForm] = useState({
     title: '',
@@ -85,6 +111,10 @@ export function AlumniBoardSection() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        onAuthError?.(401);
+        return;
+      }
       if (!res.ok) {
         setFeedback({ type: 'err', text: data?.error || 'Gagal mengirim info.' });
       } else {
@@ -112,37 +142,59 @@ export function AlumniBoardSection() {
   async function handleModerate(id: string, status: 'PUBLISHED' | 'ARCHIVED') {
     if (saving) return;
     setSaving(true);
+    setFeedback(null);
     try {
       const res = await fetch('/api/layanan/alumni/board', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, status }),
       });
-      if (res.ok) {
-        setFeedback({
-          type: 'ok',
-          text:
-            status === 'PUBLISHED'
-              ? 'Info alumni disetujui dan langsung tayang di halaman publik.'
-              : 'Info alumni diarsipkan.',
-        });
-        await loadBoard();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        onAuthError?.(401);
+        return;
       }
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data?.error || 'Gagal memperbarui status info.' });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text:
+          status === 'PUBLISHED'
+            ? 'Info alumni disetujui dan langsung tayang di halaman publik.'
+            : 'Info alumni diarsipkan.',
+      });
+      await loadBoard();
+    } catch {
+      setFeedback({ type: 'err', text: 'Gagal terhubung ke server.' });
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleDelete(id: string) {
-    if (saving) return;
+  async function handleConfirmDelete() {
+    if (!deleteTarget || saving) return;
     setSaving(true);
+    setFeedback(null);
     try {
-      const res = await fetch(`/api/layanan/alumni/board?id=${encodeURIComponent(id)}`, {
+      const res = await fetch(`/api/layanan/alumni/board?id=${encodeURIComponent(deleteTarget.id)}`, {
         method: 'DELETE',
       });
-      if (res.ok) {
-        await loadBoard();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        onAuthError?.(401);
+        return;
       }
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data?.error || 'Gagal menghapus info alumni.' });
+        return;
+      }
+      setDeleteTarget(null);
+      setFeedback({ type: 'ok', text: 'Informasi papan alumni berhasil dihapus.' });
+      await loadBoard();
+    } catch {
+      setFeedback({ type: 'err', text: 'Gagal terhubung ke server.' });
     } finally {
       setSaving(false);
     }
@@ -164,74 +216,96 @@ export function AlumniBoardSection() {
 
       {feedback && (
         <div
-          className={`p-3 rounded-xl border text-xs ${
+          role={feedback.type === 'err' ? 'alert' : 'status'}
+          aria-live="polite"
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
             feedback.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}
         >
-          {feedback.text}
+          <span className="min-w-0 break-words">{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Tutup pesan papan info"
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      <form
-        onSubmit={handleSubmit}
-        className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3 text-xs"
-      >
-        <div className="grid sm:grid-cols-2 gap-3">
-          <input
-            required
-            minLength={4}
-            value={form.title}
-            onChange={(e) => setForm({ ...form, title: e.target.value })}
-            placeholder="Judul Info (mis. Beasiswa MAN IC / Reuni Akbar Angkatan 2022)"
-            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-          />
-          <select
-            value={form.category}
-            onChange={(e) =>
-              setForm({ ...form, category: e.target.value as AlumniBoardPost['category'] })
-            }
-            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-          >
-            {Object.entries(BOARD_CATEGORY_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-          <input
-            type="date"
-            value={form.event_date}
-            onChange={(e) => setForm({ ...form, event_date: e.target.value })}
-            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-            title="Tanggal Acara / Batas Pendaftaran (Opsional)"
-          />
-          <input
-            value={form.location_or_url}
-            onChange={(e) => setForm({ ...form, location_or_url: e.target.value })}
-            placeholder="Lokasi acara atau URL pendaftaran (opsional)"
-            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-          />
-        </div>
-        <textarea
-          required
-          minLength={10}
-          rows={2}
-          value={form.content}
-          onChange={(e) => setForm({ ...form, content: e.target.value })}
-          placeholder="Tuliskan detail syarat, jadwal, atau informasi penting..."
-          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-        />
-        <button
-          type="submit"
-          disabled={saving}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold"
+      {(isStaff || canSubmitBoard) && (
+        <form
+          onSubmit={handleSubmit}
+          className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3 text-xs"
         >
-          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-          {isStaff ? 'Terbitkan Info' : 'Ajukan Info ke Kurator'}
-        </button>
-      </form>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <input
+              aria-label="Judul info alumni"
+              required
+              minLength={4}
+              disabled={saving}
+              value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })}
+              placeholder="Judul Info (mis. Beasiswa MAN IC / Reuni Akbar Angkatan 2022)"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white disabled:bg-slate-100"
+            />
+            <select
+              aria-label="Kategori info alumni"
+              disabled={saving}
+              value={form.category}
+              onChange={(e) =>
+                setForm({ ...form, category: e.target.value as AlumniBoardPost['category'] })
+              }
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white disabled:bg-slate-100"
+            >
+              {Object.entries(BOARD_CATEGORY_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+            <input
+              aria-label="Tanggal acara atau batas pendaftaran"
+              type="date"
+              disabled={saving}
+              value={form.event_date}
+              onChange={(e) => setForm({ ...form, event_date: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white disabled:bg-slate-100"
+              title="Tanggal Acara / Batas Pendaftaran (Opsional)"
+            />
+            <input
+              aria-label="Lokasi acara atau URL pendaftaran"
+              disabled={saving}
+              value={form.location_or_url}
+              onChange={(e) => setForm({ ...form, location_or_url: e.target.value })}
+              placeholder="Lokasi acara atau URL pendaftaran (opsional)"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white disabled:bg-slate-100"
+            />
+          </div>
+          <textarea
+            aria-label="Detail informasi alumni"
+            required
+            minLength={10}
+            rows={2}
+            disabled={saving}
+            value={form.content}
+            onChange={(e) => setForm({ ...form, content: e.target.value })}
+            placeholder="Tuliskan detail syarat, jadwal, atau informasi penting..."
+            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white disabled:bg-slate-100"
+          />
+          <button
+            type="submit"
+            disabled={saving}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold transition"
+          >
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+            {isStaff ? 'Terbitkan Info' : 'Ajukan Info ke Kurator'}
+          </button>
+        </form>
+      )}
 
       {loading ? (
         <div className="py-6 text-center text-xs text-slate-400">Memuat papan info alumni...</div>
@@ -321,8 +395,9 @@ export function AlumniBoardSection() {
                     <button
                       type="button"
                       disabled={saving}
-                      onClick={() => void handleDelete(item.id)}
-                      className="p-1 rounded-lg text-rose-600 hover:bg-rose-50"
+                      onClick={() => setDeleteTarget(item)}
+                      aria-label={`Hapus info ${item.title}`}
+                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition"
                       title="Hapus"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -332,6 +407,66 @@ export function AlumniBoardSection() {
               </div>
             </article>
           ))}
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="board-delete-title"
+          aria-describedby="board-delete-desc"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setDeleteTarget(null);
+          }}
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
+        >
+          <div
+            ref={deleteModalRef}
+            tabIndex={-1}
+            className="my-auto bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 focus:outline-none"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h3 id="board-delete-title" className="text-base font-bold text-slate-900">
+                  Hapus Informasi Papan Alumni?
+                </h3>
+                <p
+                  id="board-delete-desc"
+                  className="text-xs text-slate-600 leading-relaxed break-words"
+                >
+                  Informasi <strong>&ldquo;{deleteTarget.title}&rdquo;</strong> akan dihapus
+                  permanen dari papan alumni.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setDeleteTarget(null)}
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition disabled:opacity-40"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleConfirmDelete()}
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition disabled:opacity-50"
+              >
+                {saving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>Ya, Hapus</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

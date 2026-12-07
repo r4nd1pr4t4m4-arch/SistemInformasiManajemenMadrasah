@@ -30,7 +30,9 @@ import {
   X,
 } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { PERMISSIONS } from '@/lib/auth/rbac';
+import { SessionExpiredModal } from '@/components/ui/state-views';
 
 interface EvidenceFileItem {
   url: string;
@@ -204,6 +206,15 @@ function getCounselingTypeLabel(
   return COUNSELING_TYPE_OPTIONS.find((opt) => opt.value === type)?.shortLabel || type;
 }
 
+function isSafeEvidenceUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return (
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('data:image/')
+  );
+}
+
 function parseSafeEvidenceFiles(files: unknown): EvidenceFileItem[] {
   if (!Array.isArray(files)) return [];
   return files.filter(
@@ -211,6 +222,7 @@ function parseSafeEvidenceFiles(files: unknown): EvidenceFileItem[] {
       Boolean(item) &&
       typeof item === 'object' &&
       typeof (item as EvidenceFileItem).url === 'string' &&
+      isSafeEvidenceUrl((item as EvidenceFileItem).url) &&
       typeof (item as EvidenceFileItem).name === 'string'
   );
 }
@@ -242,6 +254,7 @@ export default function BkKasusLanjutanPage() {
   const [tab, setTab] = useState<'POIN' | 'KATALOG' | 'BOOKING' | 'HOMEVISIT'>('POIN');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploadingEvidence, setUploadingEvidence] = useState(false);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
@@ -312,6 +325,13 @@ export default function BkKasusLanjutanPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const completeModalRef = useRef<HTMLDivElement | null>(null);
+  const spModalRef = useRef<HTMLDivElement | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(completeModalRef, Boolean(completeModal));
+  useFocusTrap(spModalRef, Boolean(spModal));
+  useFocusTrap(deleteModalRef, Boolean(deleteTarget));
 
   const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ type, text });
@@ -342,6 +362,12 @@ export default function BkKasusLanjutanPage() {
       const bkData = await bkRes.json().catch(() => ({}));
       const stData = await stRes.json().catch(() => ({}));
       if (controller.signal.aborted) return;
+
+      if (bkRes.status === 401 || stRes.status === 401) {
+        setSessionExpired(true);
+        setLoadError('Sesi Anda telah berakhir. Silakan masuk kembali.');
+        return;
+      }
 
       if (!bkRes.ok) {
         setLoadError(bkData.error || 'Gagal memuat data kasus BK.');
@@ -387,6 +413,8 @@ export default function BkKasusLanjutanPage() {
 
   useEffect(() => {
     if (!spModal && !deleteTarget && !completeModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (spModal && !busy) setSpModal(null);
@@ -394,10 +422,14 @@ export default function BkKasusLanjutanPage() {
       if (completeModal && !busy && !uploadingEvidence) setCompleteModal(null);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [spModal, deleteTarget, completeModal, busy, deletingKey, uploadingEvidence]);
 
   async function postBk(payload: Record<string, unknown>, msg: string) {
+    if (!canAccess || busy) return null;
     setBusy(true);
     try {
       const res = await fetch('/api/layanan/bk', {
@@ -406,11 +438,15 @@ export default function BkKasusLanjutanPage() {
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return null;
+      }
       if (!res.ok) {
         showToast(data.error || 'Gagal memproses permintaan.', 'err');
         return null;
       }
-      showToast(msg);
+      if (msg) showToast(msg);
       await loadAll();
       return data;
     } catch {
@@ -427,7 +463,7 @@ export default function BkKasusLanjutanPage() {
     category: 'BAP_KONSELING' | 'HOME_VISIT',
     onUploaded: (nextFiles: EvidenceFileItem[]) => void
   ) {
-    if (!files || files.length === 0) return;
+    if (!canAccess || uploadingEvidence || !files || files.length === 0) return;
 
     const remainingSlots = MAX_EVIDENCE_FILES - existingFiles.length;
     if (remainingSlots <= 0) {
@@ -473,6 +509,10 @@ export default function BkKasusLanjutanPage() {
           body: fd,
         });
         const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          setSessionExpired(true);
+          break;
+        }
         if (!res.ok || !data.url) {
           showToast(data.error || `Gagal mengunggah "${file.name}".`, 'err');
           break;
@@ -505,29 +545,29 @@ export default function BkKasusLanjutanPage() {
 
   async function handleSubmitSp(e: FormEvent) {
     e.preventDefault();
-    if (!spModal) return;
+    if (!canAccess || !spModal || busy) return;
     const reason = spModal.reason.trim();
-    if (!reason) {
-      showToast('Alasan penerbitan surat wajib diisi.', 'err');
+    if (reason.length < 3) {
+      showToast('Alasan penerbitan surat minimal 3 karakter.', 'err');
       return;
     }
     const { student, level } = spModal;
     const res = await postBk(
       { action: 'ISSUE_SP_LETTER', student_id: student.student_id, letter_level: level, reason },
-      `${level.replace('_', ' ')} berhasil diterbitkan ke E-Office Persuratan & notifikasi keluarga terkirim.`
+      ''
     );
     if (res) {
       setSpModal(null);
-      if (res?.letter?.letter_number) {
-        showToast(
-          `Draf ${level.replace('_', ' ')} (${res.letter.letter_number}) berhasil dibuat di E-Office Persuratan.`
-        );
-      }
+      showToast(
+        res?.letter?.letter_number
+          ? `Draf ${level.replace('_', ' ')} (${res.letter.letter_number}) berhasil diterbitkan ke E-Office Persuratan & notifikasi keluarga terkirim.`
+          : `${level.replace('_', ' ')} berhasil diterbitkan ke E-Office Persuratan & notifikasi keluarga terkirim.`
+      );
     }
   }
 
   async function handleConfirmDelete() {
-    if (!deleteTarget) return;
+    if (!canAccess || !deleteTarget || deletingKey) return;
     setDeletingKey(deleteTarget.id);
     try {
       const res = await fetch(
@@ -537,6 +577,10 @@ export default function BkKasusLanjutanPage() {
         { method: 'DELETE' }
       );
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       if (!res.ok) {
         showToast(data.error || 'Gagal menghapus data.', 'err');
         return;
@@ -559,8 +603,31 @@ export default function BkKasusLanjutanPage() {
 
   async function handleCreateRule(e: FormEvent) {
     e.preventDefault();
+    if (!canAccess || busy) return;
+    const code = ruleForm.code.trim().toUpperCase();
+    const title = ruleForm.title.trim();
+    const points = Math.round(Number(ruleForm.default_points));
+    if (code.length < 2) {
+      showToast('Kode aturan minimal 2 karakter.', 'err');
+      return;
+    }
+    if (title.length < 3) {
+      showToast('Nama tata tertib / prestasi minimal 3 karakter.', 'err');
+      return;
+    }
+    if (!Number.isFinite(points) || points < 1 || points > 200) {
+      showToast('Poin aturan harus antara 1 sampai 200.', 'err');
+      return;
+    }
     const ok = await postBk(
-      { action: 'CREATE_RULE', ...ruleForm },
+      {
+        action: 'CREATE_RULE',
+        code,
+        rule_type: ruleForm.rule_type,
+        title,
+        default_points: points,
+        sanction_hint: ruleForm.sanction_hint.trim() || null,
+      },
       'Aturan poin berhasil ditambahkan.'
     );
     if (ok) {
@@ -754,7 +821,8 @@ export default function BkKasusLanjutanPage() {
     <div className="max-w-6xl mx-auto space-y-6 min-w-0">
       {toast && (
         <div
-          role="status"
+          role={toast.type === 'err' ? 'alert' : 'status'}
+          aria-live="polite"
           className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-2 ${
             toast.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
@@ -959,7 +1027,7 @@ export default function BkKasusLanjutanPage() {
                           type="button"
                           disabled={busy}
                           onClick={() => openSpModal(s, lv)}
-                          className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-800 font-semibold text-[11px] transition"
+                          className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-800 font-semibold text-[11px] transition"
                         >
                           Terbitkan {lv.replace('_', ' ')}
                         </button>
@@ -1034,10 +1102,16 @@ export default function BkKasusLanjutanPage() {
                   type="number"
                   required
                   min={1}
+                  max={200}
+                  disabled={busy}
                   value={ruleForm.default_points}
-                  onChange={(e) =>
-                    setRuleForm({ ...ruleForm, default_points: Number(e.target.value) || 5 })
-                  }
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setRuleForm({
+                      ...ruleForm,
+                      default_points: Number.isFinite(val) ? Math.min(200, Math.max(1, val)) : 5,
+                    });
+                  }}
                   className={`${INPUT_CLASS} font-mono`}
                 />
               </div>
@@ -1097,7 +1171,7 @@ export default function BkKasusLanjutanPage() {
                           })
                         }
                         aria-label={`Hapus aturan ${r.code}`}
-                        className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 shrink-0 transition"
+                        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 shrink-0 transition"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1617,6 +1691,7 @@ export default function BkKasusLanjutanPage() {
                           />
                           <button
                             type="button"
+                            disabled={busy || uploadingEvidence}
                             onClick={() =>
                               setVisitForm((prev) => ({
                                 ...prev,
@@ -1624,7 +1699,7 @@ export default function BkKasusLanjutanPage() {
                               }))
                             }
                             aria-label={`Hapus foto ${file.name}`}
-                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-rose-600 transition"
+                            className="absolute top-1 right-1 w-6 h-6 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-rose-600 disabled:opacity-40 transition"
                           >
                             <X className="w-3 h-3" />
                           </button>
@@ -1793,9 +1868,13 @@ export default function BkKasusLanjutanPage() {
               setCompleteModal(null);
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
-          <div className="bg-white rounded-3xl max-w-xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+          <div
+            ref={completeModalRef}
+            tabIndex={-1}
+            className="my-auto bg-white rounded-3xl max-w-xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 focus:outline-none"
+          >
             <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 shrink-0">
               <div className="min-w-0">
                 <span className="inline-block px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">
@@ -1820,7 +1899,7 @@ export default function BkKasusLanjutanPage() {
                 disabled={busy || uploadingEvidence}
                 onClick={() => setCompleteModal(null)}
                 aria-label="Tutup modal"
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 disabled:opacity-40 shrink-0"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 disabled:opacity-40 shrink-0 transition"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1957,6 +2036,7 @@ export default function BkKasusLanjutanPage() {
                         />
                         <button
                           type="button"
+                          disabled={busy || uploadingEvidence}
                           onClick={() =>
                             setCompleteModal((prev) =>
                               prev
@@ -1968,7 +2048,7 @@ export default function BkKasusLanjutanPage() {
                             )
                           }
                           aria-label={`Hapus bukti ${file.name}`}
-                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-rose-600 transition"
+                          className="absolute top-1 right-1 w-6 h-6 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-rose-600 disabled:opacity-40 transition"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -1983,14 +2063,14 @@ export default function BkKasusLanjutanPage() {
                   type="button"
                   disabled={busy || uploadingEvidence}
                   onClick={() => setCompleteModal(null)}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold disabled:opacity-40"
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold disabled:opacity-40 transition"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={busy || uploadingEvidence}
-                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50"
+                  className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50 transition"
                 >
                   {busy ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2014,9 +2094,13 @@ export default function BkKasusLanjutanPage() {
           onClick={(e) => {
             if (e.target === e.currentTarget && !busy) setSpModal(null);
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
         >
-          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+          <div
+            ref={spModalRef}
+            tabIndex={-1}
+            className="my-auto bg-white rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 focus:outline-none"
+          >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
               <div className="min-w-0">
                 <span className="inline-block px-2.5 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-bold">
@@ -2037,7 +2121,7 @@ export default function BkKasusLanjutanPage() {
                 disabled={busy}
                 onClick={() => setSpModal(null)}
                 aria-label="Tutup modal"
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 disabled:opacity-40 shrink-0"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 disabled:opacity-40 shrink-0 transition"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2051,13 +2135,15 @@ export default function BkKasusLanjutanPage() {
                 <textarea
                   id="bk-sp-reason"
                   required
+                  minLength={3}
+                  disabled={busy}
                   rows={3}
                   value={spModal.reason}
                   onChange={(e) =>
                     setSpModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))
                   }
                   placeholder="Tuliskan alasan penerbitan surat peringatan / panggilan orang tua..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/30 disabled:bg-slate-100"
                 />
               </div>
 
@@ -2066,14 +2152,14 @@ export default function BkKasusLanjutanPage() {
                   type="button"
                   disabled={busy}
                   onClick={() => setSpModal(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40 transition"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+                  className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50 transition"
                 >
                   {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Terbitkan {spModal.level.replace('_', ' ')}
@@ -2087,15 +2173,20 @@ export default function BkKasusLanjutanPage() {
       {/* Modal Konfirmasi Hapus (Aturan / Jadwal Konseling / Home Visit) */}
       {deleteTarget && (
         <div
-          role="dialog"
+          role="alertdialog"
           aria-modal="true"
           aria-labelledby="bk-delete-modal-title"
+          aria-describedby="bk-delete-modal-desc"
           onClick={(e) => {
             if (e.target === e.currentTarget && !deletingKey) setDeleteTarget(null);
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
         >
-          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+          <div
+            ref={deleteModalRef}
+            tabIndex={-1}
+            className="my-auto bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 focus:outline-none"
+          >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
                 <Trash2 className="w-5 h-5" />
@@ -2104,7 +2195,10 @@ export default function BkKasusLanjutanPage() {
                 <h2 id="bk-delete-modal-title" className="text-base font-bold text-slate-900">
                   Hapus {deleteTarget.title}?
                 </h2>
-                <p className="text-xs text-slate-600 leading-relaxed [overflow-wrap:anywhere]">
+                <p
+                  id="bk-delete-modal-desc"
+                  className="text-xs text-slate-600 leading-relaxed [overflow-wrap:anywhere]"
+                >
                   {deleteTarget.subtitle} Tindakan ini tidak dapat dibatalkan.
                 </p>
               </div>
@@ -2114,7 +2208,7 @@ export default function BkKasusLanjutanPage() {
                 type="button"
                 disabled={Boolean(deletingKey)}
                 onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40 transition"
               >
                 Batal
               </button>
@@ -2122,7 +2216,7 @@ export default function BkKasusLanjutanPage() {
                 type="button"
                 disabled={Boolean(deletingKey)}
                 onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50 transition"
               >
                 {deletingKey ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2135,6 +2229,8 @@ export default function BkKasusLanjutanPage() {
           </div>
         </div>
       )}
+
+      <SessionExpiredModal open={sessionExpired} loginHref="/login?next=/portal/layanan/bk/kasus" />
     </div>
   );
 }

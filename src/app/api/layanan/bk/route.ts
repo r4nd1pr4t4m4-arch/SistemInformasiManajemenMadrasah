@@ -43,21 +43,24 @@ const CreateBkSchema = z.object({
   student_id: z.string().uuid(),
   counselor_id: z.string().uuid().optional().nullable(),
   record_type: z.enum(['PELANGGARAN', 'PRESTASI', 'KONSULTASI']),
-  title: z.string().min(2),
-  points: z.number().default(0),
-  incident_date: z.string().optional(),
-  description: z.string().min(3),
-  follow_up: z.string().optional().nullable(),
+  title: z.string().trim().min(2),
+  points: z.number().int().min(-1000).max(1000).default(0),
+  incident_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal kejadian tidak valid.')
+    .optional(),
+  description: z.string().trim().min(3),
+  follow_up: z.string().trim().optional().nullable(),
   is_confidential: z.boolean().default(false),
 });
 
 const UpdateBkSchema = z.object({
   id: z.string().uuid(),
   record_type: z.enum(['PELANGGARAN', 'PRESTASI', 'KONSULTASI']).optional(),
-  title: z.string().min(2).optional(),
-  points: z.number().optional(),
-  description: z.string().min(3).optional(),
-  follow_up: z.string().optional().nullable(),
+  title: z.string().trim().min(2).optional(),
+  points: z.number().int().min(-1000).max(1000).optional(),
+  description: z.string().trim().min(3).optional(),
+  follow_up: z.string().trim().optional().nullable(),
   is_confidential: z.boolean().optional(),
 });
 
@@ -125,6 +128,15 @@ export async function GET(request: Request) {
   );
   if (guard.errorResponse) return guard.errorResponse;
 
+  const upperYearParam = rawAcademicYearId.toUpperCase();
+  if (
+    upperYearParam !== 'ACTIVE' &&
+    upperYearParam !== 'ALL' &&
+    !z.string().uuid().safeParse(rawAcademicYearId).success
+  ) {
+    return NextResponse.json({ error: 'Parameter tahun pelajaran tidak valid.' }, { status: 400 });
+  }
+
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({
       academicYears: [],
@@ -137,6 +149,9 @@ export async function GET(request: Request) {
       studentPointSummary: [],
     });
   }
+
+  const includeKasusData =
+    scope === 'kasus' && hasAnyRole(guard.session, PERMISSIONS.BK_KASUS_ACCESS);
 
   const supabase = createSupabaseAdminClient();
   const [yearsRes, { data, error }, catalogRes, bookingsRes, visitsRes] = await Promise.all([
@@ -153,25 +168,31 @@ export async function GET(request: Request) {
       )
       .order('incident_date', { ascending: false })
       .limit(300),
-    supabase
-      .from('bk_rule_catalog')
-      .select('*, academic_year:academic_years(id, name, semester, is_active)')
-      .order('rule_type')
-      .order('code'),
-    supabase
-      .from('bk_counseling_bookings')
-      .select(
-        '*, student:students(id, full_name, nis), academic_year:academic_years(id, name, semester, is_active)'
-      )
-      .order('preferred_date', { ascending: false })
-      .limit(200),
-    supabase
-      .from('bk_home_visits')
-      .select(
-        '*, student:students(id, full_name, nis), academic_year:academic_years(id, name, semester, is_active)'
-      )
-      .order('visit_date', { ascending: false })
-      .limit(200),
+    includeKasusData
+      ? supabase
+          .from('bk_rule_catalog')
+          .select('*, academic_year:academic_years(id, name, semester, is_active)')
+          .order('rule_type')
+          .order('code')
+      : Promise.resolve({ data: [], error: null }),
+    includeKasusData
+      ? supabase
+          .from('bk_counseling_bookings')
+          .select(
+            '*, student:students(id, full_name, nis), academic_year:academic_years(id, name, semester, is_active)'
+          )
+          .order('preferred_date', { ascending: false })
+          .limit(200)
+      : Promise.resolve({ data: [], error: null }),
+    includeKasusData
+      ? supabase
+          .from('bk_home_visits')
+          .select(
+            '*, student:students(id, full_name, nis), academic_year:academic_years(id, name, semester, is_active)'
+          )
+          .order('visit_date', { ascending: false })
+          .limit(200)
+      : Promise.resolve({ data: [], error: null }),
   ]);
 
   if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
@@ -725,11 +746,14 @@ export async function PATCH(request: Request) {
     }
 
     const nextRecordType = fields.record_type || (existingRec.record_type as string);
-    if (nextRecordType === 'KONSULTASI' && !guard.session.roles.includes('GURU_BK')) {
+    if (
+      (existingRec.record_type === 'KONSULTASI' || nextRecordType === 'KONSULTASI') &&
+      !guard.session.roles.includes('GURU_BK')
+    ) {
       return NextResponse.json(
         {
           error:
-            'Opsi Konsultasi BK hanya dapat dipilih oleh guru dengan tugas tambahan Guru BK.',
+            'Catatan Konsultasi BK hanya dapat diubah oleh guru dengan tugas tambahan Guru BK.',
         },
         { status: 403 }
       );
@@ -766,7 +790,9 @@ export async function DELETE(request: Request) {
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
   }
-  if (!id) return NextResponse.json({ error: 'ID wajib diisi.' }, { status: 400 });
+  if (!id || !z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: 'ID data BK tidak valid.' }, { status: 400 });
+  }
 
   const tableMap: Record<string, string> = {
     rule: 'bk_rule_catalog',
@@ -774,22 +800,40 @@ export async function DELETE(request: Request) {
     home_visit: 'bk_home_visits',
     record: 'bk_records',
   };
-  const table = tableMap[target] || 'bk_records';
+  const table = tableMap[target];
+  if (!table) {
+    return NextResponse.json({ error: 'Target penghapusan BK tidak dikenal.' }, { status: 400 });
+  }
 
   const supabase = createSupabaseAdminClient();
+  const selectCols = target === 'record' ? 'id, academic_year_id, record_type' : 'id, academic_year_id';
   const [{ data: existingRow }, { data: activeYearRow }] = await Promise.all([
-    supabase.from(table).select('id, academic_year_id').eq('id', id).maybeSingle(),
+    supabase.from(table).select(selectCols).eq('id', id).maybeSingle(),
     supabase.from('academic_years').select('id').eq('is_active', true).limit(1).maybeSingle(),
   ]);
   if (!existingRow) {
     return NextResponse.json({ error: 'Data BK tidak ditemukan.' }, { status: 404 });
   }
   const activeYearId = (activeYearRow?.id as string | undefined) || null;
-  if (existingRow.academic_year_id && activeYearId && existingRow.academic_year_id !== activeYearId) {
+  const rowAcademicYearId = (existingRow as { academic_year_id?: string | null }).academic_year_id;
+  if (rowAcademicYearId && activeYearId && rowAcademicYearId !== activeYearId) {
     return NextResponse.json(
       {
         error:
           'Data BK dari tahun pelajaran yang sudah tidak aktif bersifat arsip (hanya lihat) dan tidak dapat dihapus.',
+      },
+      { status: 403 }
+    );
+  }
+  if (
+    target === 'record' &&
+    (existingRow as { record_type?: string | null }).record_type === 'KONSULTASI' &&
+    !guard.session.roles.includes('GURU_BK')
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          'Catatan Konsultasi BK hanya dapat dihapus oleh guru dengan tugas tambahan Guru BK.',
       },
       { status: 403 }
     );

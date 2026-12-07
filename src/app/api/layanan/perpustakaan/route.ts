@@ -6,17 +6,41 @@ import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 
+const SAFE_URL_SCHEMA = z
+  .string()
+  .trim()
+  .refine(
+    (val) => {
+      if (!val) return true;
+      const lower = val.toLowerCase();
+      if (
+        lower.startsWith('javascript:') ||
+        lower.startsWith('data:') ||
+        lower.startsWith('vbscript:')
+      ) {
+        return false;
+      }
+      return (
+        lower.startsWith('https://') ||
+        lower.startsWith('http://') ||
+        val.startsWith('/') ||
+        /^[a-z0-9._/-]+$/i.test(val)
+      );
+    },
+    { message: 'URL tidak valid atau protokol tidak diizinkan.' }
+  );
+
 const AddBookSchema = z.object({
   action: z.literal('ADD_BOOK'),
-  title: z.string().min(2),
-  author: z.string().min(2),
-  isbn: z.string().optional().nullable(),
-  category: z.string().optional().nullable(),
+  title: z.string().trim().min(2),
+  author: z.string().trim().min(2),
+  isbn: z.string().trim().optional().nullable(),
+  category: z.string().trim().optional().nullable(),
   book_format: z.enum(['FISIK', 'EBOOK', 'KEDUANYA']).default('FISIK'),
-  total_copies: z.number().min(1).default(1),
-  ebook_file_url: z.string().optional().nullable(),
-  cover_url: z.string().optional().nullable(),
-  description: z.string().optional().nullable(),
+  total_copies: z.number().int().min(1).max(10000).default(1),
+  ebook_file_url: SAFE_URL_SCHEMA.optional().nullable(),
+  cover_url: SAFE_URL_SCHEMA.optional().nullable(),
+  description: z.string().trim().optional().nullable(),
   is_premium: z.boolean().default(false),
   total_pages: z.number().int().min(1).default(20),
 });
@@ -24,15 +48,15 @@ const AddBookSchema = z.object({
 const UpdateBookSchema = z.object({
   action: z.literal('UPDATE_BOOK'),
   book_id: z.string().uuid(),
-  title: z.string().min(2),
-  author: z.string().min(2),
-  isbn: z.string().optional().nullable(),
-  category: z.string().optional().nullable(),
+  title: z.string().trim().min(2),
+  author: z.string().trim().min(2),
+  isbn: z.string().trim().optional().nullable(),
+  category: z.string().trim().optional().nullable(),
   book_format: z.enum(['FISIK', 'EBOOK', 'KEDUANYA']).default('FISIK'),
-  total_copies: z.number().int().min(1).default(1),
-  ebook_file_url: z.string().optional().nullable(),
-  cover_url: z.string().optional().nullable(),
-  description: z.string().optional().nullable(),
+  total_copies: z.number().int().min(1).max(10000).default(1),
+  ebook_file_url: SAFE_URL_SCHEMA.optional().nullable(),
+  cover_url: SAFE_URL_SCHEMA.optional().nullable(),
+  description: z.string().trim().optional().nullable(),
   is_premium: z.boolean().default(false),
 });
 
@@ -68,23 +92,23 @@ const RevokePremiumAccessSchema = z.object({
 
 const RegisterPublicMemberSchema = z.object({
   action: z.literal('REGISTER_PUBLIC_MEMBER'),
-  full_name: z.string().min(2),
-  phone: z.string().min(6),
-  email: z.string().email().optional().or(z.literal('')),
-  address: z.string().optional().nullable(),
+  full_name: z.string().trim().min(2),
+  phone: z.string().trim().min(6),
+  email: z.string().trim().email().optional().or(z.literal('')),
+  address: z.string().trim().optional().nullable(),
 });
 
 const BorrowBookSchema = z.object({
   action: z.literal('BORROW_BOOK'),
   book_id: z.string().uuid(),
   member_id: z.string().uuid(),
-  due_date: z.string(),
+  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal jatuh tempo tidak valid.'),
 });
 
 const ReturnBookSchema = z.object({
   action: z.literal('RETURN_BOOK'),
   loan_id: z.string().uuid(),
-  fine_amount: z.number().min(0).default(0),
+  fine_amount: z.number().finite().min(0).max(100_000_000).default(0),
 });
 
 export async function GET(request: NextRequest) {
@@ -100,7 +124,24 @@ export async function GET(request: NextRequest) {
   }
 
   const isPublicMode = request.nextUrl.searchParams.get('public') === '1';
-  const [session, supabase] = [await getCurrentUserWithRoles(), createSupabaseAdminClient()];
+  const session = await getCurrentUserWithRoles();
+
+  if (!isPublicMode) {
+    if (!session) {
+      return NextResponse.json(
+        { error: 'Sesi Anda telah berakhir. Silakan masuk kembali.' },
+        { status: 401 }
+      );
+    }
+    if (!hasAnyRole(session, PERMISSIONS.PERPUSTAKAAN_VIEW)) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin untuk mengakses modul perpustakaan.' },
+        { status: 403 }
+      );
+    }
+  }
+
+  const supabase = createSupabaseAdminClient();
 
   const [{ data: rawBooks, error: booksError }, { data: members }, { data: loans }] = await Promise.all([
     supabase.from('library_books').select('*').order('title'),
@@ -279,13 +320,23 @@ export async function POST(request: Request) {
       if (!parsed.success) {
         return NextResponse.json({ error: 'Data buku tidak valid.' }, { status: 400 });
       }
-      const payload = { ...parsed.data } as Record<string, unknown>;
-      delete payload.action;
+      const { action: _action, ...fields } = parsed.data;
+      void _action;
       const { data, error } = await supabase
         .from('library_books')
         .insert({
-          ...payload,
-          available_copies: parsed.data.total_copies,
+          title: fields.title,
+          author: fields.author,
+          isbn: fields.isbn || null,
+          category: fields.category || null,
+          book_format: fields.book_format,
+          total_copies: fields.total_copies,
+          available_copies: fields.total_copies,
+          ebook_file_url: fields.book_format === 'FISIK' ? null : fields.ebook_file_url || null,
+          cover_url: fields.cover_url || null,
+          description: fields.description || null,
+          is_premium: fields.is_premium,
+          total_pages: fields.total_pages,
         })
         .select('*')
         .single();
@@ -406,6 +457,8 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'REGISTER_PUBLIC_MEMBER') {
+      const guard = await requireApiRoles(PERMISSIONS.PERPUSTAKAAN_MANAGE);
+      if (guard.errorResponse) return guard.errorResponse;
       const parsed = RegisterPublicMemberSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json({ error: 'Data anggota umum tidak valid.' }, { status: 400 });
@@ -437,13 +490,31 @@ export async function POST(request: Request) {
       if (!parsed.success) {
         return NextResponse.json({ error: 'Data peminjaman tidak valid.' }, { status: 400 });
       }
-      const { data: book } = await supabase
-        .from('library_books')
-        .select('id, available_copies')
-        .eq('id', parsed.data.book_id)
-        .single();
+      const [{ data: book }, { data: member }] = await Promise.all([
+        supabase
+          .from('library_books')
+          .select('id, book_format, available_copies')
+          .eq('id', parsed.data.book_id)
+          .maybeSingle(),
+        supabase
+          .from('library_members')
+          .select('id')
+          .eq('id', parsed.data.member_id)
+          .maybeSingle(),
+      ]);
 
-      if (!book || book.available_copies < 1) {
+      if (!member) {
+        return NextResponse.json({ error: 'Anggota perpustakaan tidak ditemukan.' }, { status: 404 });
+      }
+
+      if (!book || (book.book_format !== 'FISIK' && book.book_format !== 'KEDUANYA')) {
+        return NextResponse.json(
+          { error: 'Buku yang dipilih bukan koleksi fisik yang dapat dipinjam.' },
+          { status: 400 }
+        );
+      }
+
+      if (book.available_copies < 1) {
         return NextResponse.json({ error: 'Stok buku tidak tersedia.' }, { status: 400 });
       }
 
@@ -516,7 +587,7 @@ export async function POST(request: Request) {
 
       if (retErr || !updatedLoan) {
         return NextResponse.json(
-          { error: retErr?.message || 'Peminjaman sudah dikembalikan sebelumnya.' },
+          { error: retErr ? sanitizeApiError(retErr) : 'Peminjaman sudah dikembalikan sebelumnya.' },
           { status: 409 }
         );
       }

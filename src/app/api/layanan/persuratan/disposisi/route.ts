@@ -4,14 +4,15 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { recordAuditLog } from '@/lib/security/audit-log';
 import { resolveTeacherForProfile } from '@/lib/sdm/sync';
 import { notifyUserDirect } from '@/lib/notifications/event-hooks';
 
 const CreateDispositionSchema = z.object({
   letter_id: z.string().uuid('Surat masuk wajib dipilih.'),
   assigned_to_teacher_id: z.string().uuid('Pejabat / GTK penerima disposisi wajib dipilih.'),
-  instruction: z.string().trim().min(3, 'Instruksi disposisi wajib diisi.'),
-  notes: z.string().trim().optional().nullable(),
+  instruction: z.string().trim().min(3, 'Instruksi disposisi wajib diisi.').max(300, 'Instruksi maksimal 300 karakter.'),
+  notes: z.string().trim().max(1000, 'Catatan disposisi maksimal 1000 karakter.').optional().nullable(),
   priority: z.enum(['BIASA', 'PENTING', 'SEGERA', 'RAHASIA']).optional().default('BIASA'),
   due_date: z
     .string()
@@ -24,7 +25,7 @@ const CreateDispositionSchema = z.object({
 const UpdateDispositionSchema = z.object({
   id: z.string().uuid('ID disposisi tidak valid.'),
   status: z.enum(['DITERUSKAN', 'DIBACA', 'DITINDAKLANJUTI', 'SELESAI']),
-  completion_notes: z.string().trim().optional().nullable(),
+  completion_notes: z.string().trim().max(1000, 'Catatan penyelesaian maksimal 1000 karakter.').optional().nullable(),
 });
 
 const DISPOSITION_SELECT_QUERY =
@@ -114,6 +115,17 @@ export async function POST(request: Request) {
     }
 
     const supabase = createSupabaseAdminClient();
+    const [{ data: letterExists }, { data: teacherExists }] = await Promise.all([
+      supabase.from('letters').select('id').eq('id', parsed.data.letter_id).maybeSingle(),
+      supabase.from('teachers_staff').select('id').eq('id', parsed.data.assigned_to_teacher_id).maybeSingle(),
+    ]);
+    if (!letterExists) {
+      return NextResponse.json({ error: 'Arsip surat tidak ditemukan.' }, { status: 404 });
+    }
+    if (!teacherExists) {
+      return NextResponse.json({ error: 'Data pejabat / GTK penerima disposisi tidak ditemukan.' }, { status: 404 });
+    }
+
     const { data, error } = await supabase
       .from('letter_dispositions')
       .insert({
@@ -271,10 +283,30 @@ export async function DELETE(request: NextRequest) {
   }
 
   const supabase = createSupabaseAdminClient();
+  const { data: existingDisp } = await supabase
+    .from('letter_dispositions')
+    .select('id, instruction')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (!existingDisp) {
+    return NextResponse.json({ error: 'Data disposisi tidak ditemukan.' }, { status: 404 });
+  }
+
   const { error } = await supabase.from('letter_dispositions').delete().eq('id', id);
   if (error) {
     return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
   }
+
+  await recordAuditLog({
+    session,
+    request,
+    module: 'PERSURATAN_TTE',
+    action: 'DELETE_DISPOSITION',
+    entityType: 'letter_dispositions',
+    entityId: id,
+    summary: `Menghapus disposisi surat masuk (${existingDisp.instruction})`,
+  });
 
   return NextResponse.json({ deleted: true, id });
 }

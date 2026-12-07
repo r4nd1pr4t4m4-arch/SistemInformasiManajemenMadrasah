@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';
 import type {
   BookFormat,
   BookFormState,
@@ -23,6 +24,27 @@ import { PerpustakaanModals } from './perpustakaan/perpustakaan-modals';
 
 export type { PerpustakaanSection };
 
+const DEFAULT_EDIT_BOOK_FORM: BookFormState = {
+  title: '',
+  author: '',
+  isbn: '',
+  category: '',
+  book_format: 'KEDUANYA',
+  total_copies: 1,
+  ebook_file_url: '',
+  cover_url: '',
+  description: '',
+  is_premium: false,
+};
+
+class HttpStatusError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSection }) {
   const { hasPermission } = usePortalSession();
   const canManage = hasPermission(PERMISSIONS.PERPUSTAKAAN_MANAGE);
@@ -31,9 +53,12 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [permissionDenied, setPermissionDenied] = useState(false);
   const [submittingAction, setSubmittingAction] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [books, setBooks] = useState<BookRow[]>([]);
@@ -45,19 +70,16 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
   const [selectedBookIds, setSelectedBookIds] = useState<string[]>([]);
   const [readingBook, setReadingBook] = useState<BookRow | null>(null);
   const [editingBook, setEditingBook] = useState<BookRow | null>(null);
-  const [editBookForm, setEditBookForm] = useState<BookFormState>({
-    title: '',
-    author: '',
-    isbn: '',
-    category: '',
-    book_format: 'KEDUANYA',
-    total_copies: 1,
-    ebook_file_url: '',
-    cover_url: '',
-    description: '',
-    is_premium: false,
-  });
+  const [editBookForm, setEditBookForm] = useState<BookFormState>(DEFAULT_EDIT_BOOK_FORM);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     if (toastTimerRef.current) {
@@ -74,12 +96,22 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
+      refreshAbortRef.current?.abort();
     };
   }, []);
 
-  const fetchLibraryData = useCallback(async () => {
-    const res = await fetch('/api/layanan/perpustakaan', { cache: 'no-store' });
+  const fetchLibraryData = useCallback(async (signal?: AbortSignal) => {
+    const res = await fetch('/api/layanan/perpustakaan', {
+      cache: 'no-store',
+      signal,
+    });
     const data = await res.json().catch(() => null);
+    if (res.status === 401) {
+      throw new HttpStatusError(401, data?.error || 'Sesi Anda telah berakhir. Silakan masuk kembali.');
+    }
+    if (res.status === 403) {
+      throw new HttpStatusError(403, data?.error || 'Anda tidak memiliki izin mengakses perpustakaan.');
+    }
     if (!res.ok || !data) {
       throw new Error(data?.error || 'Gagal memuat data perpustakaan dari server.');
     }
@@ -105,17 +137,36 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
       });
       setNowMs(Date.now());
       setLoadError(null);
+      setPermissionDenied(false);
     },
     []
   );
 
   const loadData = useCallback(
     async (mode: 'initial' | 'refresh' = 'refresh') => {
+      refreshAbortRef.current?.abort();
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
+
       if (mode === 'refresh') setRefreshing(true);
       try {
-        const data = await fetchLibraryData();
-        applyLibraryData(data);
+        const data = await fetchLibraryData(controller.signal);
+        if (!controller.signal.aborted) {
+          applyLibraryData(data);
+        }
       } catch (err) {
+        if (controller.signal.aborted) return;
+        if (err instanceof HttpStatusError) {
+          if (err.status === 401) {
+            setSessionExpired(true);
+            if (mode === 'initial') setLoadError(err.message);
+            return;
+          }
+          if (err.status === 403) {
+            setPermissionDenied(true);
+            return;
+          }
+        }
         const message =
           err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat perpustakaan.';
         if (mode === 'initial') {
@@ -124,35 +175,47 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
           showToast(message, 'error');
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [applyLibraryData, fetchLibraryData, showToast]
   );
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
-        const data = await fetchLibraryData();
-        if (!cancelled) {
+        const data = await fetchLibraryData(controller.signal);
+        if (!controller.signal.aborted) {
           applyLibraryData(data);
         }
       } catch (err) {
-        if (!cancelled) {
-          setLoadError(
-            err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat perpustakaan.'
-          );
+        if (controller.signal.aborted) return;
+        if (err instanceof HttpStatusError) {
+          if (err.status === 401) {
+            setSessionExpired(true);
+            setLoadError(err.message);
+            return;
+          }
+          if (err.status === 403) {
+            setPermissionDenied(true);
+            return;
+          }
         }
+        setLoadError(
+          err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat perpustakaan.'
+        );
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [applyLibraryData, fetchLibraryData]);
 
@@ -167,6 +230,10 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return false;
+      }
       if (!res.ok) {
         showToast(data?.error || 'Terjadi kesalahan saat memproses permintaan.', 'error');
         return false;
@@ -183,6 +250,7 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
   }
 
   function openEditBookModal(book: BookRow) {
+    if (!canManage) return;
     setEditingBook(book);
     setEditBookForm({
       title: book.title || '',
@@ -198,6 +266,16 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
       description: book.description || '',
       is_premium: Boolean(book.is_premium),
     });
+  }
+
+  function closeEditBookModal() {
+    setEditingBook(null);
+    setEditBookForm(DEFAULT_EDIT_BOOK_FORM);
+  }
+
+  function handleSetDeleteTarget(target: DeleteTarget | null) {
+    if (target && !canManage) return;
+    setDeleteTarget(target);
   }
 
   async function handleUpdateBook(e: FormEvent) {
@@ -235,7 +313,7 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
       'Data koleksi buku berhasil diperbarui.'
     );
     if (ok) {
-      setEditingBook(null);
+      closeEditBookModal();
     }
   }
 
@@ -271,26 +349,43 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
     );
   }
 
+  if (permissionDenied) {
+    return (
+      <div className="max-w-3xl mx-auto">
+        <PermissionDeniedState
+          title="Akses Perpustakaan Dibatasi"
+          description="Peran akun Anda tidak memiliki izin untuk mengakses halaman perpustakaan ini."
+        />
+      </div>
+    );
+  }
+
   if (loadError) {
     return (
-      <div className="max-w-3xl mx-auto glass-card rounded-3xl p-8 text-center space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
-          <AlertCircle className="w-6 h-6" />
+      <>
+        <div className="max-w-3xl mx-auto glass-card rounded-3xl p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-base font-bold text-slate-900">Gagal Memuat Perpustakaan</h1>
+            <p className="text-xs text-slate-500">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData('refresh')}
+            disabled={refreshing}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Muat Ulang
+          </button>
         </div>
-        <div className="space-y-1">
-          <h1 className="text-base font-bold text-slate-900">Gagal Memuat Perpustakaan</h1>
-          <p className="text-xs text-slate-500">{loadError}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadData('refresh')}
-          disabled={refreshing}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          Muat Ulang
-        </button>
-      </div>
+        <SessionExpiredModal
+          open={sessionExpired}
+          loginHref={`/login?next=/portal/layanan/perpustakaan/${section}`}
+        />
+      </>
     );
   }
 
@@ -306,11 +401,19 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
             }`}
         >
           {toast.type === 'error' ? (
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
           ) : (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
           )}
-          <span className="min-w-0 break-words">{toast.message}</span>
+          <span className="min-w-0 flex-1 break-words">{toast.message}</span>
+          <button
+            type="button"
+            onClick={dismissToast}
+            aria-label="Tutup notifikasi"
+            className="shrink-0 p-1 rounded-lg hover:bg-black/5 text-current opacity-70 hover:opacity-100 transition"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -329,7 +432,7 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
           postLib={postLib}
           showToast={showToast}
           onOpenEditBook={openEditBookModal}
-          onSetDeleteTarget={setDeleteTarget}
+          onSetDeleteTarget={handleSetDeleteTarget}
           onOpenReader={setReadingBook}
         />
       )}
@@ -367,13 +470,18 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
         editingBook={editingBook}
         editBookForm={editBookForm}
         setEditBookForm={setEditBookForm}
-        onCloseEditBook={() => setEditingBook(null)}
+        onCloseEditBook={closeEditBookModal}
         onUpdateBook={(e) => void handleUpdateBook(e)}
         deleteTarget={deleteTarget}
         onCloseDeleteModal={() => setDeleteTarget(null)}
         onConfirmDeleteBook={() => void handleConfirmDeleteBook()}
         readingBook={readingBook}
         onCloseReader={() => setReadingBook(null)}
+      />
+
+      <SessionExpiredModal
+        open={sessionExpired}
+        loginHref={`/login?next=/portal/layanan/perpustakaan/${section}`}
       />
     </div>
   );

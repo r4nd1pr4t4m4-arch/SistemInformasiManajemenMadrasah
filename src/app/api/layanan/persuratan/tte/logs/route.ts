@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
@@ -15,7 +16,12 @@ export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
   const documentId = sp.get('documentId')?.trim();
   const action = sp.get('action')?.trim().toUpperCase();
-  const limit = Math.min(200, Math.max(10, Number(sp.get('limit') || 100)));
+  const rawLimit = Number(sp.get('limit') || 100);
+  const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(10, Math.trunc(rawLimit))) : 100;
+
+  if (documentId && !z.string().uuid().safeParse(documentId).success) {
+    return NextResponse.json({ error: 'ID dokumen TTE tidak valid.' }, { status: 400 });
+  }
 
   let query = supabase
     .from('tte_activity_logs')

@@ -43,6 +43,7 @@ import {
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';
 import { DigitalStudentCard } from '@/components/portal/cards/digital-card-viewer';
 import {
   extractIssuedLetter,
@@ -165,6 +166,8 @@ function createInitialFormState(inst?: InstitutionInfoForLetter | null) {
   };
 }
 
+const TAB_PAGE_SIZE = 15;
+
 export default function PersuratanPage() {
   const { hasPermission } = usePortalSession();
   const canManage = hasPermission(PERMISSIONS.PERSURATAN_MANAGE);
@@ -174,6 +177,8 @@ export default function PersuratanPage() {
   const [archiveViewMode, setArchiveViewMode] = useState<ArchiveViewMode>('CARD');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -183,19 +188,22 @@ export default function PersuratanPage() {
   const [updatingDispositionId, setUpdatingDispositionId] = useState<string | null>(null);
   const [deletingDispositionId, setDeletingDispositionId] = useState<string | null>(null);
 
-  // Filter States — Permohonan & Disposisi & Kartu Pelajar
+  // Filter & Pagination States — Permohonan & Disposisi & Kartu Pelajar
   const [requestStatusFilter, setRequestStatusFilter] = useState<
     'ALL' | 'PENDING' | 'DISETUJUI' | 'DITOLAK'
   >('ALL');
   const [requestSearch, setRequestSearch] = useState('');
+  const [requestPage, setRequestPage] = useState(1);
   const [dispositionStatusFilter, setDispositionStatusFilter] =
     useState<DispositionStatusFilter>('ALL');
   const [dispositionSearch, setDispositionSearch] = useState('');
+  const [dispositionPage, setDispositionPage] = useState(1);
   const [cardStudentSearch, setCardStudentSearch] = useState('');
 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const formSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -204,6 +212,7 @@ export default function PersuratanPage() {
   const composerModalRef = useRef<HTMLDivElement | null>(null);
   const previewModalRef = useRef<HTMLDivElement | null>(null);
   const deleteConfirmModalRef = useRef<HTMLDivElement | null>(null);
+  const deleteDispModalRef = useRef<HTMLDivElement | null>(null);
   const reviewModalRef = useRef<HTMLDivElement | null>(null);
 
   const [students, setStudents] = useState<StudentOpt[]>([]);
@@ -215,6 +224,8 @@ export default function PersuratanPage() {
   const [selectedCardStudentId, setSelectedCardStudentId] = useState('');
   const [previewLetter, setPreviewLetter] = useState<LetterRecord | null>(null);
   const [deleteTargetLetter, setDeleteTargetLetter] = useState<LetterRecord | null>(null);
+  const [deleteTargetDisposition, setDeleteTargetDisposition] =
+    useState<LetterDispositionRow | null>(null);
   const [reviewModal, setReviewModal] = useState<ReviewModalState | null>(null);
 
   // Modal Buat Disposisi Surat Masuk (Fase 4)
@@ -258,12 +269,13 @@ export default function PersuratanPage() {
   const [letterForm, setLetterForm] = useState(() => createInitialFormState(null));
   const isEditing = Boolean(letterForm.id);
 
-  // Focus Traps for Active Modals
-  useFocusTrap(dispositionModalRef, Boolean(dispositionTargetLetter));
+  // Focus Traps for Active Modals (RBAC-guarded)
+  useFocusTrap(dispositionModalRef, Boolean(canReviewRequests && dispositionTargetLetter));
   useFocusTrap(composerModalRef, Boolean(composerLetter));
   useFocusTrap(previewModalRef, Boolean(previewLetter));
-  useFocusTrap(deleteConfirmModalRef, Boolean(deleteTargetLetter));
-  useFocusTrap(reviewModalRef, Boolean(reviewModal));
+  useFocusTrap(deleteConfirmModalRef, Boolean(canManage && deleteTargetLetter));
+  useFocusTrap(deleteDispModalRef, Boolean(canReviewRequests && deleteTargetDisposition));
+  useFocusTrap(reviewModalRef, Boolean(canReviewRequests && reviewModal));
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     if (toastTimerRef.current) {
@@ -280,6 +292,7 @@ export default function PersuratanPage() {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
+      abortRef.current?.abort();
     };
   }, []);
 
@@ -290,6 +303,7 @@ export default function PersuratanPage() {
         composerLetter ||
         previewLetter ||
         deleteTargetLetter ||
+        deleteTargetDisposition ||
         reviewModal
     );
     if (!hasOpenModal) return;
@@ -298,6 +312,8 @@ export default function PersuratanPage() {
       if (e.key !== 'Escape') return;
       if (reviewModal && !reviewingId) {
         setReviewModal(null);
+      } else if (deleteTargetDisposition && !deletingDispositionId) {
+        setDeleteTargetDisposition(null);
       } else if (deleteTargetLetter && !deletingId) {
         setDeleteTargetLetter(null);
       } else if (dispositionTargetLetter && !submittingDisposition) {
@@ -313,7 +329,9 @@ export default function PersuratanPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     composerLetter,
+    deleteTargetDisposition,
     deleteTargetLetter,
+    deletingDispositionId,
     deletingId,
     dispositionTargetLetter,
     generatingOfficialPdf,
@@ -323,13 +341,25 @@ export default function PersuratanPage() {
     submittingDisposition,
   ]);
 
-  const fetchPersuratanData = useCallback(async () => {
+  const fetchPersuratanData = useCallback(async (signal?: AbortSignal) => {
     const [biRes, surRes, reqRes, dispRes] = await Promise.all([
-      fetch('/api/akademik/buku-induk', { cache: 'no-store' }),
-      fetch('/api/layanan/persuratan', { cache: 'no-store' }),
-      fetch('/api/layanan/persuratan/permohonan', { cache: 'no-store' }),
-      fetch('/api/layanan/persuratan/disposisi', { cache: 'no-store' }),
+      fetch('/api/akademik/buku-induk', { cache: 'no-store', signal }),
+      fetch('/api/layanan/persuratan', { cache: 'no-store', signal }),
+      fetch('/api/layanan/persuratan/permohonan', { cache: 'no-store', signal }),
+      fetch('/api/layanan/persuratan/disposisi', { cache: 'no-store', signal }),
     ]);
+
+    if (
+      surRes.status === 401 ||
+      reqRes.status === 401 ||
+      dispRes.status === 401 ||
+      biRes.status === 401
+    ) {
+      return { status: 'SESSION_EXPIRED' as const };
+    }
+    if (surRes.status === 403) {
+      return { status: 'FORBIDDEN' as const };
+    }
 
     const bi = await biRes.json().catch(() => null);
     const sur = await surRes.json().catch(() => null);
@@ -339,13 +369,11 @@ export default function PersuratanPage() {
     if (!surRes.ok || !sur) {
       throw new Error(sur?.error || 'Gagal memuat arsip persuratan dari server.');
     }
-    if (!biRes.ok || !bi) {
-      throw new Error(bi?.error || 'Gagal memuat data warga madrasah dari Buku Induk.');
-    }
 
     return {
-      students: (bi.students || []) as StudentOpt[],
-      teachers: (bi.teachers || []) as TeacherOpt[],
+      status: 'OK' as const,
+      students: (biRes.ok && bi?.students ? bi.students : []) as StudentOpt[],
+      teachers: (biRes.ok && bi?.teachers ? bi.teachers : []) as TeacherOpt[],
       letters: (sur.letters || []) as LetterRecord[],
       letterRequests: (reqData?.requests || []) as LetterRequestRow[],
       dispositions: (dispData?.dispositions || []) as LetterDispositionRow[],
@@ -354,7 +382,8 @@ export default function PersuratanPage() {
   }, []);
 
   const applyFetchedData = useCallback(
-    (data: Awaited<ReturnType<typeof fetchPersuratanData>>) => {
+    (data: Extract<Awaited<ReturnType<typeof fetchPersuratanData>>, { status: 'OK' }>) => {
+      setAccessDenied(false);
       setStudents(data.students);
       setTeachers(data.teachers);
       setLetters(data.letters);
@@ -374,11 +403,25 @@ export default function PersuratanPage() {
 
   const loadData = useCallback(
     async (mode: 'initial' | 'refresh' = 'refresh') => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       if (mode === 'refresh') setRefreshing(true);
       try {
-        const data = await fetchPersuratanData();
-        applyFetchedData(data);
+        const result = await fetchPersuratanData(controller.signal);
+        if (controller.signal.aborted) return;
+        if (result.status === 'SESSION_EXPIRED') {
+          setSessionExpired(true);
+          return;
+        }
+        if (result.status === 'FORBIDDEN') {
+          setAccessDenied(true);
+          return;
+        }
+        applyFetchedData(result);
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
         const message =
           err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data persuratan.';
         if (mode === 'initial' || loadError) {
@@ -387,35 +430,46 @@ export default function PersuratanPage() {
           showToast(message, 'error');
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [applyFetchedData, fetchPersuratanData, loadError, showToast]
   );
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    abortRef.current = controller;
     (async () => {
       try {
-        const data = await fetchPersuratanData();
-        if (!cancelled) {
-          applyFetchedData(data);
+        const result = await fetchPersuratanData(controller.signal);
+        if (controller.signal.aborted) return;
+        if (result.status === 'SESSION_EXPIRED') {
+          setSessionExpired(true);
+          return;
         }
+        if (result.status === 'FORBIDDEN') {
+          setAccessDenied(true);
+          return;
+        }
+        applyFetchedData(result);
       } catch (err) {
-        if (!cancelled) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
           setLoadError(
             err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data persuratan.'
           );
         }
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [applyFetchedData, fetchPersuratanData]);
 
@@ -626,6 +680,7 @@ export default function PersuratanPage() {
   };
 
   const handleStartEdit = (letter: LetterRecord) => {
+    if (!canManage) return;
     setActiveTab('PERSURATAN');
     setLetterForm({
       id: letter.id,
@@ -661,6 +716,7 @@ export default function PersuratanPage() {
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canManage) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -674,6 +730,10 @@ export default function PersuratanPage() {
         method: 'POST',
         body: formData,
       });
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.fileUrl) {
         showToast(data?.error || 'Gagal mengunggah berkas lampiran surat.', 'error');
@@ -744,6 +804,10 @@ export default function PersuratanPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         showToast(data?.error || 'Gagal menyimpan arsip surat.', 'error');
@@ -774,6 +838,10 @@ export default function PersuratanPage() {
       const res = await fetch(`/api/layanan/persuratan?id=${encodeURIComponent(target.id)}`, {
         method: 'DELETE',
       });
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         showToast(data?.error || 'Gagal menghapus arsip surat.', 'error');
@@ -957,6 +1025,7 @@ export default function PersuratanPage() {
   };
 
   const handleOpenDispositionModal = (letter: LetterRecord) => {
+    if (!canReviewRequests) return;
     setDispositionTargetLetter(enrichLetterRecord(letter));
     setDispositionForm({
       assigned_to_teacher_id: letter.teacher_id || teachers[0]?.id || '',
@@ -969,7 +1038,7 @@ export default function PersuratanPage() {
 
   const handleSubmitDisposition = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dispositionTargetLetter || submittingDisposition) return;
+    if (!canReviewRequests || !dispositionTargetLetter || submittingDisposition) return;
     if (!dispositionForm.assigned_to_teacher_id) {
       showToast('Pilih pejabat / GTK penerima disposisi.', 'error');
       return;
@@ -989,6 +1058,10 @@ export default function PersuratanPage() {
           due_date: dispositionForm.due_date || null,
         }),
       });
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         showToast(data?.error || 'Gagal menyimpan disposisi surat masuk.', 'error');
@@ -1012,7 +1085,7 @@ export default function PersuratanPage() {
     dispId: string,
     nextStatus: 'DIBACA' | 'DITINDAKLANJUTI' | 'SELESAI'
   ) => {
-    if (updatingDispositionId) return;
+    if (!canReviewRequests || updatingDispositionId) return;
     setUpdatingDispositionId(dispId);
     try {
       const res = await fetch('/api/layanan/persuratan/disposisi', {
@@ -1020,6 +1093,10 @@ export default function PersuratanPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: dispId, status: nextStatus }),
       });
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         showToast(data?.error || 'Gagal memperbarui status disposisi.', 'error');
@@ -1042,12 +1119,17 @@ export default function PersuratanPage() {
         `/api/layanan/persuratan/disposisi?id=${encodeURIComponent(disp.id)}`,
         { method: 'DELETE' }
       );
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         showToast(data?.error || 'Gagal menghapus data disposisi.', 'error');
         return;
       }
       setDispositions((prev) => prev.filter((item) => item.id !== disp.id));
+      setDeleteTargetDisposition(null);
       showToast('Disposisi surat masuk berhasil dihapus.', 'success');
     } catch {
       showToast('Gagal menghapus disposisi.', 'error');
@@ -1097,6 +1179,10 @@ export default function PersuratanPage() {
             (action === 'DITOLAK' ? 'Permohonan belum memenuhi syarat administrasi.' : null),
         }),
       });
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         showToast(data?.error || 'Gagal memproses permohonan surat.', 'error');
@@ -1201,6 +1287,20 @@ export default function PersuratanPage() {
     });
   }, [dispositionSearch, dispositionStatusFilter, dispositions]);
 
+  const requestTotalPages = Math.max(1, Math.ceil(filteredRequests.length / TAB_PAGE_SIZE));
+  const safeRequestPage = Math.min(requestPage, requestTotalPages);
+  const paginatedRequests = useMemo(() => {
+    const start = (safeRequestPage - 1) * TAB_PAGE_SIZE;
+    return filteredRequests.slice(start, start + TAB_PAGE_SIZE);
+  }, [filteredRequests, safeRequestPage]);
+
+  const dispositionTotalPages = Math.max(1, Math.ceil(filteredDispositions.length / TAB_PAGE_SIZE));
+  const safeDispositionPage = Math.min(dispositionPage, dispositionTotalPages);
+  const paginatedDispositions = useMemo(() => {
+    const start = (safeDispositionPage - 1) * TAB_PAGE_SIZE;
+    return filteredDispositions.slice(start, start + TAB_PAGE_SIZE);
+  }, [filteredDispositions, safeDispositionPage]);
+
   const filteredCardStudents = useMemo(() => {
     const q = cardStudentSearch.trim().toLowerCase();
     if (!q) return students;
@@ -1235,53 +1335,81 @@ export default function PersuratanPage() {
     datePreset !== 'ALL' ||
     linkFilter !== 'ALL';
 
+  if (accessDenied) {
+    return (
+      <>
+        <PermissionDeniedState
+          title="Akses Layanan Persuratan Dibatasi"
+          description="Peran akun Anda tidak memiliki izin untuk membuka modul E-Office Persuratan."
+        />
+        <SessionExpiredModal
+          open={sessionExpired}
+          loginHref="/login?next=/portal/layanan/persuratan"
+        />
+      </>
+    );
+  }
+
   if (loading) {
     return (
-      <div
-        role="status"
-        aria-live="polite"
-        className="max-w-7xl mx-auto glass-card rounded-3xl p-8 sm:p-12 text-center space-y-4 border border-slate-200/80"
-      >
-        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center mx-auto shadow-md">
-          <Loader2 className="w-5 h-5 animate-spin" />
+      <>
+        <div
+          role="status"
+          aria-live="polite"
+          className="max-w-7xl mx-auto glass-card rounded-3xl p-8 sm:p-12 text-center space-y-4 border border-slate-200/80"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center mx-auto shadow-md">
+            <Loader2 className="w-5 h-5 animate-spin" />
+          </div>
+          <div className="space-y-1 max-w-md mx-auto">
+            <p className="text-sm sm:text-base font-bold text-slate-900">
+              Memuat Layanan E-Office Persuratan
+            </p>
+            <p className="text-xs text-slate-500">
+              Menyiapkan Buku Agenda Arsip Digital, Antrean Permohonan, Disposisi, dan Kartu
+              Pelajar...
+            </p>
+          </div>
         </div>
-        <div className="space-y-1 max-w-md mx-auto">
-          <p className="text-sm sm:text-base font-bold text-slate-900">
-            Memuat Layanan E-Office Persuratan
-          </p>
-          <p className="text-xs text-slate-500">
-            Menyiapkan Buku Agenda Arsip Digital, Antrean Permohonan, Disposisi, dan Kartu Pelajar...
-          </p>
-        </div>
-      </div>
+        <SessionExpiredModal
+          open={sessionExpired}
+          loginHref="/login?next=/portal/layanan/persuratan"
+        />
+      </>
     );
   }
 
   if (loadError) {
     return (
-      <div
-        role="alert"
-        className="max-w-2xl mx-auto glass-card rounded-3xl p-7 sm:p-10 text-center space-y-4 border border-rose-200/80"
-      >
-        <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
-          <AlertCircle className="w-6 h-6" />
-        </div>
-        <div className="space-y-1">
-          <h1 className="text-base sm:text-lg font-bold text-slate-900">
-            Gagal Memuat Layanan Persuratan
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 break-words">{loadError}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadData('refresh')}
-          disabled={refreshing}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition disabled:opacity-60"
+      <>
+        <div
+          role="alert"
+          className="max-w-2xl mx-auto glass-card rounded-3xl p-7 sm:p-10 text-center space-y-4 border border-rose-200/80"
         >
-          <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-          <span>{refreshing ? 'Memuat Ulang...' : 'Coba Muat Ulang'}</span>
-        </button>
-      </div>
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-base sm:text-lg font-bold text-slate-900">
+              Gagal Memuat Layanan Persuratan
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 break-words">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData('refresh')}
+            disabled={refreshing}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>{refreshing ? 'Memuat Ulang...' : 'Coba Muat Ulang'}</span>
+          </button>
+        </div>
+        <SessionExpiredModal
+          open={sessionExpired}
+          loginHref="/login?next=/portal/layanan/persuratan"
+        />
+      </>
     );
   }
 
@@ -1346,6 +1474,7 @@ export default function PersuratanPage() {
             <Link
               href="/persuratan-publik"
               target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
               title="Buka halaman Drop-Box Surat Masuk Eksternal & Papan Edaran Publik"
             >
@@ -1610,7 +1739,7 @@ export default function PersuratanPage() {
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter status permohonan">
               {(
                 [
                   { key: 'ALL', label: `Semua (${letterRequests.length})` },
@@ -1622,8 +1751,12 @@ export default function PersuratanPage() {
                 <button
                   key={tab.key}
                   type="button"
-                  onClick={() => setRequestStatusFilter(tab.key)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                  aria-pressed={requestStatusFilter === tab.key}
+                  onClick={() => {
+                    setRequestStatusFilter(tab.key);
+                    setRequestPage(1);
+                  }}
+                  className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
                     requestStatusFilter === tab.key
                       ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -1645,10 +1778,26 @@ export default function PersuratanPage() {
               id="request-search"
               type="search"
               value={requestSearch}
-              onChange={(e) => setRequestSearch(e.target.value)}
+              onChange={(e) => {
+                setRequestSearch(e.target.value);
+                setRequestPage(1);
+              }}
               placeholder="Cari nomor tiket permohonan, nama pemohon, perihal, siswa/GTK, atau nomor surat terbit..."
-              className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-9 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
             />
+            {requestSearch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRequestSearch('');
+                  setRequestPage(1);
+                }}
+                aria-label="Hapus pencarian permohonan"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {filteredRequests.length === 0 ? (
@@ -1671,7 +1820,7 @@ export default function PersuratanPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredRequests.map((req) => {
+              {paginatedRequests.map((req) => {
                 const rawIssued = extractIssuedLetter(req);
                 const issued = rawIssued ? enrichLetterRecord(rawIssued) : null;
                 const isProcessing = reviewingId === req.id;
@@ -1843,6 +1992,35 @@ export default function PersuratanPage() {
                   </div>
                 );
               })}
+              {requestTotalPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200/70 text-xs">
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    Halaman <span className="font-semibold text-slate-800">{safeRequestPage}</span>{' '}
+                    dari <span className="font-semibold text-slate-800">{requestTotalPages}</span> (
+                    {filteredRequests.length} permohonan)
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeRequestPage <= 1}
+                      onClick={() => setRequestPage((p) => Math.max(1, p - 1))}
+                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Sebelumnya</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeRequestPage >= requestTotalPages}
+                      onClick={() => setRequestPage((p) => Math.min(requestTotalPages, p + 1))}
+                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                    >
+                      <span>Berikutnya</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1865,7 +2043,7 @@ export default function PersuratanPage() {
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter status disposisi">
               {(
                 [
                   { key: 'ALL', label: `Semua (${dispositions.length})` },
@@ -1877,8 +2055,12 @@ export default function PersuratanPage() {
                 <button
                   key={tab.key}
                   type="button"
-                  onClick={() => setDispositionStatusFilter(tab.key)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                  aria-pressed={dispositionStatusFilter === tab.key}
+                  onClick={() => {
+                    setDispositionStatusFilter(tab.key);
+                    setDispositionPage(1);
+                  }}
+                  className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
                     dispositionStatusFilter === tab.key
                       ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -1900,10 +2082,26 @@ export default function PersuratanPage() {
               id="disposition-search"
               type="search"
               value={dispositionSearch}
-              onChange={(e) => setDispositionSearch(e.target.value)}
+              onChange={(e) => {
+                setDispositionSearch(e.target.value);
+                setDispositionPage(1);
+              }}
               placeholder="Cari nomor surat masuk, perihal, penerima GTK, instruksi, atau laporan tindak lanjut..."
-              className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white pl-9 pr-9 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
             />
+            {dispositionSearch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDispositionSearch('');
+                  setDispositionPage(1);
+                }}
+                aria-label="Hapus pencarian disposisi"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {filteredDispositions.length === 0 ? (
@@ -1933,7 +2131,7 @@ export default function PersuratanPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredDispositions.map((d) => {
+              {paginatedDispositions.map((d) => {
                 const letterObj = Array.isArray(d.letter) ? d.letter[0] : d.letter;
                 const assigneeObj = Array.isArray(d.assignee) ? d.assignee[0] : d.assignee;
                 const isUpdatingThis = updatingDispositionId === d.id;
@@ -2057,8 +2255,8 @@ export default function PersuratanPage() {
                           <button
                             type="button"
                             disabled={isDeletingThis}
-                            onClick={() => void handleDeleteDispositionAdmin(d)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold disabled:opacity-50"
+                            onClick={() => setDeleteTargetDisposition(d)}
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold disabled:opacity-50"
                             title="Hapus catatan disposisi ini"
                           >
                             {isDeletingThis ? (
@@ -2074,6 +2272,38 @@ export default function PersuratanPage() {
                   </div>
                 );
               })}
+              {dispositionTotalPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200/70 text-xs">
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    Halaman{' '}
+                    <span className="font-semibold text-slate-800">{safeDispositionPage}</span> dari{' '}
+                    <span className="font-semibold text-slate-800">{dispositionTotalPages}</span> (
+                    {filteredDispositions.length} disposisi)
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeDispositionPage <= 1}
+                      onClick={() => setDispositionPage((p) => Math.max(1, p - 1))}
+                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Sebelumnya</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeDispositionPage >= dispositionTotalPages}
+                      onClick={() =>
+                        setDispositionPage((p) => Math.min(dispositionTotalPages, p + 1))
+                      }
+                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                    >
+                      <span>Berikutnya</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -3272,21 +3502,22 @@ export default function PersuratanPage() {
       {/* =====================================================================
        * MODAL 1: KONFIRMASI HAPUS ARSIP SURAT (PENGGANTI window.confirm)
        * ===================================================================== */}
-      {deleteTargetLetter && (
+      {canManage && deleteTargetLetter && (
         <div
-          role="dialog"
+          role="alertdialog"
           aria-modal="true"
           aria-labelledby="modal-delete-letter-title"
+          aria-describedby="modal-delete-letter-desc"
           onClick={(e) => {
             if (e.target === e.currentTarget && !deletingId) {
               setDeleteTargetLetter(null);
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={deleteConfirmModalRef}
-            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
+            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 my-auto"
           >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -3299,7 +3530,10 @@ export default function PersuratanPage() {
                 >
                   Hapus Arsip Surat Secara Permanen?
                 </h3>
-                <p className="text-xs text-slate-600 leading-relaxed break-words">
+                <p
+                  id="modal-delete-letter-desc"
+                  className="text-xs text-slate-600 leading-relaxed break-words"
+                >
                   Anda akan menghapus arsip surat{' '}
                   <strong className="font-mono text-slate-900">
                     {deleteTargetLetter.letter_number}
@@ -3314,7 +3548,7 @@ export default function PersuratanPage() {
                 type="button"
                 disabled={Boolean(deletingId)}
                 onClick={() => setDeleteTargetLetter(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition disabled:opacity-50"
               >
                 Batal
               </button>
@@ -3322,7 +3556,7 @@ export default function PersuratanPage() {
                 type="button"
                 disabled={Boolean(deletingId)}
                 onClick={() => void confirmDeleteLetter()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition disabled:opacity-50"
               >
                 {deletingId ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3339,7 +3573,7 @@ export default function PersuratanPage() {
       {/* =====================================================================
        * MODAL 2: VERIFIKASI / PERSETUJUAN PERMOHONAN WARGA (PENGGANTI window.prompt)
        * ===================================================================== */}
-      {reviewModal && (
+      {canReviewRequests && reviewModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -3349,7 +3583,7 @@ export default function PersuratanPage() {
               setReviewModal(null);
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={reviewModalRef}
@@ -3479,7 +3713,7 @@ export default function PersuratanPage() {
       {/* =====================================================================
        * MODAL 3: BUAT DISPOSISI SURAT MASUK (FASE 4)
        * ===================================================================== */}
-      {dispositionTargetLetter && (
+      {canReviewRequests && dispositionTargetLetter && (
         <div
           role="dialog"
           aria-modal="true"
@@ -3489,7 +3723,7 @@ export default function PersuratanPage() {
               setDispositionTargetLetter(null);
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={dispositionModalRef}
@@ -3694,11 +3928,11 @@ export default function PersuratanPage() {
               setComposerLetter(null);
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={composerModalRef}
-            className="bg-white rounded-3xl max-w-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
+            className="bg-white rounded-3xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 my-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
               <div className="min-w-0">
@@ -3930,11 +4164,11 @@ export default function PersuratanPage() {
               setPreviewLetter(null);
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={previewModalRef}
-            className="bg-white rounded-3xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4"
+            className="bg-white rounded-3xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 my-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
               <div className="min-w-0">
@@ -4125,6 +4359,79 @@ export default function PersuratanPage() {
           </div>
         </div>
       )}
+
+      {/* =====================================================================
+       * MODAL 6: KONFIRMASI HAPUS DISPOSISI SURAT MASUK
+       * ===================================================================== */}
+      {canReviewRequests && deleteTargetDisposition && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="modal-delete-disp-title"
+          aria-describedby="modal-delete-disp-desc"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingDispositionId) {
+              setDeleteTargetDisposition(null);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
+        >
+          <div
+            ref={deleteDispModalRef}
+            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 my-auto"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h3 id="modal-delete-disp-title" className="text-base font-bold text-slate-900">
+                  Hapus Catatan Disposisi?
+                </h3>
+                <p
+                  id="modal-delete-disp-desc"
+                  className="text-xs text-slate-600 leading-relaxed break-words"
+                >
+                  Anda akan menghapus disposisi instruksi{' '}
+                  <strong className="text-slate-900">
+                    &ldquo;{deleteTargetDisposition.instruction}&rdquo;
+                  </strong>
+                  . Tindakan ini permanen dan tercatat di Audit Log.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={Boolean(deletingDispositionId)}
+                onClick={() => setDeleteTargetDisposition(null)}
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingDispositionId)}
+                onClick={() => void handleDeleteDispositionAdmin(deleteTargetDisposition)}
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition disabled:opacity-50"
+              >
+                {deletingDispositionId ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>Ya, Hapus Disposisi</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <SessionExpiredModal
+        open={sessionExpired}
+        loginHref="/login?next=/portal/layanan/persuratan"
+      />
     </div>
   );
 }

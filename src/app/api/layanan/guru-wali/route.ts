@@ -35,8 +35,11 @@ const AssignSchema = z.object({
 const LogSchema = z.object({
   action: z.literal('ADD_MENTORING_LOG'),
   assignment_id: z.string().uuid(),
-  mentoring_date: z.string().optional(),
-  topic: z.string().min(2),
+  mentoring_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal bimbingan tidak valid.')
+    .optional(),
+  topic: z.string().trim().min(2),
   aspect: z
     .enum([
       'AKADEMIK',
@@ -47,8 +50,8 @@ const LogSchema = z.object({
       'LAINNYA',
     ])
     .default('AKADEMIK'),
-  notes: z.string().min(3),
-  recommendation: z.string().optional().nullable(),
+  notes: z.string().trim().min(3),
+  recommendation: z.string().trim().optional().nullable(),
 });
 
 const AddHafalanItemSchema = z.object({
@@ -84,30 +87,37 @@ export async function GET() {
   }
 
   const supabase = createSupabaseAdminClient();
-  const [{ data: assignments }, { data: logs }, { data: hafalanItems }, { data: enrollments }] =
-    await Promise.all([
-      supabase
-        .from('guru_wali_assignments')
-        .select('*, teacher:teachers_staff(id, full_name), student:students(id, full_name, nis)'),
-      supabase
-        .from('guru_wali_mentoring_logs')
-        .select(
-          '*, assignment:guru_wali_assignments(teacher:teachers_staff(full_name), student:students(full_name))'
-        )
-        .order('mentoring_date', { ascending: false })
-        .limit(100),
-      supabase
-        .from('guru_wali_hafalan_items')
-        .select('id, title, category, sort_order, is_active, created_at')
-        .eq('is_active', true)
-        .order('sort_order', { ascending: true })
-        .order('title', { ascending: true }),
-      supabase
-        .from('student_enrollments')
-        .select('student_id, classroom:classrooms(name), academic_year:academic_years(is_active)')
-        .order('created_at', { ascending: false })
-        .limit(1000),
-    ]);
+  const [
+    { data: assignments, error: assignErr },
+    { data: logs, error: logsErr },
+    { data: hafalanItems },
+    { data: enrollments },
+  ] = await Promise.all([
+    supabase
+      .from('guru_wali_assignments')
+      .select('*, teacher:teachers_staff(id, full_name), student:students(id, full_name, nis)'),
+    supabase
+      .from('guru_wali_mentoring_logs')
+      .select(
+        '*, assignment:guru_wali_assignments(teacher:teachers_staff(full_name), student:students(full_name))'
+      )
+      .order('mentoring_date', { ascending: false })
+      .limit(100),
+    supabase
+      .from('guru_wali_hafalan_items')
+      .select('id, title, category, sort_order, is_active, created_at')
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true })
+      .order('title', { ascending: true }),
+    supabase
+      .from('student_enrollments')
+      .select('student_id, classroom:classrooms(name), academic_year:academic_years(is_active)')
+      .order('created_at', { ascending: false })
+      .limit(1000),
+  ]);
+
+  if (assignErr) return NextResponse.json({ error: sanitizeApiError(assignErr) }, { status: 500 });
+  if (logsErr) return NextResponse.json({ error: sanitizeApiError(logsErr) }, { status: 500 });
 
   const studentClassMap = new Map<string, string>();
   for (const enr of enrollments || []) {
@@ -259,6 +269,19 @@ export async function POST(request: Request) {
 
       const isAdminActor = hasAnyRole(guard.session, ['SUPERADMIN', 'OPERATOR']);
       const myTeacherId = guard.session.teacherAssignments?.teacherId;
+      const { data: assignRow } = await supabase
+        .from('guru_wali_assignments')
+        .select('id, teacher_id, student_id')
+        .eq('id', parsed.data.assignment_id)
+        .maybeSingle();
+
+      if (!assignRow) {
+        return NextResponse.json(
+          { error: 'Data penugasan Guru Wali tidak ditemukan.' },
+          { status: 404 }
+        );
+      }
+
       if (!isAdminActor) {
         if (!myTeacherId) {
           return NextResponse.json(
@@ -266,38 +289,30 @@ export async function POST(request: Request) {
             { status: 403 }
           );
         }
-        const { data: assignRow } = await supabase
-          .from('guru_wali_assignments')
-          .select('teacher_id')
-          .eq('id', parsed.data.assignment_id)
-          .maybeSingle();
-        if (!assignRow || assignRow.teacher_id !== myTeacherId) {
+        if (assignRow.teacher_id !== myTeacherId) {
           return NextResponse.json(
             { error: 'Anda hanya dapat mencatat bimbingan untuk siswa binaan Anda sendiri.' },
             { status: 403 }
           );
         }
       }
-      const payload = { ...parsed.data } as Record<string, unknown>;
-      delete payload.action;
       const wibToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
       const { data, error } = await supabase
         .from('guru_wali_mentoring_logs')
         .insert({
-          ...payload,
+          assignment_id: parsed.data.assignment_id,
           mentoring_date: parsed.data.mentoring_date || wibToday,
+          topic: parsed.data.topic,
+          aspect: parsed.data.aspect,
+          notes: parsed.data.notes,
+          recommendation: parsed.data.recommendation || null,
         })
         .select('*')
         .single();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-      const { data: assignTarget } = await supabase
-        .from('guru_wali_assignments')
-        .select('student_id')
-        .eq('id', parsed.data.assignment_id)
-        .maybeSingle();
-      if (assignTarget?.student_id) {
+      if (assignRow.student_id) {
         await notifyStudentFamilyEvent({
-          studentId: assignTarget.student_id,
+          studentId: assignRow.student_id,
           categoryKey: 'GURU_WALI_HAFALAN',
           title: 'Catatan Baru Guru Wali & Hafalan',
           body: `Guru Wali menambahkan catatan bimbingan/hafalan untuk {studentName}.`,

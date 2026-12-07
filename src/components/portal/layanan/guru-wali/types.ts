@@ -56,7 +56,11 @@ export const ASPECT_LABELS: Record<MentoringAspect, string> = {
 };
 
 export function getTodayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
 }
 
 export function getAspectLabel(aspect?: string | null): string {

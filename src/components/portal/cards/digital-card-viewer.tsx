@@ -449,16 +449,28 @@ export function DigitalLibraryCard({
   }, [institutionProp]);
 
   useEffect(() => {
+    let cancelled = false;
     const payload = buildVerificationUrl({
       ref: member.member_code,
       type: 'KARTU_PERPUSTAKAAN',
     });
     QRCode.toDataURL(payload, { width: 180, margin: 1 })
-      .then(setQrDataUrl)
-      .catch(() => setQrDataUrl(''));
+      .then((url) => {
+        if (!cancelled) {
+          setQrDataUrl(url);
+          setDownloadError(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [member.id, member.member_code]);
 
   async function handleDownload(side: 'front' | 'back' | 'both') {
+    if (downloading) return;
     if (!canDownloadCard) {
       setDownloadError(
         'Unduhan ditolak: Pengguna belum memiliki foto profil yang disetujui Admin. Silakan unggah foto profil di halaman Profil Akun dan tunggu persetujuan Admin terlebih dahulu.'

@@ -17,7 +17,7 @@ export function MenteeDirectorySection({
 
   const groupedMenteeDirectory = useMemo(() => {
     const q = directorySearch.trim().toLowerCase();
-    const map = new Map<string, { teacherName: string; students: AssignmentRow[] }>();
+    const map = new Map<string, { key: string; teacherName: string; students: AssignmentRow[] }>();
     for (const a of menteeDirectory) {
       const teacherName = a.teacher?.full_name || 'Guru Wali';
       const studentName = a.student?.full_name || 'Siswa';
@@ -29,7 +29,7 @@ export function MenteeDirectorySection({
       }
       const key = a.teacher_id || teacherName;
       if (!map.has(key)) {
-        map.set(key, { teacherName, students: [] });
+        map.set(key, { key, teacherName, students: [] });
       }
       map.get(key)!.students.push(a);
     }
@@ -95,7 +95,7 @@ export function MenteeDirectorySection({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {groupedMenteeDirectory.map((group) => (
             <div
-              key={group.teacherName}
+              key={group.key}
               className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-3 min-w-0 shadow-xs"
             >
               <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">

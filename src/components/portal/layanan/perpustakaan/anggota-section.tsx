@@ -65,7 +65,8 @@ export function AnggotaSection({
       if (memberFilter === 'AUTO' && !m.is_auto_registered) return false;
       if (memberFilter === 'UMUM' && m.is_auto_registered) return false;
       if (q) {
-        const haystack = `${m.full_name} ${m.member_code} ${m.member_type} ${m.phone || ''}`.toLowerCase();
+        const haystack =
+          `${m.full_name} ${m.member_code} ${m.member_type} ${m.phone || ''} ${m.email || ''}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return true;
@@ -84,6 +85,10 @@ export function AnggotaSection({
     }
     if (phone.length < 6) {
       showToast('Nomor HP / WhatsApp minimal 6 karakter.', 'error');
+      return;
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showToast('Format alamat email tidak valid.', 'error');
       return;
     }
     const ok = await postLib(
@@ -268,8 +273,9 @@ export function AnggotaSection({
                   <button
                     key={tab.key}
                     type="button"
+                    aria-pressed={memberFilter === tab.key}
                     onClick={() => setMemberFilter(tab.key)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${memberFilter === tab.key
+                    className={`min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${memberFilter === tab.key
                       ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                       }`}
@@ -323,6 +329,7 @@ export function AnggotaSection({
                     <button
                       key={m.id}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => setSelectedMemberId(m.id)}
                       className={`w-full text-left modular-card rounded-xl p-3 flex items-center justify-between gap-2.5 text-xs transition border ${isSelected
                         ? 'border-sky-500 bg-sky-50/70 ring-1 ring-sky-300'
@@ -394,7 +401,7 @@ export function AnggotaSection({
               </div>
             )}
           </div>
-          <div className="max-w-xl">
+          <div className="max-w-xl w-full overflow-x-auto">
             <DigitalLibraryCard member={selectedMember} />
           </div>
         </div>

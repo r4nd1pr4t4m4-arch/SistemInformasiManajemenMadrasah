@@ -72,6 +72,8 @@ export function KatalogSection({
   const [bookFilter, setBookFilter] = useState<BookFilter>('ALL');
   const [showAddBookForm, setShowAddBookForm] = useState(true);
   const [showGrantForm, setShowGrantForm] = useState(true);
+  const [togglingBookId, setTogglingBookId] = useState<string | null>(null);
+  const [revokingGrantId, setRevokingGrantId] = useState<string | null>(null);
 
   const [bookForm, setBookForm] = useState<BookFormState>({
     title: '',
@@ -117,7 +119,7 @@ export function KatalogSection({
         return false;
       }
       if (q) {
-        const haystack = `${b.title} ${b.author} ${b.category || ''}`.toLowerCase();
+        const haystack = `${b.title} ${b.author} ${b.category || ''} ${b.isbn || ''}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return true;
@@ -173,7 +175,8 @@ export function KatalogSection({
         author,
         isbn: bookForm.isbn.trim() || null,
         category: bookForm.category.trim() || null,
-        ebook_file_url: bookForm.ebook_file_url.trim() || null,
+        ebook_file_url:
+          bookForm.book_format === 'FISIK' ? null : bookForm.ebook_file_url.trim() || null,
         cover_url: bookForm.cover_url.trim() || null,
         description: bookForm.description.trim() || null,
         total_copies: copies,
@@ -220,7 +223,7 @@ export function KatalogSection({
       'Izin baca buku premium berhasil diberikan.'
     );
     if (ok) {
-      setGrantForm((prev) => ({ ...prev, notes: '' }));
+      setGrantForm((prev) => ({ ...prev, user_id: '', notes: '' }));
     }
   }
 
@@ -531,8 +534,9 @@ export function KatalogSection({
                 <button
                   key={tab.key}
                   type="button"
+                  aria-pressed={bookFilter === tab.key}
                   onClick={() => setBookFilter(tab.key)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${bookFilter === tab.key
+                  className={`min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${bookFilter === tab.key
                     ? 'bg-slate-900 text-white'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                     }`}
@@ -765,24 +769,34 @@ export function KatalogSection({
                         {canManage && isEbook && (
                           <button
                             type="button"
-                            aria-busy={submittingAction === 'TOGGLE_BOOK_PREMIUM' || undefined}
-                            disabled={Boolean(submittingAction)}
-                            onClick={() =>
-                              void postLib(
-                                {
-                                  action: 'TOGGLE_BOOK_PREMIUM',
-                                  book_id: b.id,
-                                  is_premium: !b.is_premium,
-                                },
-                                b.is_premium
-                                  ? 'Status buku premium dinonaktifkan.'
-                                  : 'Buku ditandai sebagai Buku Premium.'
-                              )
+                            aria-busy={
+                              (submittingAction === 'TOGGLE_BOOK_PREMIUM' &&
+                                togglingBookId === b.id) ||
+                              undefined
                             }
+                            disabled={Boolean(submittingAction)}
+                            onClick={async () => {
+                              setTogglingBookId(b.id);
+                              try {
+                                await postLib(
+                                  {
+                                    action: 'TOGGLE_BOOK_PREMIUM',
+                                    book_id: b.id,
+                                    is_premium: !b.is_premium,
+                                  },
+                                  b.is_premium
+                                    ? 'Status buku premium dinonaktifkan.'
+                                    : 'Buku ditandai sebagai Buku Premium.'
+                                );
+                              } finally {
+                                setTogglingBookId(null);
+                              }
+                            }}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[11px] transition disabled:opacity-60"
                             title={b.is_premium ? 'Hapus status premium' : 'Tandai sebagai buku premium'}
                           >
-                            {submittingAction === 'TOGGLE_BOOK_PREMIUM' ? (
+                            {submittingAction === 'TOGGLE_BOOK_PREMIUM' &&
+                            togglingBookId === b.id ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
                             ) : (
                               <Crown className="w-3 h-3" />
@@ -873,6 +887,14 @@ export function KatalogSection({
               )}
             </button>
           </div>
+
+          {showGrantForm && premiumBooks.length === 0 && (
+            <div className="rounded-2xl bg-amber-50/80 border border-amber-200/80 px-3.5 py-2.5 text-[11px] text-amber-800">
+              Belum ada koleksi bertanda <strong>Buku Premium</strong>. Tandai salah satu E-Book
+              dengan tombol <strong>Set Premium</strong> di katalog terlebih dahulu untuk
+              memberikan izin baca berdurasi.
+            </div>
+          )}
 
           {showGrantForm && (
             <form
@@ -1008,7 +1030,11 @@ export function KatalogSection({
             </form>
           )}
 
-          {grants.length > 0 && (
+          {grants.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-5 text-center text-xs text-slate-500">
+              Belum ada riwayat izin baca buku premium yang diberikan.
+            </div>
+          ) : (
             <>
               {/* Mobile cards */}
               <div className="md:hidden space-y-2.5">
@@ -1047,17 +1073,27 @@ export function KatalogSection({
                       {active && (
                         <button
                           type="button"
-                          aria-busy={submittingAction === 'REVOKE_PREMIUM_ACCESS' || undefined}
-                          disabled={Boolean(submittingAction)}
-                          onClick={() =>
-                            void postLib(
-                              { action: 'REVOKE_PREMIUM_ACCESS', grant_id: g.id },
-                              'Izin baca buku premium berhasil dicabut.'
-                            )
+                          aria-busy={
+                            (submittingAction === 'REVOKE_PREMIUM_ACCESS' &&
+                              revokingGrantId === g.id) ||
+                            undefined
                           }
-                          className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-rose-600 bg-rose-50 hover:bg-rose-100 font-semibold text-[11px] transition disabled:opacity-60"
+                          disabled={Boolean(submittingAction)}
+                          onClick={async () => {
+                            setRevokingGrantId(g.id);
+                            try {
+                              await postLib(
+                                { action: 'REVOKE_PREMIUM_ACCESS', grant_id: g.id },
+                                'Izin baca buku premium berhasil dicabut.'
+                              );
+                            } finally {
+                              setRevokingGrantId(null);
+                            }
+                          }}
+                          className="w-full min-h-[38px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-rose-600 bg-rose-50 hover:bg-rose-100 font-semibold text-[11px] transition disabled:opacity-60"
                         >
-                          {submittingAction === 'REVOKE_PREMIUM_ACCESS' ? (
+                          {submittingAction === 'REVOKE_PREMIUM_ACCESS' &&
+                          revokingGrantId === g.id ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
                             <XCircle className="w-3.5 h-3.5" />
@@ -1117,17 +1153,27 @@ export function KatalogSection({
                             {active && (
                               <button
                                 type="button"
-                                aria-busy={submittingAction === 'REVOKE_PREMIUM_ACCESS' || undefined}
-                                disabled={Boolean(submittingAction)}
-                                onClick={() =>
-                                  void postLib(
-                                    { action: 'REVOKE_PREMIUM_ACCESS', grant_id: g.id },
-                                    'Izin baca buku premium berhasil dicabut.'
-                                  )
+                                aria-busy={
+                                  (submittingAction === 'REVOKE_PREMIUM_ACCESS' &&
+                                    revokingGrantId === g.id) ||
+                                  undefined
                                 }
+                                disabled={Boolean(submittingAction)}
+                                onClick={async () => {
+                                  setRevokingGrantId(g.id);
+                                  try {
+                                    await postLib(
+                                      { action: 'REVOKE_PREMIUM_ACCESS', grant_id: g.id },
+                                      'Izin baca buku premium berhasil dicabut.'
+                                    );
+                                  } finally {
+                                    setRevokingGrantId(null);
+                                  }
+                                }}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-600 hover:bg-rose-50 font-semibold text-[11px] disabled:opacity-60"
                               >
-                                {submittingAction === 'REVOKE_PREMIUM_ACCESS' ? (
+                                {submittingAction === 'REVOKE_PREMIUM_ACCESS' &&
+                                revokingGrantId === g.id ? (
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                 ) : (
                                   <XCircle className="w-3.5 h-3.5" />

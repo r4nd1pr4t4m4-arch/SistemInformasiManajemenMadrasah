@@ -69,6 +69,17 @@ export async function GET(request: Request) {
   }
 
   const supabase = createSupabaseAdminClient();
+  const isStaffViewer = hasAnyRole(guard.session, [...STAFF_MANAGERS, 'KEPALA_LEMBAGA']);
+  if (!isStaffViewer) {
+    const allowed = await canModifyTracer(supabase, guard.session, tracerId);
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin melihat riwayat profil alumni ini.' },
+        { status: 403 }
+      );
+    }
+  }
+
   const { data, error } = await supabase
     .from('alumni_histories')
     .select('*')

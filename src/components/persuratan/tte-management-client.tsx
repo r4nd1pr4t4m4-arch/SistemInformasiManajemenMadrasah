@@ -53,6 +53,8 @@ import {
   type TteStatus,
 } from '@/lib/domain/tte';
 import type { AppRole } from '@/types/database';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';
 import { TtePdfPlacer } from './tte-pdf-placer';
 
 interface TteDocumentSignerRow {
@@ -264,6 +266,8 @@ export function TteManagementClient() {
   const [activeTab, setActiveTab] = useState<'queue' | 'create' | 'logs'>('queue');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [documents, setDocuments] = useState<TteDocumentRow[]>([]);
@@ -349,24 +353,66 @@ export function TteManagementClient() {
   const [loadingAuditDocLogs, setLoadingAuditDocLogs] = useState(false);
   const [auditDocError, setAuditDocError] = useState<string | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const approveModalRef = useRef<HTMLFormElement | null>(null);
+  const rejectModalRef = useRef<HTMLFormElement | null>(null);
+  const revokeModalRef = useRef<HTMLFormElement | null>(null);
+  const passphraseModalRef = useRef<HTMLFormElement | null>(null);
+  const auditModalRef = useRef<HTMLDivElement | null>(null);
 
   // Toggle visibility loading
   const [togglingVisibilityId, setTogglingVisibilityId] = useState<string | null>(null);
 
+  const canManagePassphrase = canUserManageTtePassphrase(userRoles);
+
+  useFocusTrap(approveModalRef, Boolean(approveTarget));
+  useFocusTrap(rejectModalRef, Boolean(rejectTarget));
+  useFocusTrap(revokeModalRef, Boolean(revokeTarget));
+  useFocusTrap(passphraseModalRef, Boolean(canManagePassphrase && passphraseModalOpen));
+  useFocusTrap(auditModalRef, Boolean(auditDocTarget));
+
   const isAnyModalOpen = Boolean(
-    approveTarget || rejectTarget || revokeTarget || passphraseModalOpen || auditDocTarget
+    approveTarget ||
+      rejectTarget ||
+      revokeTarget ||
+      (canManagePassphrase && passphraseModalOpen) ||
+      auditDocTarget
   );
   const isModalBusy = approving || rejecting || revoking || savingPassphrase;
 
-  const closeAllModals = useCallback(() => {
-    if (isModalBusy) return;
-    setApproveTarget(null);
-    setRejectTarget(null);
-    setRevokeTarget(null);
-    setPassphraseModalOpen(false);
-    setAuditDocTarget(null);
-    auditAbortRef.current?.abort();
-  }, [isModalBusy]);
+  const closeAllModals = useCallback(
+    (force = false) => {
+      if (!force && isModalBusy) return;
+      setApproveTarget(null);
+      setApproveCredential('');
+      setApproveNotes('');
+      setApproveModalError(null);
+      setOtpNotice(null);
+      setRejectTarget(null);
+      setRejectReason('');
+      setRejectModalError(null);
+      setRevokeTarget(null);
+      setRevokeReason('');
+      setRevokeModalError(null);
+      setPassphraseModalOpen(false);
+      setCurrentPassword('');
+      setNewPassphrase('');
+      setConfirmPassphrase('');
+      setPassphraseModalError(null);
+      setAuditDocTarget(null);
+      auditAbortRef.current?.abort();
+    },
+    [isModalBusy]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      refreshAbortRef.current?.abort();
+      auditAbortRef.current?.abort();
+    };
+  }, []);
 
   // Kunci body scroll & dukung tombol Escape saat modal terbuka
   useEffect(() => {
@@ -417,22 +463,42 @@ export function TteManagementClient() {
   );
 
   const refreshData = useCallback(async () => {
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+
     setRefreshing(true);
     try {
-      const res = await fetch('/api/layanan/persuratan/tte', { cache: 'no-store' });
-      const json = await res.json();
+      const res = await fetch('/api/layanan/persuratan/tte', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      if (res.status === 403) {
+        setAccessDenied(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(json.error || 'Gagal memuat data TTE.');
       }
+      setAccessDenied(false);
       applyPayload(json);
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       setBanner({
         type: 'error',
         text: err instanceof Error ? err.message : 'Gagal memuat data TTE.',
       });
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [applyPayload]);
 
@@ -444,11 +510,21 @@ export function TteManagementClient() {
           cache: 'no-store',
           signal: controller.signal,
         });
-        const json = await res.json();
+        if (controller.signal.aborted) return;
+        if (res.status === 401) {
+          setSessionExpired(true);
+          return;
+        }
+        if (res.status === 403) {
+          setAccessDenied(true);
+          return;
+        }
+        const json = await res.json().catch(() => ({}));
         if (controller.signal.aborted) return;
         if (!res.ok) {
           throw new Error(json.error || 'Gagal memuat data TTE.');
         }
+        setAccessDenied(false);
         applyPayload(json);
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -524,7 +600,8 @@ export function TteManagementClient() {
     try {
       await navigator.clipboard.writeText(refCode);
       setCopiedRefCode(refCode);
-      setTimeout(() => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
         setCopiedRefCode((cur) => (cur === refCode ? null : cur));
       }, 1800);
     } catch {
@@ -607,7 +684,6 @@ export function TteManagementClient() {
     return filteredLogs.slice(start, start + LOGS_PER_PAGE);
   }, [filteredLogs, safeLogPage]);
 
-  const canManagePassphrase = canUserManageTtePassphrase(userRoles);
   const hasActiveDocFilters =
     statusFilter !== 'ALL' || scopeFilter !== 'ALL' || searchQuery.trim().length > 0;
 
@@ -617,6 +693,7 @@ export function TteManagementClient() {
 
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRequest) return;
     setBanner(null);
 
     if (selectedOfficials.length === 0 || !primaryOfficial) {
@@ -706,7 +783,11 @@ export function TteManagementClient() {
         method: 'POST',
         body: fd,
       });
-      const json = await res.json();
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(json.error || 'Gagal mengajukan TTE.');
       }
@@ -759,12 +840,17 @@ export function TteManagementClient() {
   };
 
   const handleSendOtp = async () => {
+    if (sendingOtp) return;
     setSendingOtp(true);
     setOtpNotice(null);
     setApproveModalError(null);
     try {
       const res = await fetch('/api/layanan/persuratan/tte/send-otp', { method: 'POST' });
-      const json = await res.json();
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Gagal mengirim OTP.');
       setOtpNotice({
         type: 'success',
@@ -782,7 +868,7 @@ export function TteManagementClient() {
 
   const handleConfirmApprove = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!approveTarget || isApproveFactorUnavailable) return;
+    if (!approveTarget || approving || isApproveFactorUnavailable) return;
     setApproving(true);
     setApproveModalError(null);
 
@@ -798,7 +884,11 @@ export function TteManagementClient() {
           signerId: approveSignerId || null,
         }),
       });
-      const json = await res.json();
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Gagal menyetujui TTE.');
 
       setBanner({
@@ -807,7 +897,7 @@ export function TteManagementClient() {
           ? `Persetujuan pejabat berhasil dicatat (${json.approvedCount}/${json.totalSigners}). Menunggu pejabat lain menyelesaikan persetujuan sebelum PDF final dibubuhi TTE.`
           : `TTE (${approveTarget.reference_code}) berhasil disetujui seluruh pejabat dan dibubuhkan ke dokumen PDF.`,
       });
-      setApproveTarget(null);
+      closeAllModals(true);
       await refreshData();
     } catch (err) {
       setApproveModalError(err instanceof Error ? err.message : 'Gagal menyetujui TTE.');
@@ -818,7 +908,7 @@ export function TteManagementClient() {
 
   const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectTarget) return;
+    if (!rejectTarget || rejecting) return;
     setRejecting(true);
     setRejectModalError(null);
 
@@ -828,15 +918,18 @@ export function TteManagementClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: rejectReason.trim() }),
       });
-      const json = await res.json();
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Gagal menolak pengajuan TTE.');
 
       setBanner({
         type: 'success',
         text: `Pengajuan TTE (${rejectTarget.reference_code}) telah ditolak.`,
       });
-      setRejectTarget(null);
-      setRejectReason('');
+      closeAllModals(true);
       await refreshData();
     } catch (err) {
       setRejectModalError(err instanceof Error ? err.message : 'Gagal menolak pengajuan TTE.');
@@ -847,7 +940,7 @@ export function TteManagementClient() {
 
   const handleConfirmRevoke = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!revokeTarget) return;
+    if (!revokeTarget || revoking) return;
     setRevoking(true);
     setRevokeModalError(null);
 
@@ -857,15 +950,18 @@ export function TteManagementClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: revokeReason.trim() }),
       });
-      const json = await res.json();
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Gagal mencabut TTE.');
 
       setBanner({
         type: 'success',
         text: `TTE (${revokeTarget.reference_code}) berhasil dicabut. Hasil scan QR kini berstatus TIDAK BERLAKU.`,
       });
-      setRevokeTarget(null);
-      setRevokeReason('');
+      closeAllModals(true);
       await refreshData();
     } catch (err) {
       setRevokeModalError(err instanceof Error ? err.message : 'Gagal mencabut TTE.');
@@ -875,6 +971,7 @@ export function TteManagementClient() {
   };
 
   const handleTogglePublicPdf = async (doc: TteDocumentRow) => {
+    if (togglingVisibilityId) return;
     setTogglingVisibilityId(doc.id);
     setBanner(null);
     try {
@@ -886,7 +983,11 @@ export function TteManagementClient() {
           allowPublicPdfDownload: !doc.allow_public_pdf_download,
         }),
       });
-      const json = await res.json();
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Gagal mengubah pengaturan visibilitas.');
       setBanner({
         type: 'success',
@@ -905,6 +1006,7 @@ export function TteManagementClient() {
 
   const handleSavePassphrase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManagePassphrase || savingPassphrase) return;
     setPassphraseModalError(null);
     if (newPassphrase !== confirmPassphrase) {
       setPassphraseModalError('Konfirmasi Passphrase TTE tidak cocok.');
@@ -920,13 +1022,14 @@ export function TteManagementClient() {
           newPassphrase,
         }),
       });
-      const json = await res.json();
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Gagal menyimpan Passphrase TTE.');
       setBanner({ type: 'success', text: json.message || 'Passphrase TTE berhasil disimpan.' });
-      setPassphraseModalOpen(false);
-      setCurrentPassword('');
-      setNewPassphrase('');
-      setConfirmPassphrase('');
+      closeAllModals(true);
       await refreshData();
     } catch (err) {
       setPassphraseModalError(
@@ -951,7 +1054,12 @@ export function TteManagementClient() {
         cache: 'no-store',
         signal: controller.signal,
       });
-      const json = await res.json();
+      if (controller.signal.aborted) return;
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
       if (controller.signal.aborted) return;
       if (!res.ok) {
         throw new Error(json.error || 'Gagal memuat riwayat audit dokumen.');
@@ -974,6 +1082,21 @@ export function TteManagementClient() {
     setStatusFilter((prev) => (prev === nextStatus ? 'ALL' : nextStatus));
     setDocPage(1);
   };
+
+  if (accessDenied) {
+    return (
+      <>
+        <PermissionDeniedState
+          title="Akses Layanan TTE Dibatasi"
+          description="Peran akun Anda tidak memiliki izin untuk mengakses modul Tanda Tangan Elektronik (TTE) QR Code PDF."
+        />
+        <SessionExpiredModal
+          open={sessionExpired}
+          loginHref="/login?next=/portal/layanan/persuratan/tte"
+        />
+      </>
+    );
+  }
 
   return (
     <div className="space-y-5 sm:space-y-6 min-w-0 w-full overflow-x-hidden">
@@ -1015,6 +1138,7 @@ export function TteManagementClient() {
             <Link
               href="/verifikasi"
               target="_blank"
+              rel="noopener noreferrer"
               className="min-h-[38px] inline-flex items-center gap-2 rounded-xl bg-white text-emerald-900 hover:bg-emerald-50 px-3.5 py-2 text-xs font-semibold transition shadow-sm"
             >
               <ShieldCheck className="w-4 h-4 shrink-0" />
@@ -2139,13 +2263,14 @@ export function TteManagementClient() {
           aria-modal="true"
           aria-labelledby="modal-approve-title"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !approving) setApproveTarget(null);
+            if (e.target === e.currentTarget && !approving) closeAllModals();
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <form
+            ref={approveModalRef}
             onSubmit={handleConfirmApprove}
-            className="w-full max-w-lg rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col"
+            className="w-full max-w-lg rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col my-auto"
           >
             <div className="px-5 sm:px-6 py-4 bg-emerald-50 border-b border-emerald-100 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 min-w-0">
@@ -2160,9 +2285,9 @@ export function TteManagementClient() {
               <button
                 type="button"
                 disabled={approving}
-                onClick={() => setApproveTarget(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5"
-                aria-label="Tutup modal"
+                onClick={() => closeAllModals()}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5 transition disabled:opacity-50"
+                aria-label="Tutup modal persetujuan TTE"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2170,7 +2295,10 @@ export function TteManagementClient() {
 
             <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
               {approveModalError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2">
+                <div
+                  role="alert"
+                  className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2"
+                >
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <p className="[overflow-wrap:anywhere]">{approveModalError}</p>
                 </div>
@@ -2382,19 +2510,19 @@ export function TteManagementClient() {
               </div>
             </div>
 
-            <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2 shrink-0">
+            <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 shrink-0">
               <button
                 type="button"
                 disabled={approving}
-                onClick={() => setApproveTarget(null)}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                onClick={() => closeAllModals()}
+                className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={approving || isApproveFactorUnavailable}
-                className="min-h-[38px] inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition"
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition"
               >
                 {approving ? (
                   <>
@@ -2418,17 +2546,19 @@ export function TteManagementClient() {
       {/* ================================================================= */}
       {rejectTarget && (
         <div
-          role="dialog"
+          role="alertdialog"
           aria-modal="true"
           aria-labelledby="modal-reject-title"
+          aria-describedby="modal-reject-desc"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !rejecting) setRejectTarget(null);
+            if (e.target === e.currentTarget && !rejecting) closeAllModals();
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <form
+            ref={rejectModalRef}
             onSubmit={handleConfirmReject}
-            className="w-full max-w-md rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col"
+            className="w-full max-w-md rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col my-auto"
           >
             <div className="px-5 sm:px-6 py-4 bg-rose-50 border-b border-rose-100 flex items-center justify-between shrink-0">
               <h3 id="modal-reject-title" className="text-base font-bold text-rose-900">
@@ -2437,21 +2567,24 @@ export function TteManagementClient() {
               <button
                 type="button"
                 disabled={rejecting}
-                onClick={() => setRejectTarget(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5"
-                aria-label="Tutup modal"
+                onClick={() => closeAllModals()}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5 transition disabled:opacity-50"
+                aria-label="Tutup modal tolak pengajuan"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="p-5 sm:p-6 space-y-3 overflow-y-auto">
               {rejectModalError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2">
+                <div
+                  role="alert"
+                  className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2"
+                >
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <p className="[overflow-wrap:anywhere]">{rejectModalError}</p>
                 </div>
               )}
-              <p className="text-xs text-slate-600 [overflow-wrap:anywhere]">
+              <p id="modal-reject-desc" className="text-xs text-slate-600 [overflow-wrap:anywhere]">
                 Surat: <strong>{rejectTarget.letter_number}</strong> — {rejectTarget.subject}
               </p>
               <div>
@@ -2469,19 +2602,19 @@ export function TteManagementClient() {
                 />
               </div>
             </div>
-            <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
+            <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 shrink-0">
               <button
                 type="button"
                 disabled={rejecting}
-                onClick={() => setRejectTarget(null)}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                onClick={() => closeAllModals()}
+                className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={rejecting}
-                className="min-h-[38px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white"
+                className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition"
               >
                 {rejecting ? 'Memproses...' : 'Tolak Pengajuan'}
               </button>
@@ -2495,17 +2628,19 @@ export function TteManagementClient() {
       {/* ================================================================= */}
       {revokeTarget && (
         <div
-          role="dialog"
+          role="alertdialog"
           aria-modal="true"
           aria-labelledby="modal-revoke-title"
+          aria-describedby="modal-revoke-desc"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !revoking) setRevokeTarget(null);
+            if (e.target === e.currentTarget && !revoking) closeAllModals();
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <form
+            ref={revokeModalRef}
             onSubmit={handleConfirmRevoke}
-            className="w-full max-w-md rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col"
+            className="w-full max-w-md rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col my-auto"
           >
             <div className="px-5 sm:px-6 py-4 bg-rose-50 border-b border-rose-100 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 text-rose-900">
@@ -2517,21 +2652,27 @@ export function TteManagementClient() {
               <button
                 type="button"
                 disabled={revoking}
-                onClick={() => setRevokeTarget(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5"
-                aria-label="Tutup modal"
+                onClick={() => closeAllModals()}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5 transition disabled:opacity-50"
+                aria-label="Tutup modal cabut TTE"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="p-5 sm:p-6 space-y-3 overflow-y-auto">
               {revokeModalError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2">
+                <div
+                  role="alert"
+                  className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2"
+                >
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <p className="[overflow-wrap:anywhere]">{revokeModalError}</p>
                 </div>
               )}
-              <p className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3 leading-relaxed">
+              <p
+                id="modal-revoke-desc"
+                className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3 leading-relaxed"
+              >
                 Pencabutan bersifat permanen. Saat QR Code dokumen{' '}
                 <strong>{revokeTarget.reference_code}</strong> dipindai, halaman verifikasi akan
                 langsung menampilkan status <strong>DOKUMEN DICABUT / TIDAK BERLAKU</strong>.
@@ -2551,19 +2692,19 @@ export function TteManagementClient() {
                 />
               </div>
             </div>
-            <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
+            <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 shrink-0">
               <button
                 type="button"
                 disabled={revoking}
-                onClick={() => setRevokeTarget(null)}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                onClick={() => closeAllModals()}
+                className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={revoking}
-                className="min-h-[38px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white"
+                className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition"
               >
                 {revoking ? 'Mencabut...' : 'Cabut TTE Permanen'}
               </button>
@@ -2575,19 +2716,20 @@ export function TteManagementClient() {
       {/* ================================================================= */}
       {/* MODAL PENGATURAN PASSPHRASE TTE                                   */}
       {/* ================================================================= */}
-      {passphraseModalOpen && (
+      {canManagePassphrase && passphraseModalOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="modal-passphrase-title"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !savingPassphrase) setPassphraseModalOpen(false);
+            if (e.target === e.currentTarget && !savingPassphrase) closeAllModals();
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <form
+            ref={passphraseModalRef}
             onSubmit={handleSavePassphrase}
-            className="w-full max-w-md rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col"
+            className="w-full max-w-md rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col my-auto"
           >
             <div className="px-5 sm:px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
@@ -2599,16 +2741,19 @@ export function TteManagementClient() {
               <button
                 type="button"
                 disabled={savingPassphrase}
-                onClick={() => setPassphraseModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5"
-                aria-label="Tutup modal"
+                onClick={() => closeAllModals()}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5 transition disabled:opacity-50"
+                aria-label="Tutup modal passphrase TTE"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="p-5 sm:p-6 space-y-3 overflow-y-auto">
               {passphraseModalError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2">
+                <div
+                  role="alert"
+                  className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2"
+                >
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <p className="[overflow-wrap:anywhere]">{passphraseModalError}</p>
                 </div>
@@ -2658,19 +2803,19 @@ export function TteManagementClient() {
                 />
               </div>
             </div>
-            <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
+            <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 shrink-0">
               <button
                 type="button"
                 disabled={savingPassphrase}
-                onClick={() => setPassphraseModalOpen(false)}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                onClick={() => closeAllModals()}
+                className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={savingPassphrase}
-                className="min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white"
+                className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition"
               >
                 {savingPassphrase ? 'Menyimpan...' : 'Simpan Passphrase'}
               </button>
@@ -2689,13 +2834,15 @@ export function TteManagementClient() {
           aria-labelledby="modal-audit-title"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
-              auditAbortRef.current?.abort();
-              setAuditDocTarget(null);
+              closeAllModals();
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto overscroll-contain"
         >
-          <div className="w-full max-w-2xl rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[88dvh] flex flex-col">
+          <div
+            ref={auditModalRef}
+            className="w-full max-w-2xl rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col my-auto"
+          >
             <div className="px-5 sm:px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-3 shrink-0">
               <div className="min-w-0">
                 <h3
@@ -2710,12 +2857,9 @@ export function TteManagementClient() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  auditAbortRef.current?.abort();
-                  setAuditDocTarget(null);
-                }}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5 shrink-0"
-                aria-label="Tutup modal"
+                onClick={() => closeAllModals()}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-black/5 shrink-0 transition"
+                aria-label="Tutup modal log audit"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2767,6 +2911,11 @@ export function TteManagementClient() {
           </div>
         </div>
       )}
+
+      <SessionExpiredModal
+        open={sessionExpired}
+        loginHref="/login?next=/portal/layanan/persuratan/tte"
+      />
     </div>
   );
 }

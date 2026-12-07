@@ -85,6 +85,32 @@ export async function POST(request: Request) {
       );
     }
 
+    if (studentRow.graduation_year && Number(studentRow.graduation_year) !== graduation_year) {
+      return NextResponse.json(
+        {
+          error:
+            'Tahun kelulusan tidak cocok dengan data lulusan untuk NISN tersebut.',
+        },
+        { status: 404 }
+      );
+    }
+
+    const { data: existingClaimedByStudent } = await supabase
+      .from('alumni_tracers')
+      .select('id, claimed_by_user_id')
+      .eq('student_id', studentRow.id)
+      .not('claimed_by_user_id', 'is', null)
+      .neq('claimed_by_user_id', guard.session.userId)
+      .limit(1)
+      .maybeSingle();
+
+    if (existingClaimedByStudent) {
+      return NextResponse.json(
+        { error: 'Profil lulusan dengan NISN tersebut sudah diklaim oleh akun lain.' },
+        { status: 409 }
+      );
+    }
+
     const { data: created, error } = await supabase
       .from('alumni_tracers')
       .insert({

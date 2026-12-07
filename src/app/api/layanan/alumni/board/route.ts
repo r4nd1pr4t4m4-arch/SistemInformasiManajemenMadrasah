@@ -26,7 +26,13 @@ const CreateBoardSchema = z.object({
   title: z.string().trim().min(4, 'Judul info minimal 4 karakter.'),
   category: z.enum(BOARD_CATEGORIES),
   content: z.string().trim().min(10, 'Isi informasi minimal 10 karakter.'),
-  event_date: z.string().trim().optional().nullable(),
+  event_date: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal acara tidak valid.')
+    .optional()
+    .nullable()
+    .or(z.literal('')),
   location_or_url: z.string().trim().optional().nullable(),
   target_audience: z.enum(['UMUM', 'ALUMNI', 'SISWA_KELAS_AKHIR']).optional().default('UMUM'),
 });
@@ -159,7 +165,10 @@ export async function PATCH(request: Request) {
   }
 
   const session = await getCurrentUserWithRoles();
-  if (!session || !hasAnyRole(session, [...BOARD_STAFF_ROLES])) {
+  if (!session) {
+    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+  }
+  if (!hasAnyRole(session, [...BOARD_STAFF_ROLES])) {
     return NextResponse.json(
       { error: 'Hanya Admin/Humas/Guru BK yang dapat memoderasi papan info alumni.' },
       { status: 403 }

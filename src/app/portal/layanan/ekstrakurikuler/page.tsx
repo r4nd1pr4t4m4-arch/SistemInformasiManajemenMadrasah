@@ -18,6 +18,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';
 
 interface EkskulRow {
   id: string;
@@ -101,6 +103,8 @@ export default function EkstrakurikulerPage() {
   const [tab, setTab] = useState<'EKSKUL' | 'PORTOFOLIO'>('EKSKUL');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [permissionDenied, setPermissionDenied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -162,6 +166,9 @@ export default function EkstrakurikulerPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(deleteModalRef, Boolean(confirmDelete));
 
   const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ type, text });
@@ -191,9 +198,20 @@ export default function EkstrakurikulerPage() {
       const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted) return;
 
+      if (res.status === 401) {
+        setSessionExpired(true);
+        setLoadError(data.error || 'Sesi Anda telah berakhir. Silakan masuk kembali.');
+        return;
+      }
+      if (res.status === 403) {
+        setPermissionDenied(true);
+        return;
+      }
+
       if (!res.ok) {
         setLoadError(data.error || 'Gagal memuat data ekstrakurikuler.');
       } else {
+        setPermissionDenied(false);
         setIsAdmin(Boolean(data.isAdmin));
         setCanManagePortfolio(Boolean(data.canManagePortfolio));
         setActiveAcademicYear(data.activeAcademicYear || null);
@@ -230,11 +248,16 @@ export default function EkstrakurikulerPage() {
 
   useEffect(() => {
     if (!confirmDelete) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !deletingId) setConfirmDelete(null);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [confirmDelete, deletingId]);
 
   const manageableEkskulIdSet = useMemo(() => new Set(manageableEkskulIds), [manageableEkskulIds]);
@@ -249,6 +272,7 @@ export default function EkstrakurikulerPage() {
   }, [members]);
 
   async function postAction(payload: Record<string, unknown>, msg: string) {
+    if (saving) return false;
     setSaving(true);
     try {
       const res = await fetch('/api/layanan/ekstrakurikuler', {
@@ -257,6 +281,10 @@ export default function EkstrakurikulerPage() {
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return false;
+      }
       if (!res.ok) {
         showToast(data.error || 'Gagal menyimpan.', 'err');
         return false;
@@ -317,7 +345,7 @@ export default function EkstrakurikulerPage() {
   }
 
   async function handleConfirmDelete() {
-    if (!confirmDelete) return;
+    if (!confirmDelete || deletingId) return;
     setDeletingId(confirmDelete.id);
     try {
       const res = await fetch(
@@ -325,6 +353,10 @@ export default function EkstrakurikulerPage() {
         { method: 'DELETE' }
       );
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       if (!res.ok) {
         showToast(data.error || 'Gagal menghapus data.', 'err');
         return;
@@ -339,8 +371,10 @@ export default function EkstrakurikulerPage() {
         confirmDelete.target === 'ekskul'
           ? 'Master ekstrakurikuler berhasil dihapus.'
           : confirmDelete.target === 'member'
-          ? 'Anggota ekstrakurikuler berhasil dihapus.'
-          : 'Portofolio prestasi siswa berhasil dihapus.'
+            ? 'Anggota ekstrakurikuler berhasil dihapus.'
+            : confirmDelete.target === 'team'
+              ? 'Tim tetap redaksi berhasil dihapus.'
+              : 'Portofolio prestasi siswa berhasil dihapus.'
       );
       setConfirmDelete(null);
       await loadData();
@@ -425,6 +459,17 @@ export default function EkstrakurikulerPage() {
     }
   }
 
+  if (permissionDenied) {
+    return (
+      <div className="max-w-3xl mx-auto">
+        <PermissionDeniedState
+          title="Akses Ekstrakurikuler Dibatasi"
+          description="Peran akun Anda tidak memiliki izin untuk mengakses halaman Ekstrakurikuler & Portofolio ini."
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 min-w-0">
       <div
@@ -453,7 +498,8 @@ export default function EkstrakurikulerPage() {
 
       {toast && (
         <div
-          role="status"
+          role={toast.type === 'err' ? 'alert' : 'status'}
+          aria-live="polite"
           className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-2 ${
             toast.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
@@ -800,12 +846,13 @@ export default function EkstrakurikulerPage() {
                           min={0}
                           required
                           value={memberForm.attendance_count}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
                             setMemberForm({
                               ...memberForm,
-                              attendance_count: Number(e.target.value) || 0,
-                            })
-                          }
+                              attendance_count: Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0,
+                            });
+                          }}
                           placeholder="0"
                           className={`${INPUT_CLASS} font-mono`}
                         />
@@ -942,12 +989,21 @@ export default function EkstrakurikulerPage() {
 
                 <form onSubmit={handleSubmitTeam} className="grid sm:grid-cols-3 gap-2.5">
                   <div>
-                    <label className={LABEL_CLASS}>Ekskul Jurnalistik</label>
+                    <label htmlFor="team-ekskul" className={LABEL_CLASS}>
+                      Ekskul Jurnalistik
+                    </label>
                     <select
+                      id="team-ekskul"
                       required
+                      disabled={saving}
                       value={teamForm.extracurricular_id}
                       onChange={(e) =>
-                        setTeamForm({ ...teamForm, extracurricular_id: e.target.value })
+                        setTeamForm({
+                          ...teamForm,
+                          extracurricular_id: e.target.value,
+                          leader_student_id: '',
+                          member_student_ids: [],
+                        })
                       }
                       className={INPUT_CLASS}
                     >
@@ -962,10 +1018,14 @@ export default function EkstrakurikulerPage() {
                     </select>
                   </div>
                   <div>
-                    <label className={LABEL_CLASS}>Nama Tim Redaksi</label>
+                    <label htmlFor="team-name" className={LABEL_CLASS}>
+                      Nama Tim Redaksi
+                    </label>
                     <input
+                      id="team-name"
                       required
                       minLength={2}
+                      disabled={saving}
                       value={teamForm.name}
                       onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })}
                       placeholder="mis. Tim Redaksi A"
@@ -973,13 +1033,22 @@ export default function EkstrakurikulerPage() {
                     />
                   </div>
                   <div>
-                    <label className={LABEL_CLASS}>Ketua Tim</label>
+                    <label htmlFor="team-leader" className={LABEL_CLASS}>
+                      Ketua Tim
+                    </label>
                     <select
+                      id="team-leader"
                       required
+                      disabled={saving}
                       value={teamForm.leader_student_id}
-                      onChange={(e) =>
-                        setTeamForm({ ...teamForm, leader_student_id: e.target.value })
-                      }
+                      onChange={(e) => {
+                        const nextLeader = e.target.value;
+                        setTeamForm((prev) => ({
+                          ...prev,
+                          leader_student_id: nextLeader,
+                          member_student_ids: prev.member_student_ids.filter((id) => id !== nextLeader),
+                        }));
+                      }}
                       className={INPUT_CLASS}
                     >
                       <option value="">-- Pilih Ketua Tim --</option>
@@ -1064,20 +1133,24 @@ export default function EkstrakurikulerPage() {
                               .join(', ') || 'Tidak ada anggota tambahan'}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmDelete({
-                              id: tm.id,
-                              target: 'team',
-                              label: `Tim ${tm.name}`,
-                            })
-                          }
-                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
-                          title="Hapus Tim"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {(isAdmin || manageableEkskulIdSet.has(tm.extracurricular_id)) && (
+                          <button
+                            type="button"
+                            disabled={Boolean(deletingId)}
+                            onClick={() =>
+                              setConfirmDelete({
+                                id: tm.id,
+                                target: 'team',
+                                label: `Tim ${tm.name}`,
+                              })
+                            }
+                            aria-label={`Hapus tim ${tm.name}`}
+                            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 shrink-0 transition"
+                            title="Hapus Tim"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1306,7 +1379,7 @@ export default function EkstrakurikulerPage() {
                             })
                           }
                           aria-label={`Hapus portofolio ${p.title}`}
-                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition"
+                          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 transition"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1323,15 +1396,20 @@ export default function EkstrakurikulerPage() {
       {/* Modal Konfirmasi Hapus */}
       {confirmDelete && (
         <div
-          role="dialog"
+          role="alertdialog"
           aria-modal="true"
           aria-labelledby="ekskul-delete-modal-title"
+          aria-describedby="ekskul-delete-modal-desc"
           onClick={(e) => {
             if (e.target === e.currentTarget && !deletingId) setConfirmDelete(null);
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
         >
-          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
+          <div
+            ref={deleteModalRef}
+            tabIndex={-1}
+            className="my-auto bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 focus:outline-none"
+          >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
                 <Trash2 className="w-5 h-5" />
@@ -1341,10 +1419,15 @@ export default function EkstrakurikulerPage() {
                   {confirmDelete.target === 'ekskul'
                     ? 'Hapus Master Ekstrakurikuler?'
                     : confirmDelete.target === 'member'
-                    ? 'Hapus Anggota Ekstrakurikuler?'
-                    : 'Hapus Portofolio Prestasi?'}
+                      ? 'Hapus Anggota Ekstrakurikuler?'
+                      : confirmDelete.target === 'team'
+                        ? 'Hapus Tim Redaksi?'
+                        : 'Hapus Portofolio Prestasi?'}
                 </h2>
-                <p className="text-xs text-slate-600 leading-relaxed [overflow-wrap:anywhere]">
+                <p
+                  id="ekskul-delete-modal-desc"
+                  className="text-xs text-slate-600 leading-relaxed [overflow-wrap:anywhere]"
+                >
                   Anda akan menghapus data{' '}
                   <strong className="text-slate-900">{confirmDelete.label}</strong>. Tindakan ini
                   tidak dapat dibatalkan.
@@ -1356,7 +1439,7 @@ export default function EkstrakurikulerPage() {
                 type="button"
                 disabled={Boolean(deletingId)}
                 onClick={() => setConfirmDelete(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40 transition"
               >
                 Batal
               </button>
@@ -1364,7 +1447,7 @@ export default function EkstrakurikulerPage() {
                 type="button"
                 disabled={Boolean(deletingId)}
                 onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50 transition"
               >
                 {deletingId ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1377,6 +1460,11 @@ export default function EkstrakurikulerPage() {
           </div>
         </div>
       )}
+
+      <SessionExpiredModal
+        open={sessionExpired}
+        loginHref="/login?next=/portal/layanan/ekstrakurikuler"
+      />
     </div>
   );
 }

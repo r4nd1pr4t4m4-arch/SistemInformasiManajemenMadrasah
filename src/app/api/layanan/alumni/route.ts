@@ -30,20 +30,20 @@ const STAFF_ALUMNI_MANAGERS = [
 
 const AlumniSchema = z.object({
   student_id: z.string().uuid().optional().nullable(),
-  full_name: z.string().min(2),
-  nisn: z.string().optional().nullable(),
-  graduation_year: z.number().min(1980).max(2100),
-  phone: z.string().optional().nullable(),
-  email: z.string().optional().nullable(),
+  full_name: z.string().trim().min(2),
+  nisn: z.string().trim().optional().nullable(),
+  graduation_year: z.number().int().min(1980).max(2100),
+  phone: z.string().trim().optional().nullable(),
+  email: z.string().trim().optional().nullable(),
   current_activity: z.enum(ALL_ALUMNI_ACTIVITIES),
-  institution_or_company: z.string().optional().nullable(),
-  major_or_position: z.string().optional().nullable(),
+  institution_or_company: z.string().trim().optional().nullable(),
+  major_or_position: z.string().trim().optional().nullable(),
   entry_pathway: z.enum(ALL_ENTRY_PATHWAYS).optional().nullable(),
-  city: z.string().optional().nullable(),
-  testimonial: z.string().optional().nullable(),
+  city: z.string().trim().optional().nullable(),
+  testimonial: z.string().trim().optional().nullable(),
   is_public_consent: z.boolean().optional().default(true),
   feedback_rating: z.number().int().min(1).max(5).optional().nullable(),
-  feedback_notes: z.string().optional().nullable(),
+  feedback_notes: z.string().trim().optional().nullable(),
 });
 
 const VerifySchema = z.object({
@@ -114,6 +114,7 @@ export async function POST(request: Request) {
       .from('alumni_tracers')
       .insert({
         ...parsed.data,
+        claimed_by_user_id: !isStaff ? guard.session.userId : null,
         verification_status: isStaff ? 'APPROVED' : 'PENDING_VERIFICATION',
         verified_by: isStaff ? guard.session.userId : null,
         verified_at: isStaff ? new Date().toISOString() : null,

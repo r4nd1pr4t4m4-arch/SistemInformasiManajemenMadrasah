@@ -12,9 +12,11 @@ import {
   Save,
   Search,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';
 import {
   ACTIVITY_LABELS as SHARED_ACTIVITY_LABELS,
   getActivitiesForEducationLevel,
@@ -44,10 +46,20 @@ type AlumniActivity = AlumniActivityType;
 
 const ACTIVITY_LABELS = SHARED_ACTIVITY_LABELS;
 
+class HttpStatusError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export default function AlumniPage() {
   const { roles, hasPermission } = usePortalSession();
   const canSubmit = hasPermission(PERMISSIONS.ALUMNI_SUBMIT);
   const isAlumniRole = roles.includes('ALUMNI');
+  const canClaimProfile =
+    isAlumniRole || roles.includes('SUPERADMIN') || roles.includes('OPERATOR');
   const [docsRefreshKey, setDocsRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -60,8 +72,11 @@ export default function AlumniPage() {
   });
   const [historyTarget, setHistoryTarget] = useState<AlumniRow | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [permissionDenied, setPermissionDenied] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
 
   const [alumni, setAlumni] = useState<AlumniRow[]>([]);
   const [alumniSearch, setAlumniSearch] = useState('');
@@ -76,6 +91,14 @@ export default function AlumniPage() {
     city: '',
     testimonial: '',
   }));
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     if (toastTimerRef.current) {
@@ -92,12 +115,19 @@ export default function AlumniPage() {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
+      refreshAbortRef.current?.abort();
     };
   }, []);
 
-  const fetchAlumniData = useCallback(async () => {
-    const res = await fetch('/api/layanan/alumni', { cache: 'no-store' });
+  const fetchAlumniData = useCallback(async (signal?: AbortSignal) => {
+    const res = await fetch('/api/layanan/alumni', { cache: 'no-store', signal });
     const data = await res.json().catch(() => null);
+    if (res.status === 401) {
+      throw new HttpStatusError(401, data?.error || 'Sesi Anda telah berakhir. Silakan masuk kembali.');
+    }
+    if (res.status === 403) {
+      throw new HttpStatusError(403, data?.error || 'Anda tidak memiliki izin mengakses halaman alumni.');
+    }
     if (!res.ok || !data) {
       throw new Error(data?.error || 'Gagal memuat data tracer study alumni dari server.');
     }
@@ -116,7 +146,7 @@ export default function AlumniPage() {
 
   async function handleClaimProfile(e: React.FormEvent) {
     e.preventDefault();
-    if (claiming) return;
+    if (!canClaimProfile || claiming) return;
     setClaiming(true);
     try {
       const res = await fetch('/api/layanan/alumni/claim', {
@@ -128,6 +158,10 @@ export default function AlumniPage() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       if (!res.ok) {
         showToast(data?.error || 'Gagal mengklaim profil alumni.', 'error');
       } else {
@@ -145,12 +179,31 @@ export default function AlumniPage() {
 
   const loadData = useCallback(
     async (mode: 'initial' | 'refresh' = 'refresh') => {
+      refreshAbortRef.current?.abort();
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
+
       if (mode === 'refresh') setRefreshing(true);
       try {
-        const list = await fetchAlumniData();
-        setAlumni(list);
-        setLoadError(null);
+        const list = await fetchAlumniData(controller.signal);
+        if (!controller.signal.aborted) {
+          setAlumni(list);
+          setLoadError(null);
+          setPermissionDenied(false);
+        }
       } catch (err) {
+        if (controller.signal.aborted) return;
+        if (err instanceof HttpStatusError) {
+          if (err.status === 401) {
+            setSessionExpired(true);
+            if (mode === 'initial') setLoadError(err.message);
+            return;
+          }
+          if (err.status === 403) {
+            setPermissionDenied(true);
+            return;
+          }
+        }
         const message =
           err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data alumni.';
         if (mode === 'initial') {
@@ -159,36 +212,49 @@ export default function AlumniPage() {
           showToast(message, 'error');
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [fetchAlumniData, showToast]
   );
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
-        const list = await fetchAlumniData();
-        if (!cancelled) {
+        const list = await fetchAlumniData(controller.signal);
+        if (!controller.signal.aborted) {
           setAlumni(list);
           setLoadError(null);
+          setPermissionDenied(false);
         }
       } catch (err) {
-        if (!cancelled) {
-          setLoadError(
-            err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data alumni.'
-          );
+        if (controller.signal.aborted) return;
+        if (err instanceof HttpStatusError) {
+          if (err.status === 401) {
+            setSessionExpired(true);
+            setLoadError(err.message);
+            return;
+          }
+          if (err.status === 403) {
+            setPermissionDenied(true);
+            return;
+          }
         }
+        setLoadError(
+          err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data alumni.'
+        );
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [fetchAlumniData]);
 
@@ -226,6 +292,10 @@ export default function AlumniPage() {
         }),
       });
       const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
       if (!res.ok) {
         showToast(data?.error || 'Gagal menyimpan data alumni.', 'error');
         return;
@@ -280,26 +350,40 @@ export default function AlumniPage() {
     );
   }
 
+  if (permissionDenied) {
+    return (
+      <div className="max-w-3xl mx-auto">
+        <PermissionDeniedState
+          title="Akses Tracer Study Alumni Dibatasi"
+          description="Peran akun Anda tidak memiliki izin untuk mengakses halaman Alumni ini."
+        />
+      </div>
+    );
+  }
+
   if (loadError) {
     return (
-      <div className="max-w-3xl mx-auto glass-card rounded-3xl p-8 text-center space-y-4">
-        <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
-          <AlertCircle className="w-6 h-6" />
+      <>
+        <div className="max-w-3xl mx-auto glass-card rounded-3xl p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-base font-bold text-slate-900">Gagal Memuat Tracer Study Alumni</h1>
+            <p className="text-xs text-slate-500">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData('refresh')}
+            disabled={refreshing}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Muat Ulang
+          </button>
         </div>
-        <div className="space-y-1">
-          <h1 className="text-base font-bold text-slate-900">Gagal Memuat Tracer Study Alumni</h1>
-          <p className="text-xs text-slate-500">{loadError}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadData('refresh')}
-          disabled={refreshing}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          Muat Ulang
-        </button>
-      </div>
+        <SessionExpiredModal open={sessionExpired} loginHref="/login?next=/portal/layanan/alumni" />
+      </>
     );
   }
 
@@ -316,11 +400,19 @@ export default function AlumniPage() {
           }`}
         >
           {toast.type === 'error' ? (
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
           ) : (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
           )}
-          <span className="min-w-0 break-words">{toast.message}</span>
+          <span className="min-w-0 flex-1 break-words">{toast.message}</span>
+          <button
+            type="button"
+            onClick={dismissToast}
+            aria-label="Tutup notifikasi"
+            className="shrink-0 p-1 rounded-lg hover:bg-black/5 text-current opacity-70 hover:opacity-100 transition"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -371,9 +463,12 @@ export default function AlumniPage() {
       <AlumniMyGraduationDocsSection
         isAlumniRole={isAlumniRole}
         refreshKey={docsRefreshKey}
+        onAuthError={(status) => {
+          if (status === 401) setSessionExpired(true);
+        }}
       />
 
-      {canSubmit && (
+      {canClaimProfile && (
         <form
           onSubmit={handleClaimProfile}
           className="glass-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-end gap-3 border border-sky-200/80 bg-sky-50/40"
@@ -389,29 +484,33 @@ export default function AlumniPage() {
           </div>
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
             <input
+              aria-label="NISN (10 digit)"
               required
               minLength={8}
+              disabled={claiming}
               value={claimForm.nisn}
               onChange={(e) =>
                 setClaimForm({ ...claimForm, nisn: e.target.value.replace(/\D/g, '').slice(0, 10) })
               }
               placeholder="NISN (10 digit)"
-              className="w-36 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+              className="w-36 min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono disabled:bg-slate-100"
             />
             <input
+              aria-label="Tahun Lulus"
               required
               type="number"
               min={1980}
               max={2100}
+              disabled={claiming}
               value={claimForm.graduation_year}
               onChange={(e) => setClaimForm({ ...claimForm, graduation_year: e.target.value })}
               placeholder="Tahun Lulus"
-              className="w-24 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+              className="w-24 min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono disabled:bg-slate-100"
             />
             <button
               type="submit"
               disabled={claiming}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold transition"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold transition"
             >
               {claiming && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Klaim Profil
@@ -610,8 +709,9 @@ export default function AlumniPage() {
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
+                aria-pressed={activityFilter === 'ALL'}
                 onClick={() => setActivityFilter('ALL')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                className={`min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
                   activityFilter === 'ALL'
                     ? 'bg-slate-900 text-white'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -624,8 +724,9 @@ export default function AlumniPage() {
                   <button
                     key={key}
                     type="button"
+                    aria-pressed={activityFilter === key}
                     onClick={() => setActivityFilter(key)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                    className={`min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
                       activityFilter === key
                         ? 'bg-slate-900 text-white'
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -724,7 +825,12 @@ export default function AlumniPage() {
         </div>
       </div>
 
-      <AlumniBoardSection />
+      <AlumniBoardSection
+        canSubmitBoard={canSubmit}
+        onAuthError={(status) => {
+          if (status === 401) setSessionExpired(true);
+        }}
+      />
 
       {historyTarget && (
         <AlumniHistoryModal
@@ -733,8 +839,13 @@ export default function AlumniPage() {
           canEdit={canSubmit}
           onClose={() => setHistoryTarget(null)}
           onUpdated={() => void loadData('refresh')}
+          onAuthError={(status) => {
+            if (status === 401) setSessionExpired(true);
+          }}
         />
       )}
+
+      <SessionExpiredModal open={sessionExpired} loginHref="/login?next=/portal/layanan/alumni" />
     </div>
   );
 }
