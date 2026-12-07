@@ -269,7 +269,7 @@ export default function PortalOrangTuaSurveiPage() {
 
   if (data && data.configured === false) {
     return (
-      <div className="min-w-0 max-w-full overflow-x-hidden">
+      <div className="min-w-0 max-w-full overflow-x-clip">
         <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-8 sm:p-10 text-center space-y-3">
           <Settings2 className="mx-auto h-10 w-10 text-amber-500" />
           <h2 className="text-base font-bold text-slate-900">
@@ -299,7 +299,7 @@ export default function PortalOrangTuaSurveiPage() {
 
   if (!data?.activePeriod || !data.selectedChild) {
     return (
-      <div className="min-w-0 max-w-full overflow-x-hidden">
+      <div className="min-w-0 max-w-full overflow-x-clip">
         <div className="rounded-2xl border border-slate-200 bg-white p-8 sm:p-10 text-center shadow-sm space-y-3">
           <ClipboardCheck className="mx-auto h-10 w-10 text-slate-300" />
           <h2 className="text-base font-bold text-slate-900">
@@ -395,7 +395,7 @@ export default function PortalOrangTuaSurveiPage() {
                           : 'bg-amber-100 text-amber-800'
                       }`}
                     >
-                      {child.completedCount}/2
+                      {child.completedCount}/{data.totalRequiredItems ?? 2}
                     </span>
                   )}
                 </button>
@@ -426,7 +426,7 @@ export default function PortalOrangTuaSurveiPage() {
 
       <div className={switchingChildId ? 'opacity-60 pointer-events-none transition-opacity' : ''}>
         <SurveyModuleRunner
-          key={data.selectedChild.studentId}
+          key={`${data.activePeriod.id}::${data.selectedChild.studentId}`}
           periodTitle={data.activePeriod.title}
           periodSubtitle={`Tahun Ajaran ${data.activePeriod.academic_year_label} • Semester ${data.activePeriod.semester}`}
           respondentLabel={`Orang Tua / Wali dari: ${data.selectedChild.fullName} • Kelas ${data.selectedChild.classroomName}`}
@@ -451,6 +451,10 @@ export default function PortalOrangTuaSurveiPage() {
                 }),
               });
               const json = await res.json().catch(() => ({}));
+              if (res.status === 409) {
+                await loadSurvey(targetStudentId, 'refresh');
+                return { ok: true };
+              }
               if (!res.ok) {
                 if (res.status === 401) {
                   clearPortalSessionCache();

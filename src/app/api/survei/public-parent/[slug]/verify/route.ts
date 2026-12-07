@@ -15,6 +15,8 @@ import {
   verifyPublicParentSessionToken,
 } from '@/lib/survei/server-service';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+
 const verifySchema = z.object({
   classroomId: z.string().uuid('Silakan pilih rombel/kelas anak Anda.'),
   nisn: z
@@ -60,7 +62,12 @@ export async function GET(
       .order('name', { ascending: true });
 
     const existingCookie = request.cookies.get(PUBLIC_PARENT_COOKIE_NAME)?.value;
-    const verifiedSession = verifyPublicParentSessionToken(existingCookie, period.public_parent_slug);
+    const rawSession = verifyPublicParentSessionToken(
+      existingCookie,
+      period.public_parent_slug
+    );
+    const verifiedSession =
+      rawSession && rawSession.periodId === period.id ? rawSession : null;
 
     return NextResponse.json(
       {
@@ -80,7 +87,7 @@ export async function GET(
             }
           : null,
       },
-      { headers: { 'Cache-Control': 'private, no-store' } }
+      { headers: NO_STORE_HEADERS }
     );
   } catch (err) {
     return apiErrorResponse(
@@ -154,29 +161,41 @@ export async function POST(
     const GENERIC_MISMATCH_ERROR =
       'Kombinasi Rombel dan NISN anak tidak ditemukan atau tidak cocok pada semester ini.';
 
-    const { data: studentRow } = await mainDb
+    const { data: matchingStudents } = await mainDb
       .from('students')
       .select('id, full_name, nisn, status')
       .eq('nisn', nisn)
       .eq('status', 'AKTIF')
-      .limit(1)
-      .maybeSingle();
+      .limit(10);
 
-    if (!studentRow) {
-      return NextResponse.json({ error: GENERIC_MISMATCH_ERROR }, { status: 404 });
+    if (!matchingStudents || matchingStudents.length === 0) {
+      return NextResponse.json(
+        { error: GENERIC_MISMATCH_ERROR },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
     }
 
     const { data: enrollment } = await mainDb
       .from('student_enrollments')
-      .select('classroom_id, classrooms(id, name)')
-      .eq('student_id', studentRow.id)
+      .select('student_id, classroom_id, classrooms(id, name)')
+      .in(
+        'student_id',
+        matchingStudents.map((s) => s.id)
+      )
       .eq('classroom_id', classroomId)
       .eq('academic_year_id', period.academic_year_id)
       .limit(1)
       .maybeSingle();
 
-    if (!enrollment) {
-      return NextResponse.json({ error: GENERIC_MISMATCH_ERROR }, { status: 404 });
+    const studentRow = enrollment
+      ? matchingStudents.find((s) => s.id === enrollment.student_id) ?? null
+      : null;
+
+    if (!enrollment || !studentRow) {
+      return NextResponse.json(
+        { error: GENERIC_MISMATCH_ERROR },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
     }
 
     const clsRaw = enrollment.classrooms as
@@ -194,11 +213,14 @@ export async function POST(
       classroomName: cls?.name ?? '-',
     });
 
-    const response = NextResponse.json({
-      verified: true,
-      studentName: studentRow.full_name,
-      classroomName: cls?.name ?? '-',
-    });
+    const response = NextResponse.json(
+      {
+        verified: true,
+        studentName: studentRow.full_name,
+        classroomName: cls?.name ?? '-',
+      },
+      { headers: NO_STORE_HEADERS }
+    );
 
     response.cookies.set(PUBLIC_PARENT_COOKIE_NAME, sessionToken, {
       httpOnly: true,

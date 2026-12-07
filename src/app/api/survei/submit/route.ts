@@ -192,11 +192,11 @@ export async function POST(request: NextRequest) {
       if (!outcome.ok) {
         return NextResponse.json(
           { error: outcome.error, fieldErrors: outcome.fieldErrors },
-          { status: outcome.status }
+          { status: outcome.status, headers: NO_STORE_HEADERS }
         );
       }
 
-      return NextResponse.json(outcome);
+      return NextResponse.json(outcome, { headers: NO_STORE_HEADERS });
     }
 
     // ------------------------------------------------------------------------
@@ -212,7 +212,7 @@ export async function POST(request: NextRequest) {
       if (!ctx) {
         return NextResponse.json(
           { error: 'Data GTK tidak ditemukan.' },
-          { status: 404 }
+          { status: 404, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -223,14 +223,14 @@ export async function POST(request: NextRequest) {
         if (ctx.gtkCategory === 'TENDIK') {
           return NextResponse.json(
             { error: 'Tenaga Kependidikan tidak mengisi modul penilaian rekan sejawat.' },
-            { status: 403 }
+            { status: 403, headers: NO_STORE_HEADERS }
           );
         }
         const peer = ctx.peerTeachers.find((p) => p.targetKey === targetKey);
         if (!peer) {
           return NextResponse.json(
             { error: 'Target rekan sejawat tidak valid.' },
-            { status: 400 }
+            { status: 400, headers: NO_STORE_HEADERS }
           );
         }
         targetGtkId = peer.teacherId;
@@ -263,11 +263,11 @@ export async function POST(request: NextRequest) {
       if (!outcome.ok) {
         return NextResponse.json(
           { error: outcome.error, fieldErrors: outcome.fieldErrors },
-          { status: outcome.status }
+          { status: outcome.status, headers: NO_STORE_HEADERS }
         );
       }
 
-      return NextResponse.json(outcome);
+      return NextResponse.json(outcome, { headers: NO_STORE_HEADERS });
     }
 
     // ------------------------------------------------------------------------

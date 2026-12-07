@@ -15,6 +15,7 @@ import {
   SurveyModuleRunner,
   type SurveyTaskDescriptor,
 } from '@/components/survei/survey-module-runner';
+import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import type { SurveyQuestionItem } from '@/lib/domain/survei';
 
 interface StudentSurveyResponse {
@@ -65,6 +66,8 @@ export function SiswaSurveiClient() {
         if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
 
         if (res.status === 401) {
+          clearPortalSessionCache();
+          setData(null);
           setAuthError('UNAUTHENTICATED');
           setError(
             json?.error ||
@@ -73,6 +76,7 @@ export function SiswaSurveiClient() {
           return;
         }
         if (res.status === 403) {
+          setData(null);
           setAuthError('FORBIDDEN');
           setError(
             json?.error || 'Akun Anda tidak memiliki izin untuk mengakses Survei Siswa.'
@@ -350,6 +354,7 @@ export function SiswaSurveiClient() {
   return (
     <div className="min-w-0 max-w-full overflow-x-clip">
       <SurveyModuleRunner
+        key={data.activePeriod.id}
         periodTitle={data.activePeriod.title}
         periodSubtitle={`Tahun Ajaran ${data.activePeriod.academic_year_label} • Semester ${data.activePeriod.semester}`}
         respondentLabel={`Responden Siswa: ${data.profile?.fullName ?? '-'} • Kelas ${data.profile?.classroomName ?? '-'}`}
@@ -373,6 +378,8 @@ export function SiswaSurveiClient() {
             });
             const json = await res.json().catch(() => ({}));
             if (res.status === 401) {
+              clearPortalSessionCache();
+              setData(null);
               setAuthError('UNAUTHENTICATED');
               setError(
                 json?.error ||

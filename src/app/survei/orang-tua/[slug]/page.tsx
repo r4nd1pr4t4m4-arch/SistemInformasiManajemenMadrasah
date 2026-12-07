@@ -51,9 +51,11 @@ export default function PublicParentSurveyPage() {
   const params = useParams<{ slug: string }>();
   const slug = typeof params?.slug === 'string' ? params.slug.trim() : '';
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => Boolean(slug));
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() =>
+    slug ? null : 'Tautan survei tidak valid.'
+  );
   const [verifyData, setVerifyData] = useState<VerifyPageData | null>(null);
   const [surveyData, setSurveyData] = useState<PublicSurveyData | null>(null);
 
@@ -63,15 +65,25 @@ export default function PublicParentSurveyPage() {
   const [switchingChild, setSwitchingChild] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
 
   const loadSurveyForm = useCallback(
-    async (signal?: AbortSignal): Promise<{ ok: boolean; status?: number; error?: string }> => {
+    async (
+      signal?: AbortSignal,
+      expectedSeq?: number
+    ): Promise<{ ok: boolean; status?: number; error?: string }> => {
       try {
         const res = await fetch(
           `/api/survei/public-parent/${encodeURIComponent(slug)}/submit`,
           { cache: 'no-store', signal }
         );
         const json = await res.json().catch(() => ({}));
+        if (
+          signal?.aborted ||
+          (expectedSeq !== undefined && expectedSeq !== loadSeqRef.current)
+        ) {
+          return { ok: false };
+        }
         if (!res.ok) {
           return {
             ok: false,
@@ -81,9 +93,7 @@ export default function PublicParentSurveyPage() {
               'Gagal memuat formulir survei. Pastikan cookie browser aktif lalu coba verifikasi ulang.',
           };
         }
-        if (!signal?.aborted) {
-          setSurveyData(json as PublicSurveyData);
-        }
+        setSurveyData(json as PublicSurveyData);
         return { ok: true, status: res.status };
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
@@ -100,6 +110,63 @@ export default function PublicParentSurveyPage() {
     [slug]
   );
 
+  const executeInitialLoad = useCallback(
+    async (controller: AbortController, seq: number) => {
+      try {
+        const res = await fetch(
+          `/api/survei/public-parent/${encodeURIComponent(slug)}/verify`,
+          { cache: 'no-store', signal: controller.signal }
+        );
+        const json = await res.json().catch(() => ({}));
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+        if (!res.ok) {
+          throw new Error(json?.error || 'Tautan survei tidak ditemukan.');
+        }
+        const parsed = json as VerifyPageData;
+        setVerifyData(parsed);
+        setError(null);
+        if (parsed.verifiedSession && parsed.period.status === 'OPEN') {
+          const loaded = await loadSurveyForm(controller.signal, seq);
+          if (
+            !loaded.ok &&
+            !controller.signal.aborted &&
+            seq === loadSeqRef.current
+          ) {
+            setSurveyData(null);
+            if (loaded.status === 403) {
+              setVerifyData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      period: { ...prev.period, status: 'CLOSED' },
+                    }
+                  : prev
+              );
+            } else if (loaded.status === 401 && loaded.error) {
+              setVerifyError(loaded.error);
+            }
+          }
+        } else {
+          setSurveyData(null);
+        }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return;
+        if (!controller.signal.aborted && seq === loadSeqRef.current) {
+          setError(
+            (err as Error)?.message ||
+              'Gagal memuat tautan survei. Periksa koneksi internet Anda.'
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted && seq === loadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [slug, loadSurveyForm]
+  );
+
   const loadInitial = useCallback(
     async (isRefresh = false) => {
       if (!slug) {
@@ -111,63 +178,29 @@ export default function PublicParentSurveyPage() {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      const seq = ++loadSeqRef.current;
 
       if (isRefresh) {
         setRefreshing(true);
       }
 
-      try {
-        const res = await fetch(
-          `/api/survei/public-parent/${encodeURIComponent(slug)}/verify`,
-          { cache: 'no-store', signal: controller.signal }
-        );
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(json?.error || 'Tautan survei tidak ditemukan.');
-        }
-        const parsed = json as VerifyPageData;
-        if (!controller.signal.aborted) {
-          setVerifyData(parsed);
-          setError(null);
-        }
-        if (parsed.verifiedSession && parsed.period.status === 'OPEN') {
-          const loaded = await loadSurveyForm(controller.signal);
-          if (!loaded.ok && !controller.signal.aborted) {
-            setSurveyData(null);
-            if (loaded.status === 401 && loaded.error) {
-              setVerifyError(loaded.error);
-            }
-          }
-        } else if (!controller.signal.aborted) {
-          setSurveyData(null);
-        }
-      } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
-        if (!controller.signal.aborted) {
-          setError(
-            (err as Error)?.message ||
-              'Gagal memuat tautan survei. Periksa koneksi internet Anda.'
-          );
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
+      await executeInitialLoad(controller, seq);
     },
-    [slug, loadSurveyForm]
+    [slug, executeInitialLoad]
   );
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      void loadInitial(false);
-    }, 0);
+    if (!slug) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
+    void executeInitialLoad(controller, seq);
     return () => {
-      clearTimeout(t);
-      abortRef.current?.abort();
+      controller.abort();
     };
-  }, [loadInitial]);
+  }, [slug, executeInitialLoad]);
 
   async function handleVerify(e: React.FormEvent) {
     e.preventDefault();
@@ -196,14 +229,35 @@ export default function PublicParentSurveyPage() {
       );
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 403) {
+          setVerifyData((prev) =>
+            prev
+              ? { ...prev, period: { ...prev.period, status: 'CLOSED' } }
+              : prev
+          );
+        }
         throw new Error(json?.error || 'Verifikasi gagal.');
       }
 
-      const loaded = await loadSurveyForm();
+      const seq = ++loadSeqRef.current;
+      const loaded = await loadSurveyForm(undefined, seq);
       if (!loaded.ok) {
         throw new Error(
           loaded.error ||
             'Verifikasi berhasil, tetapi sesi tidak tersimpan. Pastikan cookie di browser Anda aktif.'
+        );
+      }
+      if (json?.studentName) {
+        setVerifyData((prev) =>
+          prev
+            ? {
+                ...prev,
+                verifiedSession: {
+                  studentName: String(json.studentName),
+                  classroomName: String(json.classroomName ?? '-'),
+                },
+              }
+            : prev
         );
       }
     } catch (err) {
@@ -364,7 +418,7 @@ export default function PublicParentSurveyPage() {
             </div>
 
             <SurveyModuleRunner
-              key={`${surveyData.child.studentName}::${surveyData.child.classroomName}`}
+              key={`${surveyData.period.id}::${surveyData.child.studentName}::${surveyData.child.classroomName}`}
               periodTitle={surveyData.period.title}
               periodSubtitle={`Tahun Ajaran ${surveyData.period.academic_year_label} • Semester ${surveyData.period.semester}`}
               respondentLabel={`Orang Tua / Wali dari: ${surveyData.child.studentName} • Kelas ${surveyData.child.classroomName}`}
@@ -407,6 +461,11 @@ export default function PublicParentSurveyPage() {
                         json?.error || 'Periode survei ini saat ini sedang ditutup.',
                     };
                   }
+                  if (res.status === 409) {
+                    const seq = ++loadSeqRef.current;
+                    await loadSurveyForm(undefined, seq);
+                    return { ok: true };
+                  }
                   if (res.status === 429) {
                     return {
                       ok: false,
@@ -422,7 +481,8 @@ export default function PublicParentSurveyPage() {
                       fieldErrors: json?.fieldErrors,
                     };
                   }
-                  await loadSurveyForm();
+                  const seq = ++loadSeqRef.current;
+                  await loadSurveyForm(undefined, seq);
                   return { ok: true };
                 } catch (err) {
                   return {

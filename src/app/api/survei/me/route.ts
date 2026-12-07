@@ -65,7 +65,7 @@ export async function GET(request: NextRequest) {
   if (!VALID_GROUPS.has(rawGroup)) {
     return NextResponse.json(
       { error: 'Parameter group wajib diisi (SISWA, GTK, atau ORANG_TUA).' },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -73,7 +73,7 @@ export async function GET(request: NextRequest) {
   if (rawGroup === 'SISWA' && !hasAnyRole(session, ['SISWA', 'SUPERADMIN'])) {
     return NextResponse.json(
       { error: 'Akun Anda tidak memiliki akses Survei Siswa.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
   if (
@@ -82,7 +82,7 @@ export async function GET(request: NextRequest) {
   ) {
     return NextResponse.json(
       { error: 'Akun Anda tidak memiliki akses Survei Orang Tua.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
   if (
@@ -91,7 +91,7 @@ export async function GET(request: NextRequest) {
   ) {
     return NextResponse.json(
       { error: 'Akun Anda tidak memiliki akses Survei GTK.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -101,10 +101,13 @@ export async function GET(request: NextRequest) {
 
     const activePeriod = await getActiveOpenSurveyPeriod(surveyDb);
     if (!activePeriod) {
-      return NextResponse.json({
-        configured: true,
-        activePeriod: null,
-      });
+      return NextResponse.json(
+        {
+          configured: true,
+          activePeriod: null,
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     const pepper = getSurveyAnonymityPepper();
@@ -126,7 +129,7 @@ export async function GET(request: NextRequest) {
             error:
               'Profil data siswa Anda belum terhubung dengan akun ini. Hubungi Operator/TU.',
           },
-          { status: 404 }
+          { status: 404, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -160,25 +163,28 @@ export async function GET(request: NextRequest) {
           })),
         ];
 
-      return NextResponse.json({
-        configured: true,
-        activePeriod,
-        respondentGroup: 'SISWA',
-        profile: {
-          entityId: ctx.student.id,
-          fullName: ctx.student.fullName,
-          classroomName: ctx.classroom?.name ?? '-',
-        },
-        assignedSubjects: ctx.assignedSubjects,
-        questions: filterSurveyQuestionsForRespondent(allQuestions, {
+      return NextResponse.json(
+        {
+          configured: true,
+          activePeriod,
           respondentGroup: 'SISWA',
-        }),
-        completedKeys: Array.from(completedSet),
-        totalRequiredItems: totalRequired,
-        completedItemsCount: Math.min(completedSet.size, totalRequired),
-        status: completedSet.size >= totalRequired ? 'TUNTAS' : 'PROGRES',
-        startTokens: buildStartTokenMap(activePeriod.id, itemsToToken),
-      });
+          profile: {
+            entityId: ctx.student.id,
+            fullName: ctx.student.fullName,
+            classroomName: ctx.classroom?.name ?? '-',
+          },
+          assignedSubjects: ctx.assignedSubjects,
+          questions: filterSurveyQuestionsForRespondent(allQuestions, {
+            respondentGroup: 'SISWA',
+          }),
+          completedKeys: Array.from(completedSet),
+          totalRequiredItems: totalRequired,
+          completedItemsCount: Math.min(completedSet.size, totalRequired),
+          status: completedSet.size >= totalRequired ? 'TUNTAS' : 'PROGRES',
+          startTokens: buildStartTokenMap(activePeriod.id, itemsToToken),
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     // ------------------------------------------------------------------------
@@ -197,7 +203,7 @@ export async function GET(request: NextRequest) {
             error:
               'Profil data GTK Anda belum terhubung dengan akun ini. Hubungi Operator/TU.',
           },
-          { status: 404 }
+          { status: 404, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -231,27 +237,30 @@ export async function GET(request: NextRequest) {
           })),
         ];
 
-      return NextResponse.json({
-        configured: true,
-        activePeriod,
-        respondentGroup: 'GTK',
-        gtkCategory: ctx.gtkCategory,
-        profile: {
-          entityId: ctx.gtk.id,
-          fullName: ctx.gtk.fullName,
-          staffType: ctx.gtk.staffType,
-        },
-        peerTeachers: ctx.peerTeachers,
-        questions: filterSurveyQuestionsForRespondent(allQuestions, {
+      return NextResponse.json(
+        {
+          configured: true,
+          activePeriod,
           respondentGroup: 'GTK',
           gtkCategory: ctx.gtkCategory,
-        }),
-        completedKeys: Array.from(completedSet),
-        totalRequiredItems: totalRequired,
-        completedItemsCount: Math.min(completedSet.size, totalRequired),
-        status: completedSet.size >= totalRequired ? 'TUNTAS' : 'PROGRES',
-        startTokens: buildStartTokenMap(activePeriod.id, itemsToToken),
-      });
+          profile: {
+            entityId: ctx.gtk.id,
+            fullName: ctx.gtk.fullName,
+            staffType: ctx.gtk.staffType,
+          },
+          peerTeachers: ctx.peerTeachers,
+          questions: filterSurveyQuestionsForRespondent(allQuestions, {
+            respondentGroup: 'GTK',
+            gtkCategory: ctx.gtkCategory,
+          }),
+          completedKeys: Array.from(completedSet),
+          totalRequiredItems: totalRequired,
+          completedItemsCount: Math.min(completedSet.size, totalRequired),
+          status: completedSet.size >= totalRequired ? 'TUNTAS' : 'PROGRES',
+          startTokens: buildStartTokenMap(activePeriod.id, itemsToToken),
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     // ------------------------------------------------------------------------

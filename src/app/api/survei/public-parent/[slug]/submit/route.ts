@@ -22,6 +22,8 @@ import {
   verifyPublicParentSessionToken,
 } from '@/lib/survei/server-service';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+
 const publicSubmitSchema = z.object({
   moduleCode: z.enum(['ORTU_UMUM', 'ORTU_REFLEKSI']),
   qcStartToken: z.string().max(500).optional().nullable(),
@@ -203,11 +205,11 @@ export async function POST(
     if (!outcome.ok) {
       return NextResponse.json(
         { error: outcome.error, fieldErrors: outcome.fieldErrors },
-        { status: outcome.status }
+        { status: outcome.status, headers: NO_STORE_HEADERS }
       );
     }
 
-    return NextResponse.json(outcome);
+    return NextResponse.json(outcome, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return apiErrorResponse(
       err,

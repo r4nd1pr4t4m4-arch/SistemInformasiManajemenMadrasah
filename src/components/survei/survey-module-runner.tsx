@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -126,6 +127,14 @@ export function SurveyModuleRunner({
   onSubmitTask,
 }: SurveyModuleRunnerProps) {
   const completedSet = useMemo(() => new Set(completedKeys), [completedKeys]);
+  const completedTasksCount = useMemo(
+    () => tasks.filter((t) => completedSet.has(t.key)).length,
+    [tasks, completedSet]
+  );
+  const displayedCompletedCount =
+    totalRequiredItems > 0
+      ? Math.min(completedSet.size, totalRequiredItems)
+      : completedTasksCount;
   const isAllDone =
     totalRequiredItems > 0 && completedSet.size >= totalRequiredItems;
 
@@ -151,9 +160,15 @@ export function SurveyModuleRunner({
 
   const nextPendingTask = useMemo(() => {
     if (!activeTask) return null;
+    const currentIdx = tasks.findIndex((t) => t.key === activeTask.key);
+    const orderedCandidates =
+      currentIdx >= 0
+        ? [...tasks.slice(currentIdx + 1), ...tasks.slice(0, currentIdx)]
+        : tasks;
     return (
-      tasks.find((t) => t.key !== activeTask.key && !completedSet.has(t.key)) ??
-      null
+      orderedCandidates.find(
+        (t) => t.key !== activeTask.key && !completedSet.has(t.key)
+      ) ?? null
     );
   }, [activeTask, tasks, completedSet]);
 
@@ -166,6 +181,7 @@ export function SurveyModuleRunner({
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
 
   const submittingRef = useRef(false);
+  const formContainerRef = useRef<HTMLDivElement | null>(null);
   const confirmModalRef = useRef<HTMLDivElement | null>(null);
   const confirmBackdropDownRef = useRef(false);
 
@@ -218,36 +234,64 @@ export function SurveyModuleRunner({
     };
   }, [activeTask, currentAnswers]);
 
-  // Kelompokkan pertanyaan per dimensi agar rapi dibaca
+  // Kelompokkan pertanyaan per dimensi berurutan dengan key unik per grup
+  // (penting karena butir QC Attention Check & Reverse-Coded disisipkan di tengah dimensi)
   const groupedQuestions = useMemo(() => {
     if (!activeTask) return [];
-    const groups: Array<{ dimension: string; items: SurveyQuestionItem[] }> = [];
+    const groups: Array<{
+      id: string;
+      dimension: string;
+      items: SurveyQuestionItem[];
+    }> = [];
     for (const q of activeTask.questions) {
       const last = groups[groups.length - 1];
       if (last && last.dimension === q.dimension) {
         last.items.push(q);
       } else {
-        groups.push({ dimension: q.dimension, items: [q] });
+        groups.push({
+          id: `${activeTask.key}::${groups.length}::${q.dimension}`,
+          dimension: q.dimension,
+          items: [q],
+        });
       }
     }
     return groups;
   }, [activeTask]);
 
+  function scrollFormIntoViewIfNeeded() {
+    if (typeof window === 'undefined') return;
+    const container = formContainerRef.current;
+    if (!container) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const rect = container.getBoundingClientRect();
+    if (rect.top < 0 || rect.top > window.innerHeight * 0.45) {
+      container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
   function selectTask(taskKey: string) {
     if (submittingRef.current) return;
+    const isChangingTask = taskKey !== activeTask?.key;
     setSelectedTaskKey(taskKey);
     setFieldErrors({});
     setSubmitError(null);
     setConfirmSubmitOpen(false);
     setMobileNavOpen(false);
+    if (isChangingTask) {
+      requestAnimationFrame(() => {
+        scrollFormIntoViewIfNeeded();
+      });
+    }
   }
 
-  function setAnswer(code: string, value: number | string) {
-    if (!activeTask || submittingRef.current) return;
+  function setAnswer(taskKey: string, code: string, value: number | string) {
+    if (!taskKey || submittingRef.current) return;
     setAnswersByTask((prev) => ({
       ...prev,
-      [activeTask.key]: {
-        ...(prev[activeTask.key] ?? {}),
+      [taskKey]: {
+        ...(prev[taskKey] ?? {}),
         [code]: value,
       },
     }));
@@ -345,8 +389,13 @@ export function SurveyModuleRunner({
         return next;
       });
 
-      // Pindah otomatis ke item berikutnya yang belum selesai
-      const nextPending = tasks.find(
+      // Pindah otomatis ke item berikutnya yang belum selesai (urut ke depan, lalu wrap)
+      const currentIdx = tasks.findIndex((t) => t.key === targetTask.key);
+      const orderedCandidates =
+        currentIdx >= 0
+          ? [...tasks.slice(currentIdx + 1), ...tasks.slice(0, currentIdx)]
+          : tasks;
+      const nextPending = orderedCandidates.find(
         (t) => t.key !== targetTask.key && !completedSet.has(t.key)
       );
       if (nextPending) {
@@ -370,7 +419,10 @@ export function SurveyModuleRunner({
 
   const progressPct =
     totalRequiredItems > 0
-      ? Math.min(100, Math.round((completedSet.size / totalRequiredItems) * 100))
+      ? Math.min(
+          100,
+          Math.round((displayedCompletedCount / totalRequiredItems) * 100)
+        )
       : 0;
 
   const moduleProgressPct =
@@ -423,9 +475,9 @@ export function SurveyModuleRunner({
                   { id: 'ALL', label: `Semua (${tasks.length})` },
                   {
                     id: 'PENDING',
-                    label: `Belum (${Math.max(0, tasks.length - completedSet.size)})`,
+                    label: `Belum (${Math.max(0, tasks.length - completedTasksCount)})`,
                   },
-                  { id: 'DONE', label: `Selesai (${completedSet.size})` },
+                  { id: 'DONE', label: `Selesai (${completedTasksCount})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -549,11 +601,11 @@ export function SurveyModuleRunner({
             {isAllDone ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
-                STATUS: TUNTAS ({completedSet.size}/{totalRequiredItems})
+                STATUS: TUNTAS ({displayedCompletedCount}/{totalRequiredItems})
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800">
-                PROGRES: {completedSet.size}/{totalRequiredItems} Bagian (
+                PROGRES: {displayedCompletedCount}/{totalRequiredItems} Bagian (
                 {progressPct}%)
               </span>
             )}
@@ -655,7 +707,7 @@ export function SurveyModuleRunner({
             </span>
             <div className="min-w-0">
               <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Daftar Bagian ({completedSet.size}/{tasks.length})
+                Daftar Bagian ({completedTasksCount}/{tasks.length})
               </p>
               <p className="truncate text-sm font-semibold text-slate-900">
                 {activeTask?.title ?? 'Pilih bagian survei'}
@@ -688,16 +740,20 @@ export function SurveyModuleRunner({
               Daftar Bagian Survei
             </p>
             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-              {completedSet.size}/{tasks.length} selesai
+              {completedTasksCount}/{tasks.length} selesai
             </span>
           </div>
           {renderTaskList(false)}
         </aside>
 
         {/* Form Bagian Aktif */}
-        <div className="lg:col-span-8 min-w-0">
+        <div
+          ref={formContainerRef}
+          className="lg:col-span-8 min-w-0 scroll-mt-4"
+        >
           {activeTask ? (
             <form
+              key={activeTask.key}
               onSubmit={handleRequestSubmit}
               noValidate
               className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm space-y-6"
@@ -806,7 +862,7 @@ export function SurveyModuleRunner({
                   {/* Daftar Pertanyaan Terkelompok per Dimensi */}
                   <div className="space-y-6">
                     {groupedQuestions.map((group) => (
-                      <div key={group.dimension} className="space-y-3">
+                      <div key={group.id} className="space-y-3">
                         <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-800 border-b border-emerald-100 pb-1.5">
                           {group.dimension}
                         </h3>
@@ -819,33 +875,83 @@ export function SurveyModuleRunner({
                             const trimmedLen = textStr.trim().length;
                             const wordsCount = countWords(textStr);
                             const requiredMinChars = q.min_chars > 0 ? q.min_chars : 0;
+                            const isLikertAnswered =
+                              q.question_type === 'LIKERT_4' &&
+                              typeof val === 'number' &&
+                              val >= 1 &&
+                              val <= 4;
+                            const textValidationErr =
+                              q.question_type === 'TEXT' && trimmedLen > 0
+                                ? validateTextClient(
+                                    textStr,
+                                    q.min_chars,
+                                    q.is_required
+                                  )
+                                : null;
                             const textMeetsBasic =
-                              trimmedLen >= requiredMinChars && wordsCount >= 3;
+                              trimmedLen > 0 && textValidationErr === null;
+                            const isQuestionAnswered =
+                              q.question_type === 'LIKERT_4'
+                                ? isLikertAnswered
+                                : textMeetsBasic;
 
                             return (
                               <div
-                                key={q.code}
+                                key={`${activeTask.key}::${q.code}`}
                                 id={`survey-q-${q.code}`}
+                                data-answered={isQuestionAnswered ? 'true' : 'false'}
                                 className={`scroll-mt-24 rounded-xl border p-3.5 sm:p-4 transition ${
                                   err
                                     ? 'border-rose-300 bg-rose-50/40 ring-1 ring-rose-200'
-                                    : 'border-slate-200 bg-white'
+                                    : isQuestionAnswered
+                                      ? 'border-emerald-200/90 bg-emerald-50/15'
+                                      : 'border-slate-200 bg-white'
                                 }`}
                               >
-                                <p className="text-sm font-medium text-slate-900 leading-relaxed break-words">
-                                  <span className="mr-2 inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
-                                    {q.code}
-                                  </span>
-                                  {q.prompt}
-                                  {q.is_required && (
-                                    <span
-                                      className="ml-1 text-rose-600"
-                                      aria-hidden="true"
-                                    >
-                                      *
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="text-sm font-medium text-slate-900 leading-relaxed break-words">
+                                    <span className="mr-2 inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
+                                      {q.code}
                                     </span>
-                                  )}
-                                </p>
+                                    {q.prompt}
+                                    {q.is_required && (
+                                      <span
+                                        className="ml-1 text-rose-600"
+                                        aria-hidden="true"
+                                      >
+                                        *
+                                      </span>
+                                    )}
+                                  </p>
+                                  <span
+                                    className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                      err
+                                        ? 'bg-rose-100 text-rose-700'
+                                        : isQuestionAnswered
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : q.question_type === 'TEXT' &&
+                                              trimmedLen > 0
+                                            ? 'bg-amber-100 text-amber-800'
+                                            : 'bg-slate-100 text-slate-500'
+                                    }`}
+                                  >
+                                    {isQuestionAnswered && !err && (
+                                      <Check className="h-3 w-3 shrink-0" />
+                                    )}
+                                    {err
+                                      ? trimmedLen > 0
+                                        ? 'Perlu diperbaiki'
+                                        : 'Perlu diisi'
+                                      : isLikertAnswered
+                                        ? `Terjawab (${val})`
+                                        : isQuestionAnswered
+                                          ? 'Terjawab'
+                                          : q.question_type === 'TEXT' &&
+                                              trimmedLen > 0
+                                            ? 'Belum lengkap'
+                                            : 'Belum dijawab'}
+                                  </span>
+                                </div>
 
                                 {q.question_type === 'LIKERT_4' ? (
                                   <div
@@ -854,49 +960,91 @@ export function SurveyModuleRunner({
                                     className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4"
                                   >
                                     {LIKERT_OPTIONS.map((opt) => {
-                                      const active = val === opt.value;
+                                      const active =
+                                        typeof val === 'number' &&
+                                        val === opt.value;
+                                      const isTabStop =
+                                        active ||
+                                        (!isLikertAnswered && opt.value === 1);
                                       return (
                                         <button
                                           key={opt.value}
                                           type="button"
                                           role="radio"
+                                          tabIndex={isTabStop ? 0 : -1}
                                           aria-checked={active}
+                                          data-selected={
+                                            active ? 'true' : 'false'
+                                          }
+                                          data-likert-value={opt.value}
                                           disabled={submitting}
                                           onClick={() =>
-                                            setAnswer(q.code, opt.value)
+                                            setAnswer(
+                                              activeTask.key,
+                                              q.code,
+                                              opt.value
+                                            )
                                           }
                                           onKeyDown={(e) => {
+                                            let targetVal: number | null = null;
                                             if (
                                               e.key === 'ArrowRight' ||
                                               e.key === 'ArrowDown'
                                             ) {
                                               e.preventDefault();
-                                              const nextVal =
-                                                opt.value < 4 ? opt.value + 1 : 1;
-                                              setAnswer(q.code, nextVal);
+                                              targetVal =
+                                                opt.value < 4
+                                                  ? opt.value + 1
+                                                  : 1;
                                             } else if (
                                               e.key === 'ArrowLeft' ||
                                               e.key === 'ArrowUp'
                                             ) {
                                               e.preventDefault();
-                                              const prevVal =
-                                                opt.value > 1 ? opt.value - 1 : 4;
-                                              setAnswer(q.code, prevVal);
+                                              targetVal =
+                                                opt.value > 1
+                                                  ? opt.value - 1
+                                                  : 4;
+                                            }
+                                            if (targetVal !== null) {
+                                              setAnswer(
+                                                activeTask.key,
+                                                q.code,
+                                                targetVal
+                                              );
+                                              e.currentTarget.parentElement
+                                                ?.querySelector<HTMLButtonElement>(
+                                                  `button[data-likert-value="${targetVal}"]`
+                                                )
+                                                ?.focus();
                                             }
                                           }}
-                                          className={`flex min-h-[56px] flex-col items-center justify-center rounded-xl border px-2.5 py-2.5 text-center transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                                          className={`relative flex min-h-[60px] flex-col items-center justify-center rounded-xl border px-2.5 py-2.5 text-center transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                                             active
-                                              ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                                              ? 'border-2 border-emerald-700 bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-500/25'
                                               : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/50'
                                           }`}
                                         >
+                                          <span
+                                            aria-hidden="true"
+                                            className={`absolute right-2 top-2 flex h-4 w-4 items-center justify-center rounded-full border transition ${
+                                              active
+                                                ? 'border-white bg-white text-emerald-700'
+                                                : 'border-slate-300 bg-white text-transparent'
+                                            }`}
+                                          >
+                                            <Check
+                                              className="h-2.5 w-2.5"
+                                              strokeWidth={3}
+                                            />
+                                          </span>
                                           <span className="text-base font-bold">
                                             {opt.short}
                                           </span>
                                           <span
                                             className={`mt-0.5 text-[11px] leading-tight ${
                                               active
-                                                ? 'text-emerald-50'
+                                                ? 'font-medium text-emerald-50'
                                                 : 'text-slate-500'
                                             }`}
                                           >
@@ -916,7 +1064,11 @@ export function SurveyModuleRunner({
                                       aria-invalid={Boolean(err)}
                                       value={textStr}
                                       onChange={(e) =>
-                                        setAnswer(q.code, e.target.value)
+                                        setAnswer(
+                                          activeTask.key,
+                                          q.code,
+                                          e.target.value
+                                        )
                                       }
                                       placeholder="Tuliskan masukan yang jelas, jujur, dan membangun..."
                                       className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:bg-slate-50 disabled:opacity-60"

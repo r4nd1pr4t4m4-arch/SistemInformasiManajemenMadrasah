@@ -224,7 +224,8 @@ export async function getSurveyQuestionsForGroup(
     .select('*')
     .eq('respondent_group', respondentGroup)
     .eq('is_active', true)
-    .order('sort_order', { ascending: true });
+    .order('sort_order', { ascending: true })
+    .order('code', { ascending: true });
 
   if (error) {
     throw error;
@@ -238,11 +239,15 @@ export async function getCompletedItemKeySet(
   periodId: string,
   respondentToken: string
 ): Promise<Set<string>> {
-  const { data } = await surveyDb
+  const { data, error } = await surveyDb
     .from('survey_item_completions')
     .select('module_code, target_key')
     .eq('period_id', periodId)
     .eq('respondent_token', respondentToken);
+
+  if (error) {
+    throw error;
+  }
 
   const set = new Set<string>();
   for (const row of data ?? []) {
