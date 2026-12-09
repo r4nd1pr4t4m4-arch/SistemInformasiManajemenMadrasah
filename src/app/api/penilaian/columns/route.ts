@@ -10,17 +10,17 @@ import {
 
 const CreateColumnSchema = z.object({
   subject_id: z.string().uuid(),
-  grade_level: z.string().min(1),
+  grade_level: z.string().trim().min(1).max(20),
   category: z.enum(['FORMATIF', 'SUMATIF', 'PRAKTIK']),
   chapter_id: z.string().uuid().nullable().optional(),
   naming_mode: z.enum(['AUTO', 'CUSTOM']).default('AUTO'),
-  label: z.string().max(80).optional(),
+  label: z.string().trim().max(80).optional(),
 });
 
 const UpdateColumnSchema = z.object({
   id: z.string().uuid(),
   naming_mode: z.enum(['AUTO', 'CUSTOM']),
-  label: z.string().min(1).max(80).optional(),
+  label: z.string().trim().min(1).max(80).optional(),
 });
 
 function canManageSubjectGrade(

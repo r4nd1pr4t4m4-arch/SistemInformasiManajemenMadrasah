@@ -217,18 +217,18 @@ export async function GET(request: Request) {
     };
   })();
 
+  const examByKey = new Map(
+    (examRows || []).map((e) => [`${e.student_id}::${e.exam_type}`, e])
+  );
+
   const rows = students.map((st) => {
     const colBucket = studentColScores.get(st.id);
     const formatifAvg = computeAverageScore(colBucket?.FORMATIF || []);
     const sumatifAvg = computeAverageScore(colBucket?.SUMATIF || []);
     const praktikAvg = hasPraktik ? computeAverageScore(colBucket?.PRAKTIK || []) : null;
 
-    const stsRow = (examRows || []).find(
-      (e) => e.student_id === st.id && e.exam_type === 'STS'
-    );
-    const sasRow = (examRows || []).find(
-      (e) => e.student_id === st.id && e.exam_type === 'SAS'
-    );
+    const stsRow = examByKey.get(`${st.id}::STS`);
+    const sasRow = examByKey.get(`${st.id}::SAS`);
 
     const stsEffective = stsRow
       ? computeExamEffectiveScore(

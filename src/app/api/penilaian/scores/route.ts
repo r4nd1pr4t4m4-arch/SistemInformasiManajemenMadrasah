@@ -296,6 +296,18 @@ export async function POST(request: Request) {
       );
     }
 
+    const seenColumnScoreKeys = new Set<string>();
+    for (const item of parsed.data.scores) {
+      const key = `${item.column_id}::${item.student_id}`;
+      if (seenColumnScoreKeys.has(key)) {
+        return NextResponse.json(
+          { error: 'Terdapat duplikasi data nilai siswa pada kolom yang sama.' },
+          { status: 400 }
+        );
+      }
+      seenColumnScoreKeys.add(key);
+    }
+
     const { data: classroom } = await db
       .from('classrooms')
       .select('id, grade_level')
@@ -399,6 +411,17 @@ export async function POST(request: Request) {
         { error: 'Anda tidak memiliki izin mengubah nilai pada kelas/mapel ini.' },
         { status: 403 }
       );
+    }
+
+    const seenExamStudentIds = new Set<string>();
+    for (const item of parsed.data.scores) {
+      if (seenExamStudentIds.has(item.student_id)) {
+        return NextResponse.json(
+          { error: 'Terdapat duplikasi data nilai ujian untuk siswa yang sama.' },
+          { status: 400 }
+        );
+      }
+      seenExamStudentIds.add(item.student_id);
     }
 
     const { data: classroom } = await db

@@ -36,10 +36,6 @@ export default function PenilaianSubjectTypePage() {
   const searchParams = useSearchParams();
   const { user, roles, loading, hasPermission } = usePortalSession();
 
-  const [sessionExpired, setSessionExpired] = useState(false);
-  const [accessDenied, setAccessDenied] = useState(false);
-  const [accessDeniedMessage, setAccessDeniedMessage] = useState<string | undefined>(undefined);
-
   const subjectId = params?.subjectId || '';
   const typeKey = (params?.type || '').toLowerCase();
   const assessmentType = TYPE_MAP[typeKey];
@@ -47,21 +43,35 @@ export default function PenilaianSubjectTypePage() {
   const classroomId = searchParams.get('classroomId');
   const isValidSubjectId = UUID_REGEX.test(subjectId);
 
-  const handleAuthError = useCallback((status: 401 | 403, message?: string) => {
-    if (status === 401) {
-      clearPortalSessionCache();
-      setSessionExpired(true);
-    } else if (status === 403) {
-      setAccessDenied(true);
-      setAccessDeniedMessage(message);
-    }
-  }, []);
+  const routeKey = `${subjectId}:${typeKey}`;
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [accessDeniedState, setAccessDeniedState] = useState<{
+    key: string;
+    message?: string;
+  } | null>(null);
+
+  const accessDenied = accessDeniedState?.key === routeKey;
+  const accessDeniedMessage = accessDenied ? accessDeniedState?.message : undefined;
+
+  const handleAuthError = useCallback(
+    (status: 401 | 403, message?: string) => {
+      if (status === 401) {
+        clearPortalSessionCache();
+        setSessionExpired(true);
+      } else if (status === 403) {
+        setAccessDeniedState({ key: routeKey, message });
+      }
+    },
+    [routeKey]
+  );
 
   if (loading) {
     return <AkademikLoading label="Memuat sesi penilaian..." />;
   }
 
-  const returnPath = `/portal/penilaian/${encodeURIComponent(subjectId)}/${encodeURIComponent(typeKey)}`;
+  const returnQuery = searchParams.toString();
+  const baseReturnPath = `/portal/penilaian/${encodeURIComponent(subjectId)}/${encodeURIComponent(typeKey)}`;
+  const returnPath = returnQuery ? `${baseReturnPath}?${returnQuery}` : baseReturnPath;
 
   if (!user || sessionExpired) {
     return (
@@ -94,12 +104,13 @@ export default function PenilaianSubjectTypePage() {
   }
 
   const isSuperadmin = roles.includes('SUPERADMIN');
+  const hasTeacherModuleRole = hasPermission(PERMISSIONS.PENILAIAN_TEACHER);
   const canOpenMonitoring = hasPermission(PERMISSIONS.PENILAIAN_ADMIN_READ);
   const taughtSubject = user.teacherAssignments?.taughtSubjects?.find(
     (s) => s.subjectId === subjectId
   );
 
-  if (accessDenied || (!isSuperadmin && !taughtSubject)) {
+  if (accessDenied || !hasTeacherModuleRole || (!isSuperadmin && !taughtSubject)) {
     return (
       <div className="max-w-7xl mx-auto py-4">
         <PermissionDeniedState
@@ -135,6 +146,25 @@ export default function PenilaianSubjectTypePage() {
             >
               <span>Buka Monitoring Penilaian</span>
               <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (classrooms.length === 0) {
+    return (
+      <div className="max-w-4xl mx-auto py-4">
+        <EmptyState
+          title="Belum Ada Kelas Diampu"
+          description="Belum ada kelas aktif yang ditugaskan untuk mata pelajaran ini pada tahun ajaran/semester aktif."
+          action={
+            <Link
+              href="/portal"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+            >
+              <span>Kembali ke Portal</span>
             </Link>
           }
         />

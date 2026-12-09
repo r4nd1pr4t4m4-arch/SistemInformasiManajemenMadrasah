@@ -13,43 +13,64 @@ import {
 interface ExamColumnTogglesProps {
   type: Exclude<AssessmentMenuType, 'RAPORT'>;
   examConfig: ExamConfig;
+  disabled?: boolean;
   onChange: (updater: (prev: ExamConfig) => ExamConfig) => void;
 }
 
-export function ExamColumnToggles({ type, examConfig, onChange }: ExamColumnTogglesProps) {
+export function ExamColumnToggles({
+  type,
+  examConfig,
+  disabled = false,
+  onChange,
+}: ExamColumnTogglesProps) {
   return (
-    <div className="glass-card rounded-3xl p-4 sm:p-5 flex flex-wrap items-center gap-4">
+    <div className="glass-card rounded-3xl p-4 sm:p-5 flex flex-wrap items-center gap-x-4 gap-y-2">
       <span className="text-xs font-bold text-slate-700">Kolom Opsional {type}:</span>
-      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+      <label
+        className={`min-h-[36px] inline-flex items-center gap-2 text-xs font-medium text-slate-700 ${
+          disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+        }`}
+      >
         <input
           type="checkbox"
+          disabled={disabled}
           checked={examConfig.enable_remedial}
           onChange={(e) =>
             onChange((prev) => ({ ...prev, enable_remedial: e.target.checked }))
           }
-          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed"
         />
         <span>Tampilkan Kolom Remedial</span>
       </label>
-      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+      <label
+        className={`min-h-[36px] inline-flex items-center gap-2 text-xs font-medium text-slate-700 ${
+          disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+        }`}
+      >
         <input
           type="checkbox"
+          disabled={disabled}
           checked={examConfig.enable_enrichment}
           onChange={(e) =>
             onChange((prev) => ({ ...prev, enable_enrichment: e.target.checked }))
           }
-          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed"
         />
         <span>Tampilkan Kolom Pengayaan</span>
       </label>
-      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+      <label
+        className={`min-h-[36px] inline-flex items-center gap-2 text-xs font-medium text-slate-700 ${
+          disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+        }`}
+      >
         <input
           type="checkbox"
+          disabled={disabled}
           checked={examConfig.enable_notes}
           onChange={(e) =>
             onChange((prev) => ({ ...prev, enable_notes: e.target.checked }))
           }
-          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed"
         />
         <span>Tampilkan Kolom Catatan</span>
       </label>
@@ -68,6 +89,7 @@ interface ExamRowFlags {
   effectiveExamScore: number | null;
   isRemInvalid: boolean;
   isEnrInvalid: boolean;
+  isNotesInvalid: boolean;
   disableScoreInput: boolean;
   disableRemedialInput: boolean;
   disableEnrichmentInput: boolean;
@@ -81,6 +103,9 @@ function getExamRowFlags(
   const scoreNum = parseNumericInput(examRow.score);
   const remNum = parseNumericInput(examRow.remedial_score);
   const enrNum = parseNumericInput(examRow.enrichment_score);
+  const hasRawRem = examRow.remedial_score.trim() !== '';
+  const hasRawEnr = examRow.enrichment_score.trim() !== '';
+
   const isScoreInvalid =
     (examRow.score.trim() !== '' && scoreNum === null) ||
     (scoreNum !== null && (scoreNum < 0 || scoreNum > 100));
@@ -88,19 +113,30 @@ function getExamRowFlags(
   const missingRequiredRemedial = needsRemedial && remNum === null;
   const effectiveExamScore = computeExamEffectiveScore(scoreNum, remNum, enrNum);
   const isRemBelowKkm =
-    remNum !== null && effectiveExamScore !== null && effectiveExamScore < kkmMinScore;
+    scoreNum !== null &&
+    remNum !== null &&
+    effectiveExamScore !== null &&
+    effectiveExamScore < kkmMinScore;
+  const isRemConflict =
+    remNum !== null && (scoreNum === null || scoreNum >= kkmMinScore || enrNum !== null);
   const isRemInvalid =
-    (examRow.remedial_score.trim() !== '' && remNum === null) ||
+    (hasRawRem && remNum === null) ||
     (remNum !== null && (remNum < 0 || remNum > 100)) ||
-    isRemBelowKkm;
+    isRemBelowKkm ||
+    isRemConflict;
+  const isEnrConflict =
+    enrNum !== null && (scoreNum === null || needsRemedial || remNum !== null);
   const isEnrInvalid =
-    (examRow.enrichment_score.trim() !== '' && enrNum === null) ||
-    (enrNum !== null && (enrNum < 0 || enrNum > 100));
+    (hasRawEnr && enrNum === null) ||
+    (enrNum !== null && (enrNum < 0 || enrNum > 100)) ||
+    isEnrConflict;
+  const isNotesInvalid = examRow.notes.trim().length > 500;
+
   const disableScoreInput = !canEdit || remNum !== null || enrNum !== null;
   const disableRemedialInput =
-    !canEdit || scoreNum === null || scoreNum >= kkmMinScore || enrNum !== null;
+    !canEdit || (!hasRawRem && (scoreNum === null || scoreNum >= kkmMinScore || enrNum !== null));
   const disableEnrichmentInput =
-    !canEdit || scoreNum === null || needsRemedial || remNum !== null;
+    !canEdit || (!hasRawEnr && (scoreNum === null || needsRemedial || remNum !== null));
 
   return {
     examRow,
@@ -113,6 +149,7 @@ function getExamRowFlags(
     effectiveExamScore,
     isRemInvalid,
     isEnrInvalid,
+    isNotesInvalid,
     disableScoreInput,
     disableRemedialInput,
     disableEnrichmentInput,
@@ -127,6 +164,7 @@ interface ExamScoreSectionProps {
   examConfig: ExamConfig;
   examScoresMap: Record<string, ExamScoreState>;
   showAnyRemedial: boolean;
+  showAnyEnrichment?: boolean;
   kkmMinScore: number;
   canEdit: boolean;
   onExamRowChange: (studentId: string, nextRow: ExamScoreState) => void;
@@ -140,10 +178,12 @@ export function ExamScoreSection({
   examConfig,
   examScoresMap,
   showAnyRemedial,
+  showAnyEnrichment,
   kkmMinScore,
   canEdit,
   onExamRowChange,
 }: ExamScoreSectionProps) {
+  const effectiveShowEnrichment = showAnyEnrichment ?? examConfig.enable_enrichment;
   return (
     <div className="glass-card rounded-3xl overflow-hidden">
       {filteredStudents.length === 0 ? (
@@ -173,6 +213,7 @@ export function ExamScoreSection({
                 effectiveExamScore,
                 isRemInvalid,
                 isEnrInvalid,
+                isNotesInvalid,
                 disableScoreInput,
                 disableRemedialInput,
                 disableEnrichmentInput,
@@ -194,8 +235,8 @@ export function ExamScoreSection({
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-semibold text-slate-600">
+                    <div className="min-w-0 space-y-1">
+                      <label className="block text-[11px] font-semibold text-slate-600 truncate">
                         Nilai {type}
                       </label>
                       <DecimalInput
@@ -206,7 +247,14 @@ export function ExamScoreSection({
                           onExamRowChange(st.id, { ...examRow, score: val })
                         }
                         placeholder="0-100"
-                        className={`w-full px-2.5 py-2 rounded-xl border text-xs font-semibold focus:outline-none focus:ring-2 ${isScoreInvalid
+                        aria-label={`Nilai ${type} untuk ${st.full_name}`}
+                        aria-invalid={isScoreInvalid || undefined}
+                        title={
+                          canEdit && (remNum !== null || enrNum !== null)
+                            ? 'Kosongkan nilai Remedial/Pengayaan terlebih dahulu untuk mengubah nilai utama'
+                            : undefined
+                        }
+                        className={`w-full min-h-[40px] px-2.5 py-2 rounded-xl border text-xs font-semibold focus:outline-none focus:ring-2 ${isScoreInvalid
                             ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
                             : needsRemedial
                               ? 'border-amber-400 bg-amber-50 text-amber-900 focus:ring-amber-500'
@@ -216,8 +264,8 @@ export function ExamScoreSection({
                     </div>
 
                     {showAnyRemedial && (
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-slate-600">
+                      <div className="min-w-0 space-y-1">
+                        <label className="block text-[11px] font-semibold text-slate-600 truncate">
                           Remedial {needsRemedial && <span className="text-rose-600">(Wajib)</span>}
                         </label>
                         <DecimalInput
@@ -236,7 +284,9 @@ export function ExamScoreSection({
                                   ? 'Wajib'
                                   : 'Opsional'
                           }
-                          className={`w-full px-2.5 py-2 rounded-xl border text-xs font-semibold focus:outline-none focus:ring-2 ${missingRequiredRemedial || isRemInvalid
+                          aria-label={`Nilai Remedial ${type} untuk ${st.full_name}`}
+                          aria-invalid={missingRequiredRemedial || isRemInvalid || undefined}
+                          className={`w-full min-h-[40px] px-2.5 py-2 rounded-xl border text-xs font-semibold focus:outline-none focus:ring-2 ${missingRequiredRemedial || isRemInvalid
                               ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
                               : 'border-slate-200 bg-white text-slate-800 focus:ring-emerald-500'
                             } disabled:bg-slate-100 disabled:text-slate-400`}
@@ -244,9 +294,9 @@ export function ExamScoreSection({
                       </div>
                     )}
 
-                    {examConfig.enable_enrichment && (
-                      <div className="space-y-1">
-                        <label className="text-[11px] font-semibold text-slate-600">
+                    {effectiveShowEnrichment && (
+                      <div className="min-w-0 space-y-1">
+                        <label className="block text-[11px] font-semibold text-slate-600 truncate">
                           Pengayaan
                         </label>
                         <DecimalInput
@@ -259,7 +309,9 @@ export function ExamScoreSection({
                           placeholder={
                             needsRemedial || remNum !== null ? 'Terkunci (Remedial)' : 'Opsional'
                           }
-                          className={`w-full px-2.5 py-2 rounded-xl border text-xs font-semibold focus:outline-none focus:ring-2 ${isEnrInvalid
+                          aria-label={`Nilai Pengayaan ${type} untuk ${st.full_name}`}
+                          aria-invalid={isEnrInvalid || undefined}
+                          className={`w-full min-h-[40px] px-2.5 py-2 rounded-xl border text-xs font-semibold focus:outline-none focus:ring-2 ${isEnrInvalid
                               ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
                               : 'border-slate-200 bg-white text-slate-800 focus:ring-emerald-500'
                             } disabled:bg-slate-100 disabled:text-slate-400`}
@@ -268,19 +320,26 @@ export function ExamScoreSection({
                     )}
 
                     {examConfig.enable_notes && (
-                      <div className="space-y-1 col-span-2">
-                        <label className="text-[11px] font-semibold text-slate-600">
+                      <div className="min-w-0 space-y-1 col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-600">
                           Catatan
                         </label>
                         <input
                           type="text"
+                          maxLength={500}
                           disabled={!canEdit}
                           value={examRow.notes}
                           onChange={(e) =>
                             onExamRowChange(st.id, { ...examRow, notes: e.target.value })
                           }
                           placeholder="Catatan guru..."
-                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                          aria-label={`Catatan ${type} untuk ${st.full_name}`}
+                          aria-invalid={isNotesInvalid || undefined}
+                          className={`w-full min-h-[40px] px-2.5 py-2 rounded-xl border text-xs focus:outline-none focus:ring-2 disabled:bg-slate-100 ${
+                            isNotesInvalid
+                              ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
+                              : 'border-slate-200 bg-white focus:ring-emerald-500'
+                          }`}
                         />
                       </div>
                     )}
@@ -297,14 +356,14 @@ export function ExamScoreSection({
                 <tr>
                   <th className="px-4 py-3 font-bold w-10">No</th>
                   <th className="px-4 py-3 font-bold min-w-[90px]">NIS</th>
-                  <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200/80 px-4 py-3 font-bold min-w-[200px]">
+                  <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200/80 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)] px-4 py-3 font-bold min-w-[200px]">
                     Nama Siswa
                   </th>
                   <th className="px-3 py-3 font-bold min-w-[120px]">Nilai {type}</th>
                   {showAnyRemedial && (
                     <th className="px-3 py-3 font-bold min-w-[130px]">Remedial</th>
                   )}
-                  {examConfig.enable_enrichment && (
+                  {effectiveShowEnrichment && (
                     <th className="px-3 py-3 font-bold min-w-[130px]">Pengayaan</th>
                   )}
                   {examConfig.enable_notes && (
@@ -333,6 +392,7 @@ export function ExamScoreSection({
                     effectiveExamScore,
                     isRemInvalid,
                     isEnrInvalid,
+                    isNotesInvalid,
                     disableScoreInput,
                     disableRemedialInput,
                     disableEnrichmentInput,
@@ -344,7 +404,7 @@ export function ExamScoreSection({
                       <td className="px-4 py-2.5 text-slate-600 font-mono">
                         {st.nis || '-'}
                       </td>
-                      <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100 px-4 py-2.5 font-semibold text-slate-900">
+                      <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)] px-4 py-2.5 font-semibold text-slate-900">
                         {st.full_name}
                       </td>
                       <td className="px-3 py-2">
@@ -356,6 +416,13 @@ export function ExamScoreSection({
                             onExamRowChange(st.id, { ...examRow, score: val })
                           }
                           placeholder="0-100"
+                          aria-label={`Nilai ${type} untuk ${st.full_name}`}
+                          aria-invalid={isScoreInvalid || undefined}
+                          title={
+                            canEdit && (remNum !== null || enrNum !== null)
+                              ? 'Kosongkan nilai Remedial/Pengayaan terlebih dahulu untuk mengubah nilai utama'
+                              : undefined
+                          }
                           className={`w-24 px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none focus:ring-2 ${isScoreInvalid
                               ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
                               : needsRemedial
@@ -383,6 +450,8 @@ export function ExamScoreSection({
                                       ? 'Wajib'
                                       : 'Opsional'
                               }
+                              aria-label={`Nilai Remedial ${type} untuk ${st.full_name}`}
+                              aria-invalid={missingRequiredRemedial || isRemInvalid || undefined}
                               className={`w-24 px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none focus:ring-2 ${missingRequiredRemedial || isRemInvalid
                                   ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
                                   : 'border-slate-200 bg-white text-slate-800 focus:ring-emerald-500'
@@ -394,7 +463,7 @@ export function ExamScoreSection({
                           </div>
                         </td>
                       )}
-                      {examConfig.enable_enrichment && (
+                      {effectiveShowEnrichment && (
                         <td className="px-3 py-2">
                           <DecimalInput
                             maxDecimals={2}
@@ -406,6 +475,8 @@ export function ExamScoreSection({
                             placeholder={
                               needsRemedial || remNum !== null ? 'Terkunci' : 'Opsional'
                             }
+                            aria-label={`Nilai Pengayaan ${type} untuk ${st.full_name}`}
+                            aria-invalid={isEnrInvalid || undefined}
                             className={`w-24 px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none focus:ring-2 ${isEnrInvalid
                                 ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
                                 : 'border-slate-200 bg-white text-slate-800 focus:ring-emerald-500'
@@ -417,13 +488,20 @@ export function ExamScoreSection({
                         <td className="px-3 py-2">
                           <input
                             type="text"
+                            maxLength={500}
                             disabled={!canEdit}
                             value={examRow.notes}
                             onChange={(e) =>
                               onExamRowChange(st.id, { ...examRow, notes: e.target.value })
                             }
                             placeholder="Catatan guru..."
-                            className="w-full min-w-[180px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                            aria-label={`Catatan ${type} untuk ${st.full_name}`}
+                            aria-invalid={isNotesInvalid || undefined}
+                            className={`w-full min-w-[180px] px-2.5 py-1.5 rounded-lg border text-xs focus:outline-none focus:ring-2 disabled:bg-slate-100 ${
+                              isNotesInvalid
+                                ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
+                                : 'border-slate-200 bg-white focus:ring-emerald-500'
+                            }`}
                           />
                         </td>
                       )}

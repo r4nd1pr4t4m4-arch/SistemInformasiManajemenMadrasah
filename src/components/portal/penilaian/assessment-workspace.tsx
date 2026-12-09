@@ -76,6 +76,7 @@ export function AssessmentWorkspace({
   const [saving, setSaving] = useState(false);
   const [mutatingMeta, setMutatingMeta] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [studentSearch, setStudentSearch] = useState('');
@@ -179,9 +180,10 @@ export function AssessmentWorkspace({
           enrichment_score: number | null;
           notes: string | null;
         }>) || [];
+      const examByStudent = new Map(examRows.map((e) => [e.student_id, e]));
       const map: Record<string, ExamScoreState> = {};
       for (const st of studentList) {
-        const found = examRows.find((e) => e.student_id === st.id);
+        const found = examByStudent.get(st.id);
         map[st.id] = {
           score: found?.score !== null && found?.score !== undefined ? String(found.score) : '',
           remedial_score:
@@ -400,6 +402,18 @@ export function AssessmentWorkspace({
     };
   }, [onDirtyChange]);
 
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [hasUnsavedChanges]);
+
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     if (!q) return students;
@@ -460,7 +474,10 @@ export function AssessmentWorkspace({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menambah BAB.';
-        handleHttpAuthStatus(res.status, errMsg);
+        if (handleHttpAuthStatus(res.status, errMsg)) {
+          setConfirmModal(null);
+          return;
+        }
         throw new Error(errMsg);
       }
       setNewChapterTitle('');
@@ -501,7 +518,10 @@ export function AssessmentWorkspace({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = typeof data.error === 'string' ? data.error : 'Gagal memperbarui BAB.';
-        handleHttpAuthStatus(res.status, errMsg);
+        if (handleHttpAuthStatus(res.status, errMsg)) {
+          setConfirmModal(null);
+          return;
+        }
         throw new Error(errMsg);
       }
       setEditingChapterId(null);
@@ -545,7 +565,10 @@ export function AssessmentWorkspace({
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menghapus BAB.';
-            handleHttpAuthStatus(res.status, errMsg);
+            if (handleHttpAuthStatus(res.status, errMsg)) {
+              setConfirmModal(null);
+              return;
+            }
             throw new Error(errMsg);
           }
           setConfirmModal(null);
@@ -583,7 +606,10 @@ export function AssessmentWorkspace({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menambah kolom.';
-        handleHttpAuthStatus(res.status, errMsg);
+        if (handleHttpAuthStatus(res.status, errMsg)) {
+          setConfirmModal(null);
+          return;
+        }
         throw new Error(errMsg);
       }
       setNewColLabel('');
@@ -605,9 +631,16 @@ export function AssessmentWorkspace({
       showToast('error', 'Buat atau pilih BAB terlebih dahulu.');
       return;
     }
-    if (newColNamingMode === 'CUSTOM' && !newColLabel.trim()) {
-      showToast('error', 'Nama kolom custom wajib diisi.');
-      return;
+    if (newColNamingMode === 'CUSTOM') {
+      const trimmedLabel = newColLabel.trim();
+      if (!trimmedLabel) {
+        showToast('error', 'Nama kolom custom wajib diisi.');
+        return;
+      }
+      if (trimmedLabel.length > 80) {
+        showToast('error', 'Nama kolom maksimal 80 karakter.');
+        return;
+      }
     }
     runWithDirtyCheck('menambah kolom penilaian', executeAddColumn);
   }
@@ -629,7 +662,10 @@ export function AssessmentWorkspace({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = typeof data.error === 'string' ? data.error : 'Gagal memperbarui kolom.';
-        handleHttpAuthStatus(res.status, errMsg);
+        if (handleHttpAuthStatus(res.status, errMsg)) {
+          setConfirmModal(null);
+          return;
+        }
         throw new Error(errMsg);
       }
       setEditingColId(null);
@@ -645,9 +681,16 @@ export function AssessmentWorkspace({
 
   function handleUpdateColumn(id: string) {
     if (!canEdit || mutatingRef.current) return;
-    if (editingColMode === 'CUSTOM' && !editingColLabel.trim()) {
-      showToast('error', 'Nama kolom custom tidak boleh kosong.');
-      return;
+    if (editingColMode === 'CUSTOM') {
+      const trimmedLabel = editingColLabel.trim();
+      if (!trimmedLabel) {
+        showToast('error', 'Nama kolom custom tidak boleh kosong.');
+        return;
+      }
+      if (trimmedLabel.length > 80) {
+        showToast('error', 'Nama kolom maksimal 80 karakter.');
+        return;
+      }
     }
     runWithDirtyCheck('memperbarui nama kolom', () => executeUpdateColumn(id));
   }
@@ -677,7 +720,10 @@ export function AssessmentWorkspace({
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menghapus kolom.';
-            handleHttpAuthStatus(res.status, errMsg);
+            if (handleHttpAuthStatus(res.status, errMsg)) {
+              setConfirmModal(null);
+              return;
+            }
             throw new Error(errMsg);
           }
           setConfirmModal(null);
@@ -695,7 +741,9 @@ export function AssessmentWorkspace({
   }
 
   async function handleSaveScores() {
-    if (!canEdit || savingRef.current || loading) return;
+    if (!canEdit || savingRef.current || loading || students.length === 0 || (!isExam && columns.length === 0)) {
+      return;
+    }
     if (validationErrors.length > 0) {
       showToast('error', validationErrors[0]);
       return;
@@ -730,7 +778,10 @@ export function AssessmentWorkspace({
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menyimpan nilai.';
-          handleHttpAuthStatus(res.status, errMsg);
+          if (handleHttpAuthStatus(res.status, errMsg)) {
+            setConfirmModal(null);
+            return;
+          }
           throw new Error(errMsg);
         }
       } else {
@@ -759,7 +810,10 @@ export function AssessmentWorkspace({
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menyimpan nilai ujian.';
-          handleHttpAuthStatus(res.status, errMsg);
+          if (handleHttpAuthStatus(res.status, errMsg)) {
+            setConfirmModal(null);
+            return;
+          }
           throw new Error(errMsg);
         }
       }
@@ -782,6 +836,18 @@ export function AssessmentWorkspace({
       showToast('error', 'Gagal mengekspor dokumen PDF. Silakan coba lagi.');
     } finally {
       setExportingPdf(false);
+    }
+  }
+
+  function handleExportXlsx() {
+    if (exportingXlsx) return;
+    setExportingXlsx(true);
+    try {
+      exportAssessmentToXlsx(getExportData());
+    } catch {
+      showToast('error', 'Gagal mengekspor dokumen XLSX. Silakan coba lagi.');
+    } finally {
+      setExportingXlsx(false);
     }
   }
 
@@ -812,11 +878,18 @@ export function AssessmentWorkspace({
   }
 
   const showAnyRemedial =
-    examConfig.enable_remedial ||
-    students.some((st) => {
-      const sc = parseNumericInput(examScoresMap[st.id]?.score ?? '');
-      return sc !== null && sc < kkm.minScore;
-    });
+    isExam &&
+    (examConfig.enable_remedial ||
+      students.some((st) => {
+        const row = examScoresMap[st.id];
+        const sc = parseNumericInput(row?.score ?? '');
+        return (sc !== null && sc < kkm.minScore) || (row?.remedial_score ?? '').trim() !== '';
+      }));
+
+  const showAnyEnrichment =
+    isExam &&
+    (examConfig.enable_enrichment ||
+      students.some((st) => (examScoresMap[st.id]?.enrichment_score ?? '').trim() !== ''));
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 pb-6">
@@ -836,6 +909,7 @@ export function AssessmentWorkspace({
         loading={loading}
         saving={saving}
         exportingPdf={exportingPdf}
+        exportingXlsx={exportingXlsx}
         studentsCount={students.length}
         columnsCount={columns.length}
         validationErrorCount={validationErrors.length}
@@ -854,7 +928,7 @@ export function AssessmentWorkspace({
         onExportPdf={() => {
           void handleExportPdf();
         }}
-        onExportXlsx={() => exportAssessmentToXlsx(getExportData())}
+        onExportXlsx={handleExportXlsx}
         onSaveScores={handleSaveScores}
       />
 
@@ -913,6 +987,7 @@ export function AssessmentWorkspace({
       {!isExam && canEdit && (type !== 'FORMATIF' || selectedChapterId) && (
         <ColumnManagementCard
           type={type}
+          columns={columns}
           columnsCount={columns.length}
           mutatingMeta={mutatingMeta}
           showAddColumn={showAddColumn}
@@ -945,13 +1020,32 @@ export function AssessmentWorkspace({
           onUpdateColumn={handleUpdateColumn}
           onCancelEditColumn={() => {
             setEditingColId(null);
+            setEditingColMode('AUTO');
             setEditingColLabel('');
           }}
+          onStartEditColumn={(col) => {
+            if (!canEdit) return;
+            setShowAddColumn(false);
+            setNewColLabel('');
+            setNewColNamingMode('AUTO');
+            setEditingColId(col.id);
+            setEditingColMode(col.naming_mode);
+            setEditingColLabel(col.label);
+          }}
+          onDeleteColumn={handleDeleteColumn}
         />
       )}
 
       {isExam && canEdit && (
-        <ExamColumnToggles type={type} examConfig={examConfig} onChange={setExamConfig} />
+        <ExamColumnToggles
+          type={type}
+          examConfig={examConfig}
+          disabled={loading || saving}
+          onChange={(updater) => {
+            if (!canEdit) return;
+            setExamConfig(updater);
+          }}
+        />
       )}
 
       {!loading && students.length > 5 && (
@@ -969,11 +1063,22 @@ export function AssessmentWorkspace({
           className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-2.5"
         >
           <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-          <div className="space-y-0.5 min-w-0">
+          <div className="space-y-1 min-w-0">
             <p className="font-bold">
               Perhatian Validasi Nilai ({validationErrors.length} item):
             </p>
-            <p className="break-words">{validationErrors[0]}</p>
+            <ul className="list-disc pl-4 space-y-0.5">
+              {validationErrors.slice(0, 3).map((err, idx) => (
+                <li key={`${idx}-${err}`} className="break-words">
+                  {err}
+                </li>
+              ))}
+            </ul>
+            {validationErrors.length > 3 && (
+              <p className="text-[11px] font-semibold text-rose-700">
+                ...dan {validationErrors.length - 3} kesalahan lainnya.
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -991,10 +1096,12 @@ export function AssessmentWorkspace({
           columnScoresMap={columnScoresMap}
           kkmMinScore={kkm.minScore}
           canEdit={canEdit}
-          onScoreChange={(key, value) =>
-            setColumnScoresMap((prev) => ({ ...prev, [key]: value }))
-          }
+          onScoreChange={(key, value) => {
+            if (!canEdit) return;
+            setColumnScoresMap((prev) => ({ ...prev, [key]: value }));
+          }}
           onStartEditColumn={(col) => {
+            if (!canEdit) return;
             setShowAddColumn(false);
             setNewColLabel('');
             setNewColNamingMode('AUTO');
@@ -1002,7 +1109,10 @@ export function AssessmentWorkspace({
             setEditingColMode(col.naming_mode);
             setEditingColLabel(col.label);
           }}
-          onDeleteColumn={handleDeleteColumn}
+          onDeleteColumn={(id, label) => {
+            if (!canEdit) return;
+            handleDeleteColumn(id, label);
+          }}
         />
       ) : (
         <ExamScoreSection
@@ -1013,11 +1123,13 @@ export function AssessmentWorkspace({
           examConfig={examConfig}
           examScoresMap={examScoresMap}
           showAnyRemedial={showAnyRemedial}
+          showAnyEnrichment={showAnyEnrichment}
           kkmMinScore={kkm.minScore}
           canEdit={canEdit}
-          onExamRowChange={(studentId, nextRow) =>
-            setExamScoresMap((prev) => ({ ...prev, [studentId]: nextRow }))
-          }
+          onExamRowChange={(studentId, nextRow) => {
+            if (!canEdit) return;
+            setExamScoresMap((prev) => ({ ...prev, [studentId]: nextRow }));
+          }}
         />
       )}
 

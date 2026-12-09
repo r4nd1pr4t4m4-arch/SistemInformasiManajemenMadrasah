@@ -150,6 +150,19 @@ export function computeValidationErrors(params: {
     if (row.enrichment_score.trim() !== '' && (enr === null || enr < 0 || enr > 100)) {
       errors.push(`${st.full_name}: nilai pengayaan harus 0–100.`);
     }
+    if (row.notes.trim().length > 500) {
+      errors.push(`${st.full_name}: catatan maksimal 500 karakter.`);
+    }
+    if (score === null && (rem !== null || enr !== null)) {
+      errors.push(
+        `${st.full_name}: nilai utama harus diisi terlebih dahulu sebelum mengisi Remedial atau Pengayaan.`
+      );
+    }
+    if (score !== null && score >= kkmMinScore && rem !== null) {
+      errors.push(
+        `${st.full_name}: nilai (${score}) sudah memenuhi KKM (${kkmMinScore}), sehingga tidak dapat mengisi nilai Remedial.`
+      );
+    }
     if (score !== null && score < kkmMinScore && rem === null) {
       errors.push(
         `${st.full_name}: nilai (${score}) di bawah KKM (${kkmMinScore}), kolom Remedial wajib diisi.`
@@ -160,8 +173,8 @@ export function computeValidationErrors(params: {
         `${st.full_name}: tidak dapat mengisi Pengayaan jika memiliki/wajib Remedial.`
       );
     }
-    if (rem !== null) {
-      const finalRem = score !== null ? Math.round(((score + rem) / 2) * 100) / 100 : rem;
+    if (rem !== null && score !== null) {
+      const finalRem = Math.round(((score + rem) / 2) * 100) / 100;
       if (finalRem < kkmMinScore) {
         errors.push(
           `${st.full_name}: nilai akhir (${finalRem}) masih di bawah KKM (${kkmMinScore}). Naikkan nilai Remedial agar nilai akhir >= ${kkmMinScore}.`
@@ -243,13 +256,18 @@ export function buildAssessmentExportData(params: {
   const showRem =
     examConfig.enable_remedial ||
     students.some((st) => {
-      const sc = parseNumericInput(examScoresMap[st.id]?.score ?? '');
-      return sc !== null && sc < kkm.minScore;
+      const row = examScoresMap[st.id];
+      const sc = parseNumericInput(row?.score ?? '');
+      return (sc !== null && sc < kkm.minScore) || (row?.remedial_score ?? '').trim() !== '';
     });
+
+  const showEnr =
+    examConfig.enable_enrichment ||
+    students.some((st) => (examScoresMap[st.id]?.enrichment_score ?? '').trim() !== '');
 
   const headers = ['No', 'NIS', 'Nama Siswa', `Nilai ${type}`];
   if (showRem) headers.push('Remedial');
-  if (examConfig.enable_enrichment) headers.push('Pengayaan');
+  if (showEnr) headers.push('Pengayaan');
   if (examConfig.enable_notes) headers.push('Catatan');
   headers.push('Nilai Akhir');
 
@@ -261,7 +279,7 @@ export function buildAssessmentExportData(params: {
     const effective = computeExamEffectiveScore(sc, rem, enr);
     const base: Array<string | number> = [idx + 1, st.nis || '-', st.full_name, sc ?? '-'];
     if (showRem) base.push(rem ?? '-');
-    if (examConfig.enable_enrichment) base.push(enr ?? '-');
+    if (showEnr) base.push(enr ?? '-');
     if (examConfig.enable_notes) base.push(row?.notes.trim() || '-');
     base.push(effective ?? '-');
     return base;

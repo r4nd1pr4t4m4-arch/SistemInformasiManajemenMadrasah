@@ -78,6 +78,7 @@ export function RaportWorkspace({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [studentSearch, setStudentSearch] = useState('');
@@ -239,19 +240,37 @@ export function RaportWorkspace({
   );
 
   const weightTotal = useMemo(() => {
-    const total =
-      parsedWeights.weight_formatif +
-      parsedWeights.weight_sumatif +
-      parsedWeights.weight_sts +
-      parsedWeights.weight_sas +
-      (hasPraktik ? parsedWeights.weight_praktik : 0);
-    return Number.isNaN(total) ? 0 : Math.round(total * 100) / 100;
+    const values = [
+      parsedWeights.weight_formatif,
+      parsedWeights.weight_sumatif,
+      parsedWeights.weight_sts,
+      parsedWeights.weight_sas,
+      ...(hasPraktik ? [parsedWeights.weight_praktik] : []),
+    ];
+    const total = values.reduce((acc, v) => acc + (Number.isFinite(v) ? v : 0), 0);
+    return Math.round(total * 100) / 100;
   }, [parsedWeights, hasPraktik]);
 
   const weightError = useMemo(
     () => validateRaportWeights(parsedWeights, hasPraktik),
     [parsedWeights, hasPraktik]
   );
+
+  const savedWeights: RaportWeights = useMemo(() => {
+    const safeParse = (raw: string) => {
+      const n = parseDecimalInput(raw);
+      return n !== null && Number.isFinite(n) ? n : 0;
+    };
+    return {
+      weight_formatif: safeParse(initialWeightsInput.weight_formatif),
+      weight_sumatif: safeParse(initialWeightsInput.weight_sumatif),
+      weight_sts: safeParse(initialWeightsInput.weight_sts),
+      weight_sas: safeParse(initialWeightsInput.weight_sas),
+      weight_praktik: hasPraktik ? safeParse(initialWeightsInput.weight_praktik) : 0,
+    };
+  }, [initialWeightsInput, hasPraktik]);
+
+  const displayWeights: RaportWeights = weightError ? savedWeights : parsedWeights;
 
   const hasUnsavedWeights = useMemo(
     () =>
@@ -273,6 +292,18 @@ export function RaportWorkspace({
       onDirtyChange?.(false);
     };
   }, [onDirtyChange]);
+
+  useEffect(() => {
+    if (!hasUnsavedWeights) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [hasUnsavedWeights]);
 
   // Live preview of raport scores when weights are edited
   const computedRows = useMemo(() => {
@@ -336,7 +367,10 @@ export function RaportWorkspace({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = typeof data.error === 'string' ? data.error : 'Gagal menyimpan bobot raport.';
-        handleHttpAuthStatus(res.status, errMsg);
+        if (handleHttpAuthStatus(res.status, errMsg)) {
+          setConfirmSwitchClassroomId(null);
+          return;
+        }
         throw new Error(errMsg);
       }
       showToast('success', 'Bobot nilai raport berhasil disimpan dan diterapkan.');
@@ -361,6 +395,18 @@ export function RaportWorkspace({
     }
   }
 
+  function handleExportXlsx() {
+    if (exportingXlsx) return;
+    setExportingXlsx(true);
+    try {
+      exportAssessmentToXlsx(buildExportData());
+    } catch {
+      showToast('error', 'Gagal mengekspor dokumen XLSX. Silakan coba lagi.');
+    } finally {
+      setExportingXlsx(false);
+    }
+  }
+
   function buildExportData() {
     const title = `Nilai Raport ${subjectInfo?.name || ''}`;
     const subtitle = `Kelas ${classroomInfo?.name || ''} | TA ${academicYear?.name || ''} (${academicYear?.semester || ''}) | KKM: ${kkm.minScore}`;
@@ -371,12 +417,12 @@ export function RaportWorkspace({
       'No',
       'NIS',
       'Nama Siswa',
-      `Formatif (${parsedWeights.weight_formatif}%)`,
-      `Sumatif (${parsedWeights.weight_sumatif}%)`,
-      `STS (${parsedWeights.weight_sts}%)`,
-      `SAS (${parsedWeights.weight_sas}%)`,
+      `Formatif (${displayWeights.weight_formatif}%)`,
+      `Sumatif (${displayWeights.weight_sumatif}%)`,
+      `STS (${displayWeights.weight_sts}%)`,
+      `SAS (${displayWeights.weight_sas}%)`,
     ];
-    if (hasPraktik) headers.push(`Praktik (${parsedWeights.weight_praktik}%)`);
+    if (hasPraktik) headers.push(`Praktik (${displayWeights.weight_praktik}%)`);
     headers.push('Nilai Raport', 'Keterangan');
 
     const exportRows = computedRows.map((r, idx) => {
@@ -456,7 +502,7 @@ export function RaportWorkspace({
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto min-w-0">
           <select
             value={effectiveClassroomId}
             aria-label="Pilih kelas"
@@ -470,7 +516,7 @@ export function RaportWorkspace({
               setStudentSearch('');
               setSelectedClassroomId(nextId);
             }}
-            className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full sm:w-auto min-w-0 min-h-[40px] sm:min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             {sortedClassrooms.map((c) => (
               <option key={c.id} value={c.id}>
@@ -479,7 +525,7 @@ export function RaportWorkspace({
             ))}
           </select>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               aria-busy={exportingPdf || undefined}
@@ -487,7 +533,7 @@ export function RaportWorkspace({
                 void handleExportPdf();
               }}
               disabled={loading || exportingPdf || computedRows.length === 0}
-              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex-1 sm:flex-initial min-h-[40px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {exportingPdf ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -499,12 +545,17 @@ export function RaportWorkspace({
 
             <button
               type="button"
-              onClick={() => exportAssessmentToXlsx(buildExportData())}
-              disabled={loading || computedRows.length === 0}
-              className="flex-1 sm:flex-initial min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
+              aria-busy={exportingXlsx || undefined}
+              onClick={handleExportXlsx}
+              disabled={loading || exportingXlsx || computedRows.length === 0}
+              className="flex-1 sm:flex-initial min-h-[40px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>XLSX</span>
+              {exportingXlsx ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+              )}
+              <span>{exportingXlsx ? 'Mengekspor...' : 'XLSX'}</span>
             </button>
           </div>
         </div>
@@ -537,9 +588,10 @@ export function RaportWorkspace({
             {canEdit && (
               <button
                 type="button"
+                aria-busy={saving || undefined}
                 onClick={handleSaveWeights}
-                disabled={saving || Boolean(weightError)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
+                disabled={saving || loading || Boolean(weightError)}
+                className="min-h-[40px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {saving ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -563,9 +615,10 @@ export function RaportWorkspace({
             const rawStr = weightsInput[item.key as keyof typeof weightsInput];
             const num = parseDecimalInput(rawStr);
             const isInvalidCell =
-              rawStr.trim() === '' || num === null || num < 0 || num > 100;
+              (rawStr.trim() !== '' && num === null) ||
+              (num !== null && (num < 0 || num > 100));
             return (
-              <div key={item.key} className="space-y-1">
+              <div key={item.key} className="min-w-0 space-y-1">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   {item.label}
                 </label>
@@ -574,15 +627,18 @@ export function RaportWorkspace({
                     maxDecimals={2}
                     disabled={!canEdit}
                     value={rawStr}
-                    onValueChange={(next) =>
-                      setWeightsInput((prev) => ({ ...prev, [item.key]: next }))
-                    }
-                    className={`w-full pr-7 pl-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none focus:ring-2 ${isInvalidCell
+                    aria-label={`Bobot ${item.label}`}
+                    aria-invalid={isInvalidCell || undefined}
+                    onValueChange={(next) => {
+                      if (!canEdit) return;
+                      setWeightsInput((prev) => ({ ...prev, [item.key]: next }));
+                    }}
+                    className={`w-full min-h-[40px] sm:min-h-[38px] pr-7 pl-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none focus:ring-2 ${isInvalidCell
                         ? 'border-rose-400 bg-rose-50 text-rose-900 focus:ring-rose-500'
                         : 'border-slate-200 bg-white text-slate-800 focus:ring-emerald-500'
                       } disabled:bg-slate-100`}
                   />
-                  <span className="absolute right-2.5 top-2 text-xs text-slate-400 font-semibold">
+                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-semibold pointer-events-none">
                     %
                   </span>
                 </div>
@@ -633,14 +689,14 @@ export function RaportWorkspace({
                   onChange={(e) => setStudentSearch(e.target.value)}
                   placeholder="Cari nama atau NIS siswa..."
                   aria-label="Cari siswa"
-                  className="w-full pl-8 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[40px] sm:min-h-[38px] pl-8 pr-9 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 {studentSearch && (
                   <button
                     type="button"
                     onClick={() => setStudentSearch('')}
                     aria-label="Hapus pencarian"
-                    className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg absolute right-1 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 hover:bg-slate-100"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -704,28 +760,28 @@ export function RaportWorkspace({
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 text-[11px]">
-                        <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between">
-                          <span className="text-slate-500">Formatif ({parsedWeights.weight_formatif}%)</span>
-                          <strong className="text-slate-800">{r.formatifAvg ?? '-'}</strong>
+                        <div className="min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between gap-1.5">
+                          <span className="text-slate-500 truncate">Formatif ({displayWeights.weight_formatif}%)</span>
+                          <strong className="text-slate-800 shrink-0">{r.formatifAvg ?? '-'}</strong>
                         </div>
-                        <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between">
-                          <span className="text-slate-500">Sumatif ({parsedWeights.weight_sumatif}%)</span>
-                          <strong className="text-slate-800">{r.sumatifAvg ?? '-'}</strong>
+                        <div className="min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between gap-1.5">
+                          <span className="text-slate-500 truncate">Sumatif ({displayWeights.weight_sumatif}%)</span>
+                          <strong className="text-slate-800 shrink-0">{r.sumatifAvg ?? '-'}</strong>
                         </div>
-                        <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between">
-                          <span className="text-slate-500">STS ({parsedWeights.weight_sts}%)</span>
-                          <strong className="text-slate-800">{r.stsEffective ?? '-'}</strong>
+                        <div className="min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between gap-1.5">
+                          <span className="text-slate-500 truncate">STS ({displayWeights.weight_sts}%)</span>
+                          <strong className="text-slate-800 shrink-0">{r.stsEffective ?? '-'}</strong>
                         </div>
-                        <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between">
-                          <span className="text-slate-500">SAS ({parsedWeights.weight_sas}%)</span>
-                          <strong className="text-slate-800">{r.sasEffective ?? '-'}</strong>
+                        <div className="min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between gap-1.5">
+                          <span className="text-slate-500 truncate">SAS ({displayWeights.weight_sas}%)</span>
+                          <strong className="text-slate-800 shrink-0">{r.sasEffective ?? '-'}</strong>
                         </div>
                         {hasPraktik && (
-                          <div className="col-span-2 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between">
-                            <span className="text-slate-500">
-                              Praktik ({parsedWeights.weight_praktik}%)
+                          <div className="col-span-2 min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between gap-1.5">
+                            <span className="text-slate-500 truncate">
+                              Praktik ({displayWeights.weight_praktik}%)
                             </span>
-                            <strong className="text-slate-800">{r.praktikAvg ?? '-'}</strong>
+                            <strong className="text-slate-800 shrink-0">{r.praktikAvg ?? '-'}</strong>
                           </div>
                         )}
                       </div>
@@ -741,24 +797,24 @@ export function RaportWorkspace({
                     <tr>
                       <th className="px-4 py-3 font-bold w-10">No</th>
                       <th className="px-4 py-3 font-bold min-w-[90px]">NIS</th>
-                      <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200/80 px-4 py-3 font-bold min-w-[200px]">
+                      <th className="sticky left-0 z-10 bg-slate-50 border-r border-slate-200/80 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)] px-4 py-3 font-bold min-w-[200px]">
                         Nama Siswa
                       </th>
                       <th className="px-3 py-3 font-bold text-center">
-                        Formatif ({parsedWeights.weight_formatif}%)
+                        Formatif ({displayWeights.weight_formatif}%)
                       </th>
                       <th className="px-3 py-3 font-bold text-center">
-                        Sumatif ({parsedWeights.weight_sumatif}%)
+                        Sumatif ({displayWeights.weight_sumatif}%)
                       </th>
                       <th className="px-3 py-3 font-bold text-center">
-                        STS ({parsedWeights.weight_sts}%)
+                        STS ({displayWeights.weight_sts}%)
                       </th>
                       <th className="px-3 py-3 font-bold text-center">
-                        SAS ({parsedWeights.weight_sas}%)
+                        SAS ({displayWeights.weight_sas}%)
                       </th>
                       {hasPraktik && (
                         <th className="px-3 py-3 font-bold text-center">
-                          Praktik ({parsedWeights.weight_praktik}%)
+                          Praktik ({displayWeights.weight_praktik}%)
                         </th>
                       )}
                       <th className="px-4 py-3 font-bold text-center bg-emerald-50/70 text-emerald-900">
@@ -777,7 +833,7 @@ export function RaportWorkspace({
                           <td className="px-4 py-2.5 text-slate-600 font-mono">
                             {r.nis || '-'}
                           </td>
-                          <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100 px-4 py-2.5 font-semibold text-slate-900">
+                          <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)] px-4 py-2.5 font-semibold text-slate-900">
                             {r.full_name}
                           </td>
                           <td className="px-3 py-2.5 text-center font-medium">
@@ -851,7 +907,9 @@ export function RaportWorkspace({
         <SessionExpiredModal
           open={sessionExpired}
           loginHref={`/login?next=${encodeURIComponent(
-            typeof window !== 'undefined' ? window.location.pathname : '/portal'
+            typeof window !== 'undefined'
+              ? `${window.location.pathname}${window.location.search}`
+              : '/portal'
           )}`}
         />
       )}

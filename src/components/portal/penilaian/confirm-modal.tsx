@@ -32,11 +32,19 @@ export function PenilaianConfirmModal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdropMouseDownRef = useRef(false);
   const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
   const onCancelRef = useRef(onCancel);
   const busyRef = useRef(false);
   const [internalSubmitting, setInternalSubmitting] = useState(false);
 
   const isBusy = open && (loading || internalSubmitting);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     onCancelRef.current = onCancel;
@@ -51,6 +59,21 @@ export function PenilaianConfirmModal({
       submittingRef.current = false;
       backdropMouseDownRef.current = false;
     }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+
+    return () => {
+      html.style.overflow = prevHtmlOverflow === 'hidden' ? '' : prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow === 'hidden' ? '' : prevBodyOverflow;
+    };
   }, [open]);
 
   useFocusTrap(dialogRef, open);
@@ -76,7 +99,9 @@ export function PenilaianConfirmModal({
       await onConfirm();
     } finally {
       submittingRef.current = false;
-      setInternalSubmitting(false);
+      if (mountedRef.current) {
+        setInternalSubmitting(false);
+      }
     }
   }
 
