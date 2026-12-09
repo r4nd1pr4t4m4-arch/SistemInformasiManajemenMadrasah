@@ -325,6 +325,7 @@ export default function CbtSettingsAndLogsPage() {
           auto_activate_exams: form.autoActivateExams,
           auto_timeout_attempts: form.autoTimeoutAttempts,
           allow_student_exam_card: form.allowStudentExamCard,
+          allow_qr_login: form.allowQrLogin,
           ai_provider: form.aiProvider,
           ai_model: form.aiModel.trim() || null,
           ai_api_key: form.aiApiKey.trim() || undefined,
@@ -794,6 +795,36 @@ export default function CbtSettingsAndLogsPage() {
                     Membuka akses global kartu ujian CBT bagi siswa di portal siswa dan /cbt (tetap
                     dikombinasikan dengan izin per siswa &amp; otomatis tertutup saat berganti
                     semester).
+                  </span>
+                </label>
+                <label className="flex items-start gap-3 min-h-[44px] p-3.5 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed sm:col-span-3">
+                  <input
+                    type="checkbox"
+                    checked={form.allowQrLogin}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ allowQrLogin: e.target.checked })}
+                    className="mt-0.5 w-4 h-4 rounded text-emerald-600 shrink-0"
+                  />
+                  <span className="min-w-0 flex-1 text-xs text-slate-700 space-y-1">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <strong className="text-slate-900">
+                        Izinkan Login Cepat via QR Code Kartu Peserta
+                      </strong>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          form.allowQrLogin
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {form.allowQrLogin ? 'Aktif' : 'Nonaktif'}
+                      </span>
+                    </span>
+                    <span className="block leading-relaxed">
+                      Jika aktif, PDF kartu peserta menampilkan QR Code dan siswa dapat login via
+                      kamera HP/laptop di /cbt/login dengan konfirmasi 1-klik. Jika nonaktif,
+                      tombol scan disembunyikan dan PDF kartu dicetak tanpa QR Code.
+                    </span>
                   </span>
                 </label>
               </div>

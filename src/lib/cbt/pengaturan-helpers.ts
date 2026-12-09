@@ -19,6 +19,7 @@ export interface CbtConfigFormState {
   autoActivateExams: boolean;
   autoTimeoutAttempts: boolean;
   allowStudentExamCard: boolean;
+  allowQrLogin: boolean;
   aiProvider: CbtAiProvider;
   aiModel: string;
   aiApiKey: string;
@@ -39,6 +40,7 @@ export const DEFAULT_CBT_CONFIG_FORM: CbtConfigFormState = {
   autoActivateExams: true,
   autoTimeoutAttempts: true,
   allowStudentExamCard: false,
+  allowQrLogin: false,
   aiProvider: 'NONE',
   aiModel: '',
   aiApiKey: '',
@@ -114,6 +116,7 @@ export function mapConfigRowToFormState(config: CbtConfigRow): CbtConfigFormStat
     autoActivateExams: config.auto_activate_exams,
     autoTimeoutAttempts: config.auto_timeout_attempts,
     allowStudentExamCard: Boolean(config.allow_student_exam_card),
+    allowQrLogin: Boolean(config.allow_qr_login),
     aiProvider: config.ai_provider,
     aiModel: config.ai_model || '',
     aiApiKey: '',

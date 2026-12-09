@@ -14,6 +14,8 @@ import {
   formatCbtUsernameFromNisn,
   generateCbtPassword10,
   hashCbtPassword,
+  isCbtCryptoConfigured,
+  signCbtQrLoginToken,
 } from '@/lib/cbt/crypto';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
 import { isValidUuid } from '@/lib/cbt/dashboard-helpers';
@@ -149,7 +151,7 @@ export async function GET(request: NextRequest) {
       classroomsQuery = classroomsQuery.eq('academic_year_id', activeYear.id);
     }
 
-    const [{ data: classrooms }, { data: examPeriods }, { data: instRow }, { data: configRow }] =
+    const [{ data: classrooms }, { data: examPeriods }, { data: instRow }, configRes] =
       await Promise.all([
         classroomsQuery,
         mainDb
@@ -164,10 +166,24 @@ export async function GET(request: NextRequest) {
           .maybeSingle(),
         cbtDb
           .from('cbt_config')
-          .select('allow_student_exam_card, exam_card_academic_year_id, exam_card_semester')
+          .select(
+            'allow_student_exam_card, exam_card_academic_year_id, exam_card_semester, allow_qr_login'
+          )
           .eq('id', 'default')
           .maybeSingle(),
       ]);
+
+    const configRow = configRes.error
+      ? (
+          await cbtDb
+            .from('cbt_config')
+            .select('allow_student_exam_card, exam_card_academic_year_id, exam_card_semester')
+            .eq('id', 'default')
+            .maybeSingle()
+        ).data
+      : configRes.data;
+
+    const allowQrLogin = Boolean((configRow as { allow_qr_login?: boolean | null } | null)?.allow_qr_login);
 
     const allowStudentExamCard = Boolean(
       configRow?.allow_student_exam_card &&
@@ -196,7 +212,7 @@ export async function GET(request: NextRequest) {
         cbtDb
           .from('cbt_student_accounts')
           .select(
-            'id, student_id, username, participant_number, password_encrypted, is_active, is_blocked, block_reason, active_session_token, last_login_at, updated_at, academic_year_id, semester, can_view_exam_card'
+            'id, student_id, username, participant_number, password_hash, password_encrypted, is_active, is_blocked, block_reason, active_session_token, last_login_at, updated_at, academic_year_id, semester, can_view_exam_card'
           ),
       ]);
 
@@ -256,11 +272,31 @@ export async function GET(request: NextRequest) {
       const hasActiveTermAccount = Boolean(acc && !isExpired);
 
       let plainPassword: string | null = null;
+      let qrLoginToken: string | null = null;
       if (includePasswords && hasActiveTermAccount && acc?.password_encrypted) {
         try {
           plainPassword = decryptCbtSecret(acc.password_encrypted as string);
         } catch {
           plainPassword = null;
+        }
+      }
+      if (
+        includePasswords &&
+        allowQrLogin &&
+        hasActiveTermAccount &&
+        acc?.id &&
+        acc?.password_hash &&
+        isCbtCryptoConfigured().sessionSecretOk
+      ) {
+        try {
+          qrLoginToken = signCbtQrLoginToken({
+            accountId: String(acc.id),
+            passwordHash: String(acc.password_hash),
+            academicYearId: (acc.academic_year_id as string | null) ?? null,
+            semester: (acc.semester as string | null) ?? null,
+          });
+        } catch {
+          qrLoginToken = null;
         }
       }
 
@@ -281,6 +317,7 @@ export async function GET(request: NextRequest) {
         username: acc?.username ?? null,
         participant_number: acc?.participant_number ?? null,
         plain_password: plainPassword,
+        qr_login_token: qrLoginToken,
         is_active: hasActiveTermAccount ? Boolean(acc?.is_active) : false,
         is_blocked: acc ? Boolean(acc.is_blocked) : false,
         block_reason: acc?.block_reason ?? null,
@@ -301,6 +338,7 @@ export async function GET(request: NextRequest) {
       configured: true,
       activeYear: activeYear ?? null,
       allowStudentExamCard,
+      allowQrLogin,
       institution: instRow ?? null,
       classrooms: classrooms || [],
       examPeriods: examPeriods || [],

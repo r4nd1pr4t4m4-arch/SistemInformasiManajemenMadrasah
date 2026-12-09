@@ -43,6 +43,7 @@ const UpdateConfigSchema = z.object({
   ai_api_key: z.string().trim().max(300).optional(),
   clear_ai_api_key: z.boolean().optional(),
   allow_student_exam_card: z.boolean().optional(),
+  allow_qr_login: z.boolean().optional(),
 });
 
 export async function GET() {
@@ -106,6 +107,7 @@ export async function GET() {
       ? {
           ...data,
           allow_student_exam_card: effectiveCardAllowed,
+          allow_qr_login: Boolean((data as { allow_qr_login?: boolean | null }).allow_qr_login),
           has_ai_api_key: Boolean(data.ai_api_key_encrypted),
           ai_api_key_encrypted: undefined,
         }
@@ -236,14 +238,42 @@ export async function PUT(request: NextRequest) {
       updatePayload.exam_card_semester = resolvedActiveSem;
     }
 
+    if (v.allow_qr_login !== undefined) {
+      updatePayload.allow_qr_login = v.allow_qr_login;
+    }
+
     const cbtDb = createCbtSupabaseAdminClient();
-    const { data, error } = await cbtDb
+    let { data, error } = await cbtDb
       .from('cbt_config')
       .upsert(updatePayload, { onConflict: 'id' })
       .select('*')
       .single();
 
     if (error) {
+      const pgCode = (error as { code?: string }).code;
+      const errMsg = String((error as { message?: string }).message || '');
+      if ((pgCode === '42703' || pgCode === 'PGRST204') && errMsg.includes('allow_qr_login')) {
+        if (v.allow_qr_login === true) {
+          return jsonNoStore(
+            {
+              error:
+                'Kolom allow_qr_login belum tersedia di database CBT. Jalankan migrasi supabase-cbt/migrations/0004_cbt_qr_login.sql terlebih dahulu.',
+            },
+            400
+          );
+        }
+        delete updatePayload.allow_qr_login;
+        const retryRes = await cbtDb
+          .from('cbt_config')
+          .upsert(updatePayload, { onConflict: 'id' })
+          .select('*')
+          .single();
+        data = retryRes.data;
+        error = retryRes.error;
+      }
+    }
+
+    if (error || !data) {
       return withNoStore(
         apiErrorResponse(error, 'Gagal menyimpan konfigurasi CBT.', 500, 'PUT /api/cbt/config')
       );
@@ -260,6 +290,7 @@ export async function PUT(request: NextRequest) {
         max_violations: v.max_violations,
         show_exam_result: v.show_exam_result,
         enable_portrait_lock: v.enable_portrait_lock,
+        allow_qr_login: Boolean((data as { allow_qr_login?: boolean | null }).allow_qr_login),
       },
     });
 
@@ -273,6 +304,7 @@ export async function PUT(request: NextRequest) {
       warning: missingActiveYearWarning,
       config: {
         ...data,
+        allow_qr_login: Boolean((data as { allow_qr_login?: boolean | null }).allow_qr_login),
         has_ai_api_key: Boolean(data.ai_api_key_encrypted),
         ai_api_key_encrypted: undefined,
       },

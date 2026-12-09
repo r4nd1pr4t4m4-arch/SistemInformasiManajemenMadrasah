@@ -185,6 +185,9 @@ export function resolveCbtLoginErrorMessage(
     return 'Username atau password CBT tidak sesuai.';
   }
   if (status === 403) {
+    if (payload?.code === 'QR_LOGIN_DISABLED') {
+      return 'Login cepat via QR Code sedang dinonaktifkan oleh Operator/Admin. Silakan masuk menggunakan username dan password.';
+    }
     return 'Akun CBT Anda belum aktif, diblokir, atau tidak berlaku pada semester aktif.';
   }
   if (status === 409) {
@@ -238,5 +241,64 @@ export function safeWriteLastCbtUsername(
     return true;
   } catch {
     return false;
+  }
+}
+
+export type ExtractedCbtQrPayload =
+  | { kind: 'qr_token'; token: string }
+  | { kind: 'legacy_username'; username: string }
+  | { kind: 'invalid' };
+
+const CBT_QR_TOKEN_SYNTAX_REGEX = /^v1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{22}$/;
+
+export function isValidCbtQrTokenSyntax(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  return CBT_QR_TOKEN_SYNTAX_REGEX.test(raw.trim());
+}
+
+/**
+ * Mengekstrak payload QR Code Kartu Peserta CBT baik dari format URL lengkap
+ * (`https://.../cbt/login?qt=...` atau kartu lama `?u=...`) maupun token langsung.
+ */
+export function extractCbtQrPayload(
+  rawScannedText: string | null | undefined
+): ExtractedCbtQrPayload {
+  if (typeof rawScannedText !== 'string') return { kind: 'invalid' };
+  const trimmed = rawScannedText.trim();
+  if (!trimmed || trimmed.length > 512 || hasControlChars(trimmed)) {
+    return { kind: 'invalid' };
+  }
+
+  if (isValidCbtQrTokenSyntax(trimmed)) {
+    return { kind: 'qr_token', token: trimmed };
+  }
+
+  try {
+    const parsedUrl = trimmed.startsWith('/cbt/login')
+      ? new URL(`https://local.invalid${trimmed}`)
+      : new URL(trimmed);
+
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      return { kind: 'invalid' };
+    }
+
+    const normalizedPath = parsedUrl.pathname.replace(/\/+$/, '') || '/';
+    if (normalizedPath !== '/cbt/login') {
+      return { kind: 'invalid' };
+    }
+
+    const qt = parsedUrl.searchParams.get('qt');
+    if (qt && isValidCbtQrTokenSyntax(qt)) {
+      return { kind: 'qr_token', token: qt.trim() };
+    }
+
+    const legacyUser = normalizeCbtLoginUsername(parsedUrl.searchParams.get('u'));
+    if (legacyUser.length >= CBT_LOGIN_USERNAME_MIN_LENGTH) {
+      return { kind: 'legacy_username', username: legacyUser };
+    }
+
+    return { kind: 'invalid' };
+  } catch {
+    return { kind: 'invalid' };
   }
 }

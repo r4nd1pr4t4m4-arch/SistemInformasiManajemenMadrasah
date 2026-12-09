@@ -17,14 +17,17 @@ import type { CbtLoginHelpTopic } from '@/lib/cbt/login-helpers';
 interface CbtLoginHelpModalProps {
   open: boolean;
   focusTopic?: CbtLoginHelpTopic;
+  allowQrLogin?: boolean;
   onClose: () => void;
 }
 
 function CbtLoginHelpModalBody({
   focusTopic = 'general',
+  allowQrLogin = false,
   onClose,
 }: {
   focusTopic?: CbtLoginHelpTopic;
+  allowQrLogin?: boolean;
   onClose: () => void;
 }) {
   const modalRef = useRef<HTMLDivElement>(null);
@@ -86,7 +89,7 @@ function CbtLoginHelpModalBody({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3 text-xs text-slate-700">
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3 text-xs text-slate-700 [overflow-wrap:anywhere]">
           <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 space-y-1.5">
             <p className="font-bold text-slate-900 flex items-center gap-1.5">
               <IdCard className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -96,7 +99,19 @@ function CbtLoginHelpModalBody({
               Username (umumnya berawalan <code className="px-1 py-0.5 rounded bg-slate-200/70 font-mono text-[11px]">S-</code>)
               dan Password CBT dibuat oleh <strong>Operator/Superadmin</strong> pada{' '}
               <strong>Kartu Peserta Ujian</strong>. Perhatikan huruf besar/kecil serta tombol{' '}
-              <code>Caps Lock</code>. Jika memindai QR di kartu, username akan terisi otomatis.
+              <code>Caps Lock</code>.{' '}
+              {allowQrLogin ? (
+                <>
+                  Sekolah Anda mengaktifkan fitur <strong>Login Cepat QR</strong>: pindai QR pada
+                  kartu cetak lewat tombol <strong>Masuk dengan Scan QR Kartu</strong> atau kamera
+                  HP lalu konfirmasi identitas Anda.
+                </>
+              ) : (
+                <>
+                  Jika QR hanya mengisi username secara otomatis, silakan lengkapi{' '}
+                  <strong>Password CBT</strong> dari kartu ujian Anda.
+                </>
+              )}
             </p>
           </div>
 
@@ -183,8 +198,15 @@ function CbtLoginHelpModalBody({
 export function CbtLoginHelpModal({
   open,
   focusTopic = 'general',
+  allowQrLogin = false,
   onClose,
 }: CbtLoginHelpModalProps) {
   if (!open) return null;
-  return <CbtLoginHelpModalBody focusTopic={focusTopic} onClose={onClose} />;
+  return (
+    <CbtLoginHelpModalBody
+      focusTopic={focusTopic}
+      allowQrLogin={allowQrLogin}
+      onClose={onClose}
+    />
+  );
 }

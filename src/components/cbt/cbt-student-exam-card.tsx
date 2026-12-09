@@ -108,6 +108,7 @@ export function CbtStudentExamCard({
             participant_number: card.participant_number || '-',
             username: card.username,
             plain_password: card.plain_password,
+            qr_login_token: card.qr_login_token ?? null,
             exam_room_name: card.exam_room_name,
             seat_number: card.seat_number,
           },
@@ -120,6 +121,7 @@ export function CbtStudentExamCard({
           headTitleLabel: card.institution.head_title_label || undefined,
           principalName: card.institution.headmaster_name || undefined,
           loginBaseUrl: origin,
+          includeQrCode: Boolean(card.allow_qr_login),
         }
       );
     } catch (err) {

@@ -54,6 +54,7 @@ interface ParticipantRow {
   expected_username?: string | null;
   participant_number: string | null;
   plain_password: string | null;
+  qr_login_token?: string | null;
   is_expired?: boolean;
   can_view_exam_card?: boolean;
   is_blocked: boolean;
@@ -674,7 +675,11 @@ export default function CbtParticipantsPage() {
         return;
       }
 
-      const json = (parsed || {}) as { participants?: ParticipantRow[]; error?: string };
+      const json = (parsed || {}) as {
+        participants?: ParticipantRow[];
+        allowQrLogin?: boolean;
+        error?: string;
+      };
       if (!res.ok) {
         setToast({ type: 'err', text: json.error || 'Gagal memuat kredensial untuk cetak kartu.' });
         return;
@@ -701,6 +706,7 @@ export default function CbtParticipantsPage() {
           participant_number: fresh.participant_number,
           username: fresh.username,
           plain_password: fresh.plain_password,
+          qr_login_token: fresh.qr_login_token ?? null,
           exam_room_name: fresh.exam_room_name,
           seat_number: fresh.seat_number,
         });
@@ -726,6 +732,7 @@ export default function CbtParticipantsPage() {
         principalName: institution?.headmaster_name,
         principalNip: null,
         loginBaseUrl: window.location.origin,
+        includeQrCode: Boolean(json.allowQrLogin),
       });
 
       // Catat log aktivitas secara best-effort agar gagal log tidak menutupi unduhan PDF yang berhasil

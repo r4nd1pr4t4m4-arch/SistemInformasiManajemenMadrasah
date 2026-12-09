@@ -1,6 +1,10 @@
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { createCbtSupabaseAdminClient, isCbtSupabaseConfigured } from '@/lib/supabase/cbt-admin';
-import { decryptCbtSecret } from '@/lib/cbt/crypto';
+import {
+  decryptCbtSecret,
+  isCbtCryptoConfigured,
+  signCbtQrLoginToken,
+} from '@/lib/cbt/crypto';
 import { extractAvatarFromStudentRow } from '@/lib/cbt/avatar-server';
 import {
   buildCbtParticipantAvatarUrl,
@@ -18,6 +22,8 @@ export interface CbtStudentExamCardPayload {
   participant_number: string | null;
   username: string;
   plain_password: string;
+  allow_qr_login: boolean;
+  qr_login_token: string | null;
   exam_room_name: string | null;
   seat_number: string | null;
   exam_period_name: string | null;
@@ -58,7 +64,7 @@ export async function resolveStudentExamCardForTerm(
   const mainDb = createSupabaseAdminClient();
   const cbtDb = createCbtSupabaseAdminClient();
 
-  const [{ data: activeYear }, { data: config }, { data: account }] = await Promise.all([
+  const [{ data: activeYear }, configRes, { data: account }] = await Promise.all([
     mainDb
       .from('academic_years')
       .select('id, name, semester')
@@ -67,17 +73,29 @@ export async function resolveStudentExamCardForTerm(
       .maybeSingle(),
     cbtDb
       .from('cbt_config')
-      .select('allow_student_exam_card, exam_card_academic_year_id, exam_card_semester')
+      .select('allow_student_exam_card, exam_card_academic_year_id, exam_card_semester, allow_qr_login')
       .eq('id', 'default')
       .maybeSingle(),
     cbtDb
       .from('cbt_student_accounts')
       .select(
-        'id, student_id, username, participant_number, password_encrypted, is_active, is_blocked, academic_year_id, semester, can_view_exam_card'
+        'id, student_id, username, participant_number, password_hash, password_encrypted, is_active, is_blocked, academic_year_id, semester, can_view_exam_card'
       )
       .eq('student_id', studentId)
       .maybeSingle(),
   ]);
+
+  const config = configRes.error
+    ? (
+        await cbtDb
+          .from('cbt_config')
+          .select('allow_student_exam_card, exam_card_academic_year_id, exam_card_semester')
+          .eq('id', 'default')
+          .maybeSingle()
+      ).data
+    : configRes.data;
+
+  const allowQrLogin = Boolean((config as { allow_qr_login?: boolean | null } | null)?.allow_qr_login);
 
   if (!activeYear?.id) {
     return {
@@ -234,6 +252,20 @@ export async function resolveStudentExamCardForTerm(
       : buildCbtParticipantAvatarUrl(studentId, avatarMeta.version)
     : null;
 
+  let qrLoginToken: string | null = null;
+  if (allowQrLogin && account.id && account.password_hash && isCbtCryptoConfigured().sessionSecretOk) {
+    try {
+      qrLoginToken = signCbtQrLoginToken({
+        accountId: String(account.id),
+        passwordHash: String(account.password_hash),
+        academicYearId: (account.academic_year_id as string | null) ?? null,
+        semester: (account.semester as string | null) ?? null,
+      });
+    } catch {
+      qrLoginToken = null;
+    }
+  }
+
   return {
     allowed: true,
     reason: null,
@@ -248,6 +280,8 @@ export async function resolveStudentExamCardForTerm(
       participant_number: (account.participant_number as string | null) ?? null,
       username: String(account.username),
       plain_password: plainPassword,
+      allow_qr_login: allowQrLogin,
+      qr_login_token: qrLoginToken,
       exam_room_name: chosenRoom.roomName,
       seat_number: chosenRoom.seatNumber,
       exam_period_name: chosenRoom.periodName,

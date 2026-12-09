@@ -232,3 +232,93 @@ export function verifyCbtStudentSessionToken(rawCookie: string | undefined | nul
     return null;
   }
 }
+
+export interface CbtQrLoginTokenInput {
+  accountId: string;
+  passwordHash: string;
+  academicYearId?: string | null;
+  semester?: string | null;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COMPACT_B64URL_16_REGEX = /^[A-Za-z0-9_-]{22}$/;
+
+function uuidToCompactBase64Url(uuid: string): string | null {
+  const trimmed = uuid.trim();
+  if (!UUID_PATTERN.test(trimmed)) return null;
+  const hex = trimmed.replace(/-/g, '').toLowerCase();
+  return Buffer.from(hex, 'hex').toString('base64url');
+}
+
+function compactBase64UrlToUuid(encoded: string): string | null {
+  if (!COMPACT_B64URL_16_REGEX.test(encoded)) return null;
+  const buf = Buffer.from(encoded, 'base64url');
+  if (buf.length !== 16) return null;
+  const hex = buf.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+function computeCbtQrMac(input: CbtQrLoginTokenInput): string {
+  const payload = [
+    'cbt-qr-v1',
+    input.accountId.trim().toLowerCase(),
+    input.passwordHash,
+    input.academicYearId ? input.academicYearId.trim().toLowerCase() : '',
+    String(input.semester || '').trim().toUpperCase(),
+  ].join('|');
+  const fullMac = crypto
+    .createHmac('sha256', getCbtSessionSecret())
+    .update(payload)
+    .digest();
+  return fullMac.subarray(0, 16).toString('base64url');
+}
+
+/**
+ * Menghasilkan token QR login ringkas terikat pada password_hash, TA, dan semester aktif.
+ * Otomatis hangus ketika password direset atau tahun ajaran/semester berganti.
+ */
+export function signCbtQrLoginToken(input: CbtQrLoginTokenInput): string {
+  const compactId = uuidToCompactBase64Url(input.accountId);
+  if (!compactId) {
+    throw new Error('accountId harus berupa UUID valid untuk membuat token QR CBT.');
+  }
+  if (!input.passwordHash) {
+    throw new Error('passwordHash wajib tersedia untuk membuat token QR CBT.');
+  }
+  const mac = computeCbtQrMac(input);
+  return `v1.${compactId}.${mac}`;
+}
+
+export function parseCbtQrLoginToken(
+  rawToken: string | null | undefined
+): { accountId: string; mac: string } | null {
+  if (typeof rawToken !== 'string') return null;
+  const trimmed = rawToken.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return null;
+  const accountId = compactBase64UrlToUuid(parts[1]);
+  const mac = parts[2];
+  if (!accountId || !COMPACT_B64URL_16_REGEX.test(mac)) {
+    return null;
+  }
+  return { accountId, mac };
+}
+
+export function verifyCbtQrLoginToken(
+  rawToken: string | null | undefined,
+  expected: CbtQrLoginTokenInput
+): boolean {
+  const parsed = parseCbtQrLoginToken(rawToken);
+  if (!parsed) return false;
+  if (parsed.accountId !== expected.accountId.trim().toLowerCase()) {
+    return false;
+  }
+  if (!expected.passwordHash) return false;
+  try {
+    const expectedMac = computeCbtQrMac(expected);
+    return isEqualTokenTimingSafe(parsed.mac, expectedMac);
+  } catch {
+    return false;
+  }
+}

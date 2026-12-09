@@ -29,11 +29,13 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { CbtLoginHelpModal } from '@/components/cbt/cbt-login-modals';
+import { CbtQrLoginModal } from '@/components/cbt/cbt-qr-login-modal';
 import {
   CBT_LOGIN_PASSWORD_MAX_LENGTH,
   CBT_LOGIN_USERNAME_MAX_LENGTH,
   DEFAULT_CBT_LOGIN_BRANDING,
   formatLockoutCountdown,
+  isValidCbtQrTokenSyntax,
   looksLikeStaffEmail,
   normalizeCbtBranding,
   normalizeCbtLoginUsername,
@@ -50,6 +52,7 @@ import {
 interface CbtAuthStatusResponse {
   authenticated?: boolean;
   configured?: boolean;
+  allowQrLogin?: boolean;
   sessionExpired?: boolean;
   lockout?: {
     isLocked?: boolean;
@@ -77,6 +80,7 @@ export default function CbtStudentLoginPage() {
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [configured, setConfigured] = useState(true);
+  const [allowQrLogin, setAllowQrLogin] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
 
   const [username, setUsername] = useState('');
@@ -101,8 +105,12 @@ export default function CbtStudentLoginPage() {
 
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpTopic, setHelpTopic] = useState<CbtLoginHelpTopic>('general');
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrInitialToken, setQrInitialToken] = useState<string | null>(null);
 
   const openHelpModal = useCallback((topic: CbtLoginHelpTopic = 'general') => {
+    setQrModalOpen(false);
+    setQrInitialToken(null);
     setHelpTopic(topic);
     setHelpOpen(true);
   }, []);
@@ -112,17 +120,85 @@ export default function CbtStudentLoginPage() {
     setHelpTopic('general');
   }, []);
 
+  const openQrScannerModal = useCallback(() => {
+    setHelpOpen(false);
+    setQrInitialToken(null);
+    setQrModalOpen(true);
+  }, []);
+
+  const closeQrModal = useCallback(() => {
+    setQrModalOpen(false);
+    setQrInitialToken(null);
+  }, []);
+
+  const handleQrRateLimited = useCallback((remainingLockSeconds: number) => {
+    setLockoutSeconds((prev) => Math.max(prev, Math.max(1, Math.ceil(remainingLockSeconds))));
+    setRemainingAttempts(0);
+  }, []);
+
+  const handleQrLoginDisabled = useCallback(() => {
+    setAllowQrLogin(false);
+  }, []);
+
+  const handleQrLoginSuccess = useCallback(
+    (loggedInUsername: string) => {
+      if (loggedInUsername) {
+        safeWriteLastCbtUsername(loggedInUsername, rememberMe);
+      }
+      setQrModalOpen(false);
+      setQrInitialToken(null);
+      setFieldErrors({});
+      setError(null);
+      setErrorCode(null);
+      setSessionExpiredNotice(null);
+      setRemainingAttempts(null);
+      setLoginSuccess(true);
+      setRedirecting(true);
+      router.replace(safeNextPath);
+    },
+    [rememberMe, router, safeNextPath]
+  );
+
+  const handleQrLegacyUsername = useCallback((legacyUsername: string) => {
+    setQrModalOpen(false);
+    setQrInitialToken(null);
+    setUsername(legacyUsername);
+    setPrefilledFromQr(true);
+    setFieldErrors({});
+    setError(null);
+    setErrorCode(null);
+    window.requestAnimationFrame(() => {
+      passwordInputRef.current?.focus();
+    });
+  }, []);
+
+  const handleQrSessionConflictHelp = useCallback(() => {
+    setQrModalOpen(false);
+    setQrInitialToken(null);
+    openHelpModal('single-session');
+  }, [openHelpModal]);
+
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    let targetPath = '/cbt';
+    const params = new URLSearchParams(window.location.search);
+    const targetPath = resolveSafeCbtRedirectPath(params.get('next'));
+    const hasQtParam = params.has('qt');
+    const rawQt = params.get('qt');
+    const deepLinkQrToken = isValidCbtQrTokenSyntax(rawQt) ? rawQt!.trim() : null;
+    const hasInvalidDeepLinkQt = hasQtParam && !deepLinkQrToken;
+
+    if (hasQtParam) {
+      params.delete('qt');
+      const remainingSearch = params.toString();
+      const cleanUrl = `${window.location.pathname}${remainingSearch ? `?${remainingSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', cleanUrl);
+    }
 
     queueMicrotask(() => {
       if (!active) return;
-      const params = new URLSearchParams(window.location.search);
       const fromQr = normalizeCbtLoginUsername(params.get('u'));
       const reason = params.get('reason');
-      targetPath = resolveSafeCbtRedirectPath(params.get('next'));
       setSafeNextPath(targetPath);
 
       if (fromQr) {
@@ -142,6 +218,13 @@ export default function CbtStudentLoginPage() {
         );
       }
 
+      if (hasInvalidDeepLinkQt) {
+        setErrorCode('INVALID_QR_TOKEN');
+        setError(
+          'QR Code yang dipindai tidak lengkap atau tidak valid. Silakan scan ulang atau masuk menggunakan username dan password.'
+        );
+      }
+
       setOnline(navigator.onLine);
     });
 
@@ -156,6 +239,9 @@ export default function CbtStudentLoginPage() {
         if (json.branding) {
           setBranding(normalizeCbtBranding(json.branding));
         }
+        const qrEnabled = Boolean(json.allowQrLogin);
+        setAllowQrLogin(qrEnabled);
+
         if (json.configured === false) {
           setConfigured(false);
         }
@@ -170,6 +256,16 @@ export default function CbtStudentLoginPage() {
         if (json.authenticated) {
           setRedirecting(true);
           router.replace(targetPath);
+          return;
+        }
+        if (deepLinkQrToken) {
+          if (qrEnabled && json.configured !== false) {
+            setQrInitialToken(deepLinkQrToken);
+            setQrModalOpen(true);
+          } else {
+            setErrorCode('QR_LOGIN_DISABLED');
+            setError(resolveCbtLoginErrorMessage(403, { code: 'QR_LOGIN_DISABLED' }));
+          }
         }
       })
       .catch(() => {})
@@ -428,7 +524,9 @@ export default function CbtStudentLoginPage() {
           </h1>
           <p className="text-sm text-emerald-100/85 leading-relaxed max-w-lg">
             Masuk menggunakan <strong>Username</strong> dan <strong>Password</strong> yang tertera pada{' '}
-            <em>Kartu Peserta Ujian CBT</em> dari operator sekolah. Jawaban tersimpan otomatis setiap saat.
+            <em>Kartu Peserta Ujian CBT</em> dari operator sekolah
+            {allowQrLogin ? ', atau pindai QR Code pada kartu ujian cetak Anda' : ''}. Jawaban
+            tersimpan otomatis setiap saat.
           </p>
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 pt-1 text-xs text-emerald-100/95">
             <div className="flex items-center gap-2.5 bg-white/10 border border-white/10 rounded-xl p-3">
@@ -436,8 +534,16 @@ export default function CbtStudentLoginPage() {
               <span>Autosave &amp; cadangan lokal anti putus sinyal</span>
             </div>
             <div className="flex items-center gap-2.5 bg-white/10 border border-white/10 rounded-xl p-3">
-              <Lock className="w-4 h-4 text-emerald-300 shrink-0" />
-              <span>Kunci sesi tunggal (1 perangkat aktif)</span>
+              {allowQrLogin ? (
+                <QrCode className="w-4 h-4 text-emerald-300 shrink-0" />
+              ) : (
+                <Lock className="w-4 h-4 text-emerald-300 shrink-0" />
+              )}
+              <span>
+                {allowQrLogin
+                  ? 'Scan QR kartu cetak dengan konfirmasi 1-klik'
+                  : 'Kunci sesi tunggal (1 perangkat aktif)'}
+              </span>
             </div>
           </div>
         </div>
@@ -732,6 +838,27 @@ export default function CbtStudentLoginPage() {
                   : 'Masuk ke Ruang Ujian CBT'}
               </button>
             </form>
+
+            {allowQrLogin && configured && (
+              <div className="space-y-3 pt-1">
+                <div className="relative flex items-center justify-center">
+                  <div className="border-t border-slate-200 w-full" />
+                  <span className="bg-white px-3 text-[11px] font-medium text-slate-400">
+                    atau
+                  </span>
+                  <div className="border-t border-slate-200 w-full" />
+                </div>
+                <button
+                  type="button"
+                  onClick={openQrScannerModal}
+                  disabled={!online || isLockedOut || submitting || redirecting}
+                  className="w-full min-h-[44px] rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 text-emerald-800 text-xs font-bold transition inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <QrCode className="w-4 h-4 shrink-0 text-emerald-700" />
+                  <span>Masuk dengan Scan QR Kartu</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Footer ringkas khusus mobile & tablet */}
@@ -760,7 +887,20 @@ export default function CbtStudentLoginPage() {
       <CbtLoginHelpModal
         open={helpOpen}
         focusTopic={helpTopic}
+        allowQrLogin={allowQrLogin}
         onClose={closeHelpModal}
+      />
+
+      <CbtQrLoginModal
+        open={qrModalOpen}
+        online={online}
+        initialQrToken={qrInitialToken}
+        onClose={closeQrModal}
+        onLoginSuccess={handleQrLoginSuccess}
+        onLegacyUsernameDetected={handleQrLegacyUsername}
+        onSessionConflictHelp={handleQrSessionConflictHelp}
+        onRateLimited={handleQrRateLimited}
+        onQrLoginDisabled={handleQrLoginDisabled}
       />
     </div>
   );

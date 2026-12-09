@@ -27,9 +27,12 @@ import {
   generateCbtPassword10,
   generateExamPin,
   hashCbtPassword,
+  parseCbtQrLoginToken,
+  signCbtQrLoginToken,
   signCbtStudentSession,
   toPublicCbtStudent,
   verifyCbtPassword,
+  verifyCbtQrLoginToken,
   verifyCbtStudentSessionToken,
 } from '../../cbt/crypto';
 import { canAccessPortalPath, hasRolePermission, PERMISSIONS } from '../../auth/rbac';
@@ -125,17 +128,12 @@ import {
   type AnalysisData,
 } from '../../cbt/analisis-helpers';
 import {
-  DEFAULT_CBT_CONFIG_FORM,
-  escapeCsvCellSafe,
-  parseLogsPaginationParams,
-  sanitizeLogsSearchQuery,
-  validateCbtConfigFormInput,
-} from '../../cbt/pengaturan-helpers';
-import {
   CBT_LAST_USERNAME_STORAGE_KEY,
   escapeCbtLikePattern,
+  extractCbtQrPayload,
   formatLockoutCountdown,
   isValidBrandingLogoUrl,
+  isValidCbtQrTokenSyntax,
   looksLikeStaffEmail,
   normalizeCbtBranding,
   normalizeCbtLoginUsername,
@@ -145,6 +143,14 @@ import {
   safeWriteLastCbtUsername,
   validateCbtLoginFormInput,
 } from '../../cbt/login-helpers';
+import {
+  DEFAULT_CBT_CONFIG_FORM,
+  escapeCsvCellSafe,
+  mapConfigRowToFormState,
+  parseLogsPaginationParams,
+  sanitizeLogsSearchQuery,
+  validateCbtConfigFormInput,
+} from '../../cbt/pengaturan-helpers';
 
 test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
   const input = `[PG]
@@ -2304,6 +2310,135 @@ test('CBT student session token verification rejects tampering/expiry and strips
     assert.equal('sessionToken' in publicProfile, false);
     assert.equal(publicProfile.fullName, 'Siswa Uji');
     assert.equal(publicProfile.username, 'S-20260001');
+  } finally {
+    if (prevSecret === undefined) {
+      delete process.env.CBT_SESSION_SECRET;
+    } else {
+      process.env.CBT_SESSION_SECRET = prevSecret;
+    }
+  }
+});
+
+test('CBT QR login HMAC tokens bind to passwordHash & term, remain compact, auto-revoke on reset, and parse scanned URLs safely', () => {
+  const prevSecret = process.env.CBT_SESSION_SECRET;
+  process.env.CBT_SESSION_SECRET = 'test-cbt-session-secret-minimum-32-chars-long';
+
+  try {
+    const accountId = '550e8400-e29b-41d4-a716-446655440000';
+    const yearId = '660e8400-e29b-41d4-a716-446655440111';
+    const hash1 = hashCbtPassword('ABCD2346!');
+    const hash2 = hashCbtPassword('WXYZ7892?');
+
+    const token = signCbtQrLoginToken({
+      accountId,
+      passwordHash: hash1,
+      academicYearId: yearId,
+      semester: 'GANJIL',
+    });
+
+    assert.ok(token.length <= 52, `Expected compact token <= 52 chars, got ${token.length}`);
+    assert.equal(isValidCbtQrTokenSyntax(token), true);
+
+    const parsed = parseCbtQrLoginToken(token);
+    assert.deepEqual(parsed?.accountId, accountId);
+
+    assert.equal(
+      verifyCbtQrLoginToken(token, {
+        accountId,
+        passwordHash: hash1,
+        academicYearId: yearId,
+        semester: 'GANJIL',
+      }),
+      true
+    );
+
+    // Auto-invalidated on password reset
+    assert.equal(
+      verifyCbtQrLoginToken(token, {
+        accountId,
+        passwordHash: hash2,
+        academicYearId: yearId,
+        semester: 'GANJIL',
+      }),
+      false
+    );
+
+    // Auto-invalidated on semester/year change
+    assert.equal(
+      verifyCbtQrLoginToken(token, {
+        accountId,
+        passwordHash: hash1,
+        academicYearId: yearId,
+        semester: 'GENAP',
+      }),
+      false
+    );
+
+    // Tampered MAC rejected
+    const tampered = `${token.slice(0, -1)}${token.endsWith('A') ? 'B' : 'A'}`;
+    assert.equal(
+      verifyCbtQrLoginToken(tampered, {
+        accountId,
+        passwordHash: hash1,
+        academicYearId: yearId,
+        semester: 'GANJIL',
+      }),
+      false
+    );
+
+    // QR payload extraction
+    assert.deepEqual(
+      extractCbtQrPayload(`https://simms.sch.id/cbt/login?qt=${encodeURIComponent(token)}`),
+      { kind: 'qr_token', token }
+    );
+    assert.deepEqual(
+      extractCbtQrPayload(`https://simms.sch.id/cbt/login/?qt=${encodeURIComponent(token)}`),
+      { kind: 'qr_token', token }
+    );
+    assert.deepEqual(extractCbtQrPayload(token), { kind: 'qr_token', token });
+    assert.deepEqual(extractCbtQrPayload('https://simms.sch.id/cbt/login?u=S-20260001'), {
+      kind: 'legacy_username',
+      username: 'S-20260001',
+    });
+    assert.deepEqual(extractCbtQrPayload('https://evil.example.com/phish?qt=123'), {
+      kind: 'invalid',
+    });
+    assert.deepEqual(
+      extractCbtQrPayload(`ftp://simms.sch.id/cbt/login?qt=${encodeURIComponent(token)}`),
+      { kind: 'invalid' }
+    );
+    assert.deepEqual(
+      extractCbtQrPayload(`https://simms.sch.id/cbt/login/extra?qt=${encodeURIComponent(token)}`),
+      { kind: 'invalid' }
+    );
+    assert.deepEqual(extractCbtQrPayload('javascript:alert(1)'), { kind: 'invalid' });
+    assert.deepEqual(extractCbtQrPayload('random-qr-text'), { kind: 'invalid' });
+
+    // Config toggle default & mapping
+    assert.equal(DEFAULT_CBT_CONFIG_FORM.allowQrLogin, false);
+    const mappedCfg = mapConfigRowToFormState({
+      id: 'default',
+      app_title: 'CBT',
+      app_subtitle: 'Sub',
+      max_violations: 3,
+      show_exam_result: true,
+      enable_essay_canvas: true,
+      enable_portrait_lock: false,
+      portrait_grace_seconds: 20,
+      question_input_start_at: null,
+      question_input_end_at: null,
+      enable_teacher_reminder: false,
+      auto_activate_exams: true,
+      auto_timeout_attempts: true,
+      allow_student_exam_card: true,
+      allow_qr_login: true,
+      ai_provider: 'NONE',
+      ai_model: null,
+      updated_by: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    assert.equal(mappedCfg.allowQrLogin, true);
   } finally {
     if (prevSecret === undefined) {
       delete process.env.CBT_SESSION_SECRET;

@@ -14,6 +14,7 @@ export interface CbtCardStudent {
   participant_number: string | null;
   username: string;
   plain_password: string;
+  qr_login_token?: string | null;
   exam_room_name?: string | null;
   seat_number?: string | null;
 }
@@ -27,6 +28,7 @@ export interface CbtCardMeta {
   principalName?: string | null;
   principalNip?: string | null;
   loginBaseUrl: string;
+  includeQrCode?: boolean;
 }
 
 const PASSPORT_CANVAS_W = 180;
@@ -286,20 +288,36 @@ export async function generateCbtExamCardsPdf(
     doc.setTextColor(185, 28, 28);
     doc.text(st.plain_password, leftX + 20, boxY + 18.5);
 
+    const showQrOnPdf = Boolean(meta.includeQrCode && st.qr_login_token);
+    const cleanBaseUrl = meta.loginBaseUrl.replace(/\/+$/, '');
+    const shortUrl = cleanBaseUrl.replace(/^https?:\/\//, '');
+
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6);
     doc.setTextColor(100, 116, 139);
-    const shortUrl = meta.loginBaseUrl.replace(/^https?:\/\//, '');
-    doc.text(`URL: ${shortUrl}/cbt/login`.slice(0, 38), leftX + 3, boxY + 23.8);
+    doc.text(
+      `URL: ${shortUrl}/cbt/login`.slice(0, showQrOnPdf ? 38 : 56),
+      leftX + 3,
+      boxY + 23.8
+    );
 
-    // QR Code di kanan kotak kredensial
-    const loginUrl = `${meta.loginBaseUrl}/cbt/login?u=${encodeURIComponent(st.username)}`;
-    const qrDataUrl = await QRCode.toDataURL(loginUrl, {
-      width: 140,
-      margin: 1,
-      errorCorrectionLevel: 'M',
-    });
-    doc.addImage(qrDataUrl, 'PNG', x + cardW - 25.5, boxY + 2.5, 20.5, 20.5);
+    if (showQrOnPdf && st.qr_login_token) {
+      // QR Code di kanan kotak kredensial (hanya ditampilkan jika fitur Login QR diaktifkan)
+      const loginUrl = `${cleanBaseUrl}/cbt/login?qt=${encodeURIComponent(st.qr_login_token)}`;
+      const qrDataUrl = await QRCode.toDataURL(loginUrl, {
+        width: 160,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+      });
+      const qrX = x + cardW - 25.5;
+      const qrY = boxY + 2.5;
+      const qrSize = 20.5;
+      doc.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text('Scan untuk Login', qrX + qrSize / 2, qrY + qrSize + 2.1, { align: 'center' });
+    }
 
     // Footer & Tanda Tangan
     const footY = y + 73;
