@@ -1,157 +1,310 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
+  Eye,
   History,
+  KeyRound,
   Loader2,
+  Lock,
+  LogIn,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Settings,
   Sparkles,
+  X,
 } from 'lucide-react';
 import type { CbtAdminLogRow, CbtAiProvider, CbtConfigRow } from '@/lib/cbt/types';
+import {
+  clearPortalSessionCache,
+  usePortalSession,
+} from '@/lib/hooks/use-portal-session';
+import { PERMISSIONS } from '@/lib/auth/rbac';
+import {
+  CBT_AUDIT_ACTION_OPTIONS,
+  DEFAULT_CBT_CONFIG_FORM,
+  escapeCsvCellSafe,
+  mapConfigRowToFormState,
+  validateCbtConfigFormInput,
+  type CbtConfigFormState,
+  type CbtCryptoStatus,
+} from '@/lib/cbt/pengaturan-helpers';
+import {
+  ConfirmClearAiKeyModal,
+  LogDetailModal,
+} from '@/components/portal/cbt/pengaturan-modals';
+import {
+  NoSearchResultState,
+  PermissionDeniedState,
+} from '@/components/ui/state-views';
 
-function toLocalInput(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(
-    d.getMinutes()
-  )}`;
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
 }
 
 export default function CbtSettingsAndLogsPage() {
+  const { user, loading: sessionLoading, hasPermission } = usePortalSession();
+  const canViewPage = hasPermission(PERMISSIONS.CBT_DASHBOARD_VIEW);
+  const canManageConfig = hasPermission(PERMISSIONS.CBT_CONFIG_MANAGE);
+
+  const [authState, setAuthState] = useState<'OK' | 'UNAUTHENTICATED' | 'FORBIDDEN'>('OK');
   const [activeTab, setActiveTab] = useState<'CONFIG' | 'LOGS'>('CONFIG');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [configured, setConfigured] = useState(true);
-  const [canEditConfig, setCanEditConfig] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [serverCanEditConfig, setServerCanEditConfig] = useState(false);
+  const [cryptoStatus, setCryptoStatus] = useState<CbtCryptoStatus | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{
+    type: 'ok' | 'err' | 'warn';
+    text: string;
+  } | null>(null);
 
   // Config state
-  const [appTitle, setAppTitle] = useState('CBT SiM-M');
-  const [appSubtitle, setAppSubtitle] = useState('Sistem Ujian Berbasis Komputer');
-  const [maxViolations, setMaxViolations] = useState(3);
-  const [showExamResult, setShowExamResult] = useState(true);
-  const [enableEssayCanvas, setEnableEssayCanvas] = useState(true);
-  const [enablePortraitLock, setEnablePortraitLock] = useState(false);
-  const [portraitGraceSeconds, setPortraitGraceSeconds] = useState(20);
-  const [questionInputStart, setQuestionInputStart] = useState('');
-  const [questionInputEnd, setQuestionInputEnd] = useState('');
-  const [enableTeacherReminder, setEnableTeacherReminder] = useState(false);
-  const [autoActivateExams, setAutoActivateExams] = useState(true);
-  const [autoTimeoutAttempts, setAutoTimeoutAttempts] = useState(true);
-  const [allowStudentExamCard, setAllowStudentExamCard] = useState(false);
-  const [aiProvider, setAiProvider] = useState<CbtAiProvider>('NONE');
-  const [aiModel, setAiModel] = useState('');
-  const [aiApiKey, setAiApiKey] = useState('');
+  const [form, setForm] = useState<CbtConfigFormState>(DEFAULT_CBT_CONFIG_FORM);
+  const [savedForm, setSavedForm] = useState<CbtConfigFormState>(DEFAULT_CBT_CONFIG_FORM);
   const [hasAiApiKey, setHasAiApiKey] = useState(false);
-  const [clearAiKey, setClearAiKey] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   // Logs state
   const [logs, setLogs] = useState<CbtAdminLogRow[]>([]);
   const [logsTotal, setLogsTotal] = useState(0);
   const [logsPage, setLogsPage] = useState(1);
+  const [logsPageSize, setLogsPageSize] = useState(25);
   const [logsSearch, setLogsSearch] = useState('');
+  const [debouncedLogsSearch, setDebouncedLogsSearch] = useState('');
   const [logsAction, setLogsAction] = useState('');
   const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [selectedLog, setSelectedLog] = useState<CbtAdminLogRow | null>(null);
+
+  const consumedUrlTabRef = useRef(false);
+  const submittingRef = useRef(false);
+  const configAbortRef = useRef<AbortController | null>(null);
+  const logsAbortRef = useRef<AbortController | null>(null);
+  const configReqIdRef = useRef(0);
+  const logsReqIdRef = useRef(0);
+
+  const effectiveCanEdit = canManageConfig && serverCanEditConfig;
+
+  const isDirty = useMemo(
+    () => JSON.stringify(form) !== JSON.stringify(savedForm),
+    [form, savedForm]
+  );
+
+  const handleApiAuthError = useCallback(
+    (status: number, context: 'READ' | 'WRITE'): boolean => {
+      if (status === 401) {
+        clearPortalSessionCache();
+        setAuthState('UNAUTHENTICATED');
+        setLogs([]);
+        setSelectedLog(null);
+        setConfirmClearOpen(false);
+        return true;
+      }
+      if (status === 403) {
+        if (context === 'WRITE') {
+          setServerCanEditConfig(false);
+          setConfirmClearOpen(false);
+          setStatusMsg({
+            type: 'err',
+            text: 'Anda tidak memiliki izin mengubah konfigurasi sistem CBT.',
+          });
+        } else {
+          setAuthState('FORBIDDEN');
+          setLogs([]);
+          setSelectedLog(null);
+          setConfirmClearOpen(false);
+        }
+        return true;
+      }
+      return false;
+    },
+    [setSelectedLog, setConfirmClearOpen]
+  );
 
   const loadConfig = useCallback(async () => {
+    if (!canViewPage) return;
+    configAbortRef.current?.abort();
+    const controller = new AbortController();
+    configAbortRef.current = controller;
+    const reqId = ++configReqIdRef.current;
+
     setLoading(true);
     try {
-      const res = await fetch('/api/cbt/config', { cache: 'no-store' });
-      const json = (await res.json()) as {
+      const res = await fetch('/api/cbt/config', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (handleApiAuthError(res.status, 'READ')) return;
+
+      const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         configured?: boolean;
         canEditConfig?: boolean;
+        crypto?: CbtCryptoStatus;
         message?: string;
+        error?: string;
         config?: CbtConfigRow | null;
       };
-      setCanEditConfig(Boolean(json.canEditConfig));
+      if (reqId !== configReqIdRef.current) return;
+
+      if (!res.ok) {
+        setStatusMsg({
+          type: 'err',
+          text: json.error || json.message || 'Gagal memuat konfigurasi CBT.',
+        });
+        return;
+      }
+
+      setServerCanEditConfig(Boolean(json.canEditConfig));
+      setCryptoStatus(json.crypto ?? null);
+
       if (json.configured === false) {
         setConfigured(false);
         setStatusMsg({ type: 'err', text: json.message || 'DB-3 CBT belum dikonfigurasi.' });
-      } else if (json.config) {
+      } else {
         setConfigured(true);
-        const c = json.config;
-        setAppTitle(c.app_title);
-        setAppSubtitle(c.app_subtitle);
-        setMaxViolations(c.max_violations);
-        setShowExamResult(c.show_exam_result);
-        setEnableEssayCanvas(c.enable_essay_canvas);
-        setEnablePortraitLock(c.enable_portrait_lock);
-        setPortraitGraceSeconds(c.portrait_grace_seconds);
-        setQuestionInputStart(toLocalInput(c.question_input_start_at));
-        setQuestionInputEnd(toLocalInput(c.question_input_end_at));
-        setEnableTeacherReminder(c.enable_teacher_reminder);
-        setAutoActivateExams(c.auto_activate_exams);
-        setAutoTimeoutAttempts(c.auto_timeout_attempts);
-        setAllowStudentExamCard(Boolean(c.allow_student_exam_card));
-        setAiProvider(c.ai_provider);
-        setAiModel(c.ai_model || '');
-        setHasAiApiKey(Boolean(c.has_ai_api_key));
-        setAiApiKey('');
-        setClearAiKey(false);
+        if (json.config) {
+          const mapped = mapConfigRowToFormState(json.config);
+          setForm(mapped);
+          setSavedForm(mapped);
+          setHasAiApiKey(Boolean(json.config.has_ai_api_key));
+        }
       }
-    } catch {
-      setStatusMsg({ type: 'err', text: 'Gagal memuat konfigurasi CBT.' });
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (reqId === configReqIdRef.current) {
+        setStatusMsg({ type: 'err', text: 'Koneksi jaringan bermasalah saat memuat konfigurasi CBT.' });
+      }
     } finally {
-      setLoading(false);
+      if (reqId === configReqIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [canViewPage, handleApiAuthError]);
 
   const loadLogs = useCallback(async () => {
+    if (!canViewPage) return;
+    logsAbortRef.current?.abort();
+    const controller = new AbortController();
+    logsAbortRef.current = controller;
+    const reqId = ++logsReqIdRef.current;
+
     setLogsLoading(true);
+    setLogsError(null);
     try {
       const params = new URLSearchParams({
         page: String(logsPage),
-        pageSize: '25',
+        pageSize: String(logsPageSize),
       });
-      if (logsSearch.trim()) params.set('search', logsSearch.trim());
+      if (debouncedLogsSearch.trim()) params.set('search', debouncedLogsSearch.trim());
       if (logsAction) params.set('action', logsAction);
-      const res = await fetch(`/api/cbt/logs?${params.toString()}`, { cache: 'no-store' });
-      const json = (await res.json()) as {
+
+      const res = await fetch(`/api/cbt/logs?${params.toString()}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (handleApiAuthError(res.status, 'READ')) return;
+
+      const json = (await res.json().catch(() => ({}))) as {
         configured?: boolean;
         logs?: CbtAdminLogRow[];
         total?: number;
+        message?: string;
+        error?: string;
       };
+      if (reqId !== logsReqIdRef.current) return;
+
+      if (!res.ok) {
+        setLogsError(json.error || json.message || 'Gagal memuat log aktivitas CBT.');
+        return;
+      }
+
       if (json.configured === false) {
         setConfigured(false);
+        setLogs([]);
+        setLogsTotal(0);
+        setLogsError(json.message || 'DB-3 CBT belum dikonfigurasi.');
       } else {
         setLogs(json.logs || []);
         setLogsTotal(json.total ?? 0);
       }
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (reqId === logsReqIdRef.current) {
+        setLogsError('Koneksi jaringan bermasalah saat memuat log aktivitas CBT.');
+      }
     } finally {
-      setLogsLoading(false);
+      if (reqId === logsReqIdRef.current) {
+        setLogsLoading(false);
+      }
     }
-  }, [logsPage, logsSearch, logsAction]);
+  }, [canViewPage, logsPage, logsPageSize, debouncedLogsSearch, logsAction, handleApiAuthError]);
 
   useEffect(() => {
+    return () => {
+      configAbortRef.current?.abort();
+      logsAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sessionLoading || !user || !canViewPage) return;
     const id = window.setTimeout(() => {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('tab') === 'logs') {
-        setActiveTab('LOGS');
+      if (!consumedUrlTabRef.current) {
+        consumedUrlTabRef.current = true;
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('tab') === 'logs') {
+          setActiveTab('LOGS');
+        }
       }
       void loadConfig();
     }, 0);
     return () => window.clearTimeout(id);
-  }, [loadConfig]);
+  }, [sessionLoading, user, canViewPage, loadConfig]);
 
   useEffect(() => {
-    if (activeTab !== 'LOGS') return;
+    const timer = window.setTimeout(() => {
+      setDebouncedLogsSearch(logsSearch);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [logsSearch]);
+
+  useEffect(() => {
+    if (sessionLoading || !user || !canViewPage || activeTab !== 'LOGS') return;
     const id = window.setTimeout(() => {
       void loadLogs();
     }, 0);
     return () => window.clearTimeout(id);
-  }, [activeTab, loadLogs]);
+  }, [sessionLoading, user, canViewPage, activeTab, loadLogs]);
 
-  async function handleSaveConfig(e: FormEvent) {
-    e.preventDefault();
+  function updateForm(patch: Partial<CbtConfigFormState>) {
+    setForm((prev) => ({ ...prev, ...patch }));
+  }
+
+  function handleResetForm() {
+    setForm(savedForm);
+    setStatusMsg(null);
+  }
+
+  const executeSaveConfig = useCallback(async () => {
+    if (!effectiveCanEdit || submittingRef.current) return;
+    const validation = validateCbtConfigFormInput(form);
+    if (!validation.ok) {
+      setStatusMsg({ type: 'err', text: validation.error });
+      return;
+    }
+
+    submittingRef.current = true;
     setSaving(true);
     setStatusMsg(null);
     try {
@@ -159,201 +312,371 @@ export default function CbtSettingsAndLogsPage() {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          app_title: appTitle,
-          app_subtitle: appSubtitle,
-          max_violations: Number(maxViolations),
-          show_exam_result: showExamResult,
-          enable_essay_canvas: enableEssayCanvas,
-          enable_portrait_lock: enablePortraitLock,
-          portrait_grace_seconds: Number(portraitGraceSeconds),
-          question_input_start_at: questionInputStart ? new Date(questionInputStart).toISOString() : null,
-          question_input_end_at: questionInputEnd ? new Date(questionInputEnd).toISOString() : null,
-          enable_teacher_reminder: enableTeacherReminder,
-          auto_activate_exams: autoActivateExams,
-          auto_timeout_attempts: autoTimeoutAttempts,
-          allow_student_exam_card: allowStudentExamCard,
-          ai_provider: aiProvider,
-          ai_model: aiModel.trim() || null,
-          ai_api_key: aiApiKey.trim() || undefined,
-          clear_ai_api_key: clearAiKey,
+          app_title: form.appTitle.trim(),
+          app_subtitle: form.appSubtitle.trim(),
+          max_violations: Number(form.maxViolations),
+          show_exam_result: form.showExamResult,
+          enable_essay_canvas: form.enableEssayCanvas,
+          enable_portrait_lock: form.enablePortraitLock,
+          portrait_grace_seconds: Number(form.portraitGraceSeconds),
+          question_input_start_at: validation.startIso,
+          question_input_end_at: validation.endIso,
+          enable_teacher_reminder: form.enableTeacherReminder,
+          auto_activate_exams: form.autoActivateExams,
+          auto_timeout_attempts: form.autoTimeoutAttempts,
+          allow_student_exam_card: form.allowStudentExamCard,
+          ai_provider: form.aiProvider,
+          ai_model: form.aiModel.trim() || null,
+          ai_api_key: form.aiApiKey.trim() || undefined,
+          clear_ai_api_key: form.clearAiKey,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string; config?: CbtConfigRow };
+      if (handleApiAuthError(res.status, 'WRITE')) return;
+
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        warning?: string;
+        config?: CbtConfigRow;
+      };
       if (!res.ok) {
         setStatusMsg({ type: 'err', text: json.error || 'Gagal menyimpan konfigurasi.' });
-      } else {
-        setHasAiApiKey(Boolean(json.config?.has_ai_api_key));
-        setAiApiKey('');
-        setClearAiKey(false);
-        setStatusMsg({ type: 'ok', text: 'Konfigurasi sistem CBT berhasil disimpan.' });
+        return;
       }
+
+      if (json.config) {
+        const nextSnapshot = mapConfigRowToFormState(json.config);
+        setForm(nextSnapshot);
+        setSavedForm(nextSnapshot);
+        setHasAiApiKey(Boolean(json.config.has_ai_api_key));
+      } else {
+        const nextSnapshot = { ...form, aiApiKey: '', clearAiKey: false };
+        setForm(nextSnapshot);
+        setSavedForm(nextSnapshot);
+      }
+
+      setConfirmClearOpen(false);
+      setStatusMsg(
+        json.warning
+          ? { type: 'warn', text: `Konfigurasi tersimpan, namun ${json.warning}` }
+          : { type: 'ok', text: 'Konfigurasi sistem CBT berhasil disimpan.' }
+      );
     } catch {
       setStatusMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menyimpan.' });
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
+  }, [effectiveCanEdit, form, handleApiAuthError]);
+
+  function handleSaveConfigSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!effectiveCanEdit || submittingRef.current) return;
+
+    const validation = validateCbtConfigFormInput(form);
+    if (!validation.ok) {
+      setStatusMsg({ type: 'err', text: validation.error });
+      return;
+    }
+
+    if (form.clearAiKey) {
+      setConfirmClearOpen(true);
+      return;
+    }
+
+    void executeSaveConfig();
   }
 
   function handleExportLogsCsv() {
     if (logs.length === 0) return;
-    const header = ['Waktu', 'Aktor', 'Peran', 'Aksi', 'Target', 'Ringkasan'];
-    const escape = (val: string) => `"${String(val || '').replace(/"/g, '""')}"`;
-    const rows = logs.map((l) => [
-      new Date(l.created_at).toLocaleString('id-ID'),
-      l.actor_name,
-      l.actor_role,
-      l.action,
-      `${l.target_type}${l.target_id ? `:${l.target_id}` : ''}`,
-      l.summary,
-    ]);
-    const csv = [header, ...rows].map((r) => r.map(escape).join(',')).join('\n');
-    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `log-aktivitas-cbt-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const header = ['Waktu', 'Aktor', 'Peran', 'Aksi', 'Target', 'Ringkasan'];
+      const rows = logs.map((l) => [
+        new Date(l.created_at).toLocaleString('id-ID'),
+        l.actor_name,
+        l.actor_role,
+        l.action,
+        `${l.target_type}${l.target_id ? `:${l.target_id}` : ''}`,
+        l.summary,
+      ]);
+      const csv = [header, ...rows].map((r) => r.map(escapeCsvCellSafe).join(',')).join('\n');
+      const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `log-aktivitas-cbt-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusMsg({ type: 'ok', text: `Ekspor ${logs.length} baris log CSV berhasil dimulai.` });
+    } catch {
+      setStatusMsg({ type: 'err', text: 'Gagal mengekspor log aktivitas ke CSV.' });
+    }
   }
 
-  return (
-    <div className="space-y-5">
-      {/* Header & Tabs */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-            Konfigurasi Sistem & Log Aktivitas CBT
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Atur perilaku ujian, integrasi AI opsional, periode input soal, dan pantau audit trail modul CBT.
+  if (sessionLoading) {
+    return (
+      <div className="space-y-4">
+        <div className="h-24 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+        <div className="h-44 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+        <div className="h-44 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (authState === 'UNAUTHENTICATED' || !user) {
+    return (
+      <div className="max-w-lg mx-auto my-8 bg-white rounded-2xl border border-amber-200 p-6 sm:p-8 text-center space-y-4 shadow-xs">
+        <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+          <LogIn className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <h1 className="text-base font-bold text-slate-900">Sesi Login Diperlukan</h1>
+          <p className="text-xs text-slate-600">
+            Sesi akun Anda telah berakhir atau belum terautentikasi. Silakan masuk kembali untuk
+            mengakses pengaturan &amp; log aktivitas CBT.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('CONFIG')}
-            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
-              activeTab === 'CONFIG'
-                ? 'bg-emerald-700 text-white'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
+        <Link
+          href="/login?next=/portal/cbt/pengaturan"
+          className="min-h-[40px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
+        >
+          <LogIn className="w-4 h-4" />
+          Masuk ke Portal
+        </Link>
+      </div>
+    );
+  }
+
+  if (authState === 'FORBIDDEN' || !canViewPage) {
+    return (
+      <PermissionDeniedState
+        title="Akses Pengaturan & Log CBT Dibatasi"
+        description="Hanya pengelola portal dan GTK yang berwenang yang dapat melihat konfigurasi sistem dan log aktivitas modul CBT."
+        currentRoles={user.roles}
+        backHref="/portal"
+        backLabel="Kembali ke Portal"
+      />
+    );
+  }
+
+  const totalLogPages = Math.max(1, Math.ceil(logsTotal / logsPageSize));
+  const hasLogsFilter = logsSearch.trim().length > 0 || logsAction.length > 0;
+  const formInputsDisabled = !effectiveCanEdit || saving || !configured;
+
+  return (
+    <div className="space-y-5 max-w-full overflow-x-hidden">
+      {/* Header & Tabs */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shrink-0">
+            <Settings className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
+              Konfigurasi Sistem &amp; Log Aktivitas CBT
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Atur perilaku ujian, integrasi AI opsional, periode input soal, dan pantau audit trail
+              modul CBT.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            href="/portal/cbt"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-600 transition-colors"
           >
-            <Settings className="w-3.5 h-3.5" />
-            Konfigurasi Sistem
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('LOGS')}
-            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
-              activeTab === 'LOGS'
-                ? 'bg-emerald-700 text-white'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
+            <ArrowLeft className="w-3.5 h-3.5" />
+            CBT
+          </Link>
+          <div
+            role="tablist"
+            aria-label="Sub-halaman pengaturan CBT"
+            className="inline-flex items-center gap-1.5"
           >
-            <History className="w-3.5 h-3.5" />
-            Log Aktivitas
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'CONFIG'}
+              onClick={() => setActiveTab('CONFIG')}
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                activeTab === 'CONFIG'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Konfigurasi Sistem
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'LOGS'}
+              onClick={() => setActiveTab('LOGS')}
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                activeTab === 'LOGS'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              Log Aktivitas
+            </button>
+          </div>
         </div>
       </div>
 
       {statusMsg && (
         <div
-          className={`rounded-2xl border p-3.5 text-xs flex items-center gap-2 ${
+          role={statusMsg.type === 'err' ? 'alert' : 'status'}
+          className={`rounded-2xl border p-3.5 text-xs flex items-center justify-between gap-3 ${
             statusMsg.type === 'ok'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : statusMsg.type === 'warn'
+              ? 'border-amber-200 bg-amber-50 text-amber-800'
               : 'border-rose-200 bg-rose-50 text-rose-800'
           }`}
         >
-          {statusMsg.type === 'ok' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{statusMsg.text}</span>
+          <div className="flex items-start gap-2 min-w-0">
+            {statusMsg.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <span>{statusMsg.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusMsg(null)}
+            aria-label="Tutup pesan status"
+            className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
       {activeTab === 'CONFIG' ? (
         loading ? (
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-12 flex justify-center">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
             <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
+            <span>Memuat konfigurasi sistem CBT...</span>
           </div>
         ) : (
-          <form onSubmit={handleSaveConfig} className="space-y-4">
+          <form onSubmit={handleSaveConfigSubmit} className="space-y-4">
+            {!effectiveCanEdit && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 flex items-start gap-2.5 text-xs text-amber-900">
+                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                <div>
+                  <p className="font-bold">Mode Baca Saja (Read-Only)</p>
+                  <p className="text-[11px] text-amber-800 mt-0.5">
+                    Anda dapat meninjau konfigurasi CBT yang sedang berlaku, namun perubahan hanya
+                    dapat disimpan oleh <strong>Superadmin</strong> atau <strong>Operator</strong>.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Seksi 1: Tampilan & Perilaku Ujian */}
             <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
-              <h2 className="text-sm font-bold text-slate-900">1. Tampilan & Perilaku Ujian</h2>
+              <h2 className="text-sm font-bold text-slate-900">1. Tampilan &amp; Perilaku Ujian</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-app-title"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     Nama Aplikasi CBT (Halaman Login Siswa)
                   </label>
                   <input
+                    id="cbt-cfg-app-title"
                     type="text"
-                    value={appTitle}
-                    onChange={(e) => setAppTitle(e.target.value)}
+                    value={form.appTitle}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ appTitle: e.target.value })}
                     required
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    minLength={2}
+                    maxLength={100}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-app-subtitle"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     Subjudul Halaman CBT
                   </label>
                   <input
+                    id="cbt-cfg-app-subtitle"
                     type="text"
-                    value={appSubtitle}
-                    onChange={(e) => setAppSubtitle(e.target.value)}
+                    value={form.appSubtitle}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ appSubtitle: e.target.value })}
                     required
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    minLength={2}
+                    maxLength={180}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-max-violations"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     Batas Maksimal Pelanggaran Default (Diskualifikasi / Kunci)
                   </label>
                   <input
+                    id="cbt-cfg-max-violations"
                     type="number"
                     min={1}
                     max={50}
-                    value={maxViolations}
-                    onChange={(e) => setMaxViolations(Number(e.target.value))}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    value={form.maxViolations}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ maxViolations: Number(e.target.value) })}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-portrait-grace"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     Toleransi Kunci Orientasi Portrait (Detik)
                   </label>
                   <input
+                    id="cbt-cfg-portrait-grace"
                     type="number"
                     min={5}
                     max={120}
-                    value={portraitGraceSeconds}
-                    onChange={(e) => setPortraitGraceSeconds(Number(e.target.value))}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    value={form.portraitGraceSeconds}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ portraitGraceSeconds: Number(e.target.value) })}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed">
                   <input
                     type="checkbox"
-                    checked={showExamResult}
-                    onChange={(e) => setShowExamResult(e.target.checked)}
+                    checked={form.showExamResult}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ showExamResult: e.target.checked })}
                     className="mt-0.5 rounded text-emerald-600"
                   />
                   <span className="text-xs text-slate-700">
                     <strong className="block text-slate-900">Tampilkan Hasil ke Siswa</strong>
-                    Siswa dapat melihat nilai & detail setelah selesai.
+                    Siswa dapat melihat nilai &amp; detail setelah selesai.
                   </span>
                 </label>
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed">
                   <input
                     type="checkbox"
-                    checked={enableEssayCanvas}
-                    onChange={(e) => setEnableEssayCanvas(e.target.checked)}
+                    checked={form.enableEssayCanvas}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ enableEssayCanvas: e.target.checked })}
                     className="mt-0.5 rounded text-emerald-600"
                   />
                   <span className="text-xs text-slate-700">
@@ -361,11 +684,12 @@ export default function CbtSettingsAndLogsPage() {
                     Izinkan siswa menulis/menggambar rumus di kanvas esai.
                   </span>
                 </label>
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed">
                   <input
                     type="checkbox"
-                    checked={enablePortraitLock}
-                    onChange={(e) => setEnablePortraitLock(e.target.checked)}
+                    checked={form.enablePortraitLock}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ enablePortraitLock: e.target.checked })}
                     className="mt-0.5 rounded text-emerald-600"
                   />
                   <span className="text-xs text-slate-700">
@@ -378,49 +702,63 @@ export default function CbtSettingsAndLogsPage() {
 
             {/* Seksi 2: Periode Input Soal & Otomatisasi */}
             <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
-              <h2 className="text-sm font-bold text-slate-900">2. Periode Input Soal & Otomatisasi Cron</h2>
+              <h2 className="text-sm font-bold text-slate-900">
+                2. Periode Input Soal &amp; Otomatisasi Cron
+              </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-input-start"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     Mulai Periode Input Soal Guru (Opsional)
                   </label>
                   <input
+                    id="cbt-cfg-input-start"
                     type="datetime-local"
-                    value={questionInputStart}
-                    onChange={(e) => setQuestionInputStart(e.target.value)}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    value={form.questionInputStart}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ questionInputStart: e.target.value })}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-input-end"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     Batas Akhir Input Soal Guru (Opsional)
                   </label>
                   <input
+                    id="cbt-cfg-input-end"
                     type="datetime-local"
-                    value={questionInputEnd}
-                    onChange={(e) => setQuestionInputEnd(e.target.value)}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    value={form.questionInputEnd}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ questionInputEnd: e.target.value })}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed">
                   <input
                     type="checkbox"
-                    checked={autoActivateExams}
-                    onChange={(e) => setAutoActivateExams(e.target.checked)}
+                    checked={form.autoActivateExams}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ autoActivateExams: e.target.checked })}
                     className="mt-0.5 rounded text-emerald-600"
                   />
                   <span className="text-xs text-slate-700">
                     <strong className="block text-slate-900">Auto-Activate Jadwal</strong>
-                    Aktifkan & tutup ujian otomatis sesuai waktu jadwal.
+                    Aktifkan &amp; tutup ujian otomatis sesuai waktu jadwal.
                   </span>
                 </label>
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed">
                   <input
                     type="checkbox"
-                    checked={autoTimeoutAttempts}
-                    onChange={(e) => setAutoTimeoutAttempts(e.target.checked)}
+                    checked={form.autoTimeoutAttempts}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ autoTimeoutAttempts: e.target.checked })}
                     className="mt-0.5 rounded text-emerald-600"
                   />
                   <span className="text-xs text-slate-700">
@@ -428,11 +766,12 @@ export default function CbtSettingsAndLogsPage() {
                     Kumpulkan otomatis sesi siswa yang melewati batas waktu.
                   </span>
                 </label>
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed">
                   <input
                     type="checkbox"
-                    checked={enableTeacherReminder}
-                    onChange={(e) => setEnableTeacherReminder(e.target.checked)}
+                    checked={form.enableTeacherReminder}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ enableTeacherReminder: e.target.checked })}
                     className="mt-0.5 rounded text-emerald-600"
                   />
                   <span className="text-xs text-slate-700">
@@ -440,16 +779,21 @@ export default function CbtSettingsAndLogsPage() {
                     Kirim pengingat berkala H-72/H-24 ke guru &amp; admin jika soal belum lengkap.
                   </span>
                 </label>
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer sm:col-span-3">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed sm:col-span-3">
                   <input
                     type="checkbox"
-                    checked={allowStudentExamCard}
-                    onChange={(e) => setAllowStudentExamCard(e.target.checked)}
+                    checked={form.allowStudentExamCard}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ allowStudentExamCard: e.target.checked })}
                     className="mt-0.5 rounded text-emerald-600"
                   />
                   <span className="text-xs text-slate-700">
-                    <strong className="block text-slate-900">Izinkan Peserta Lihat Kartu Ujian (Semester Aktif)</strong>
-                    Membuka akses global kartu ujian CBT bagi siswa di portal siswa dan /cbt (tetap dikombinasikan dengan izin per siswa &amp; otomatis tertutup saat berganti semester).
+                    <strong className="block text-slate-900">
+                      Izinkan Peserta Lihat Kartu Ujian (Semester Aktif)
+                    </strong>
+                    Membuka akses global kartu ujian CBT bagi siswa di portal siswa dan /cbt (tetap
+                    dikombinasikan dengan izin per siswa &amp; otomatis tertutup saat berganti
+                    semester).
                   </span>
                 </label>
               </div>
@@ -457,19 +801,41 @@ export default function CbtSettingsAndLogsPage() {
 
             {/* Seksi 3: Integrasi AI Opsional */}
             <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-violet-600" />
-                3. Integrasi AI Opsional (Koreksi Esai & Kanvas ke LaTeX)
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-violet-600" />
+                  3. Integrasi AI Opsional (Koreksi Esai &amp; Kanvas ke LaTeX)
+                </h2>
+                {effectiveCanEdit && cryptoStatus && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                      cryptoStatus.encryptionKeyOk
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-rose-50 text-rose-700 border-rose-200'
+                    }`}
+                  >
+                    <KeyRound className="w-3 h-3" />
+                    {cryptoStatus.encryptionKeyOk
+                      ? 'Enkripsi API Key Siap'
+                      : 'Kunci Enkripsi Belum Siap'}
+                  </span>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-ai-provider"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     Provider AI
                   </label>
                   <select
-                    value={aiProvider}
-                    onChange={(e) => setAiProvider(e.target.value as CbtAiProvider)}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
+                    id="cbt-cfg-ai-provider"
+                    value={form.aiProvider}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ aiProvider: e.target.value as CbtAiProvider })}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   >
                     <option value="NONE">Nonaktif (Koreksi Manual)</option>
                     <option value="ANTHROPIC">Anthropic Claude API</option>
@@ -477,40 +843,70 @@ export default function CbtSettingsAndLogsPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-ai-model"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     Nama Model (Opsional)
                   </label>
                   <input
+                    id="cbt-cfg-ai-model"
                     type="text"
-                    value={aiModel}
-                    onChange={(e) => setAiModel(e.target.value)}
+                    value={form.aiModel}
+                    disabled={formInputsDisabled}
+                    maxLength={100}
+                    onChange={(e) => updateForm({ aiModel: e.target.value })}
                     placeholder={
-                      aiProvider === 'ANTHROPIC'
+                      form.aiProvider === 'ANTHROPIC'
                         ? 'claude-3-5-haiku-latest'
-                        : aiProvider === 'GEMINI'
+                        : form.aiProvider === 'GEMINI'
                         ? 'gemini-2.5-flash'
                         : 'Kosongkan jika nonaktif'
                     }
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="cbt-cfg-ai-key"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
                     API Key {hasAiApiKey ? '(Sudah Tersimpan Terenkripsi)' : '(Opsional)'}
                   </label>
                   <input
+                    id="cbt-cfg-ai-key"
                     type="password"
-                    value={aiApiKey}
-                    onChange={(e) => setAiApiKey(e.target.value)}
-                    placeholder={hasAiApiKey ? 'Isi hanya jika ingin mengganti key' : 'Tempel API Key...'}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    autoComplete="new-password"
+                    value={form.aiApiKey}
+                    disabled={formInputsDisabled || !effectiveCanEdit}
+                    maxLength={300}
+                    onChange={(e) =>
+                      updateForm({
+                        aiApiKey: e.target.value,
+                        clearAiKey: e.target.value.trim().length > 0 ? false : form.clearAiKey,
+                      })
+                    }
+                    placeholder={
+                      !effectiveCanEdit
+                        ? 'Hanya Superadmin / Operator'
+                        : hasAiApiKey
+                        ? 'Isi hanya jika ingin mengganti key'
+                        : 'Tempel API Key...'
+                    }
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
-                  {hasAiApiKey && (
-                    <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-rose-700 cursor-pointer">
+                  {hasAiApiKey && effectiveCanEdit && (
+                    <label className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-rose-700 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={clearAiKey}
-                        onChange={(e) => setClearAiKey(e.target.checked)}
+                        checked={form.clearAiKey}
+                        disabled={formInputsDisabled}
+                        onChange={(e) =>
+                          updateForm({
+                            clearAiKey: e.target.checked,
+                            aiApiKey: e.target.checked ? '' : form.aiApiKey,
+                          })
+                        }
                       />
                       Hapus API Key tersimpan
                     </label>
@@ -519,34 +915,72 @@ export default function CbtSettingsAndLogsPage() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
-              {!canEditConfig ? (
-                <p className="text-xs text-amber-700 font-medium">
-                  Mode baca saja — perubahan konfigurasi hanya dapat disimpan oleh Superadmin / Operator.
-                </p>
-              ) : (
-                <span />
-              )}
-              {canEditConfig && (
-                <button
-                  type="submit"
-                  disabled={saving || !configured}
-                  className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
-                >
-                  {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                  Simpan Konfigurasi CBT
-                </button>
-              )}
-            </div>
+            {effectiveCanEdit && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="text-xs text-slate-500">
+                  {isDirty ? (
+                    <span className="font-semibold text-amber-700">
+                      Terdapat perubahan yang belum disimpan.
+                    </span>
+                  ) : (
+                    <span>Semua pengaturan sesuai data tersimpan.</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isDirty && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleResetForm}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset Perubahan
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={saving || !configured}
+                    className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
+                  >
+                    {saving ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    Simpan Konfigurasi CBT
+                  </button>
+                </div>
+              </div>
+            )}
           </form>
         )
       ) : (
         /* Tab Log Aktivitas */
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          {logsError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-800"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{logsError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadLogs()}
+                className="min-h-[34px] self-start sm:self-auto px-3 py-1 rounded-lg bg-white border border-rose-200 hover:bg-rose-100 font-semibold text-rose-700 shrink-0"
+              >
+                Coba Lagi
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="search"
                   value={logsSearch}
@@ -554,36 +988,34 @@ export default function CbtSettingsAndLogsPage() {
                     setLogsSearch(e.target.value);
                     setLogsPage(1);
                   }}
-                  placeholder="Cari nama aktor, aksi, atau ringkasan..."
-                  className="w-full min-h-[38px] rounded-xl border border-slate-300 pl-9 pr-3 py-1.5 text-xs"
+                  placeholder="Cari nama aktor, target, atau ringkasan..."
+                  aria-label="Cari log aktivitas CBT"
+                  className="w-full min-h-[40px] rounded-xl border border-slate-300 pl-9 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                 />
               </div>
               <select
+                aria-label="Filter jenis aksi log"
                 value={logsAction}
                 onChange={(e) => {
                   setLogsAction(e.target.value);
                   setLogsPage(1);
                 }}
-                className="min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
+                className="min-h-[40px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
               >
                 <option value="">Semua Aksi</option>
-                <option value="UPDATE_CONFIG">UPDATE_CONFIG</option>
-                <option value="GENERATE_ACCOUNTS">GENERATE_ACCOUNTS</option>
-                <option value="PRINT_CARDS">PRINT_CARDS</option>
-                <option value="CREATE_EXAM">CREATE_EXAM</option>
-                <option value="SAVE_QUESTIONS">SAVE_QUESTIONS</option>
-                <option value="UNLOCK_ATTEMPT">UNLOCK_ATTEMPT</option>
-                <option value="RESET_ATTEMPT">RESET_ATTEMPT</option>
-                <option value="BROADCAST_NOTIF">BROADCAST_NOTIF</option>
-                <option value="SYNC_GRADES">SYNC_GRADES</option>
+                {CBT_AUDIT_ACTION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => void loadLogs()}
                 disabled={logsLoading}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${logsLoading ? 'animate-spin' : ''}`} />
                 Segarkan
@@ -592,7 +1024,7 @@ export default function CbtSettingsAndLogsPage() {
                 type="button"
                 onClick={handleExportLogsCsv}
                 disabled={logs.length === 0}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-40"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-40"
               >
                 <Download className="w-3.5 h-3.5" />
                 Export CSV
@@ -600,80 +1032,165 @@ export default function CbtSettingsAndLogsPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
-                <tr>
-                  <th className="px-3 py-2.5">Waktu</th>
-                  <th className="px-3 py-2.5">Aktor</th>
-                  <th className="px-3 py-2.5">Aksi</th>
-                  <th className="px-3 py-2.5">Ringkasan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {logsLoading ? (
-                  <tr>
-                    <td colSpan={4} className="px-3 py-10 text-center text-slate-400">
-                      <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-                    </td>
-                  </tr>
-                ) : logs.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} className="px-3 py-10 text-center text-slate-400">
-                      Tidak ada log aktivitas ditemukan.
-                    </td>
-                  </tr>
-                ) : (
-                  logs.map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50/70">
-                      <td className="px-3 py-2.5 whitespace-nowrap text-slate-500">
-                        {new Date(log.created_at).toLocaleString('id-ID')}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <div className="font-semibold text-slate-800">{log.actor_name}</div>
-                        <div className="text-[10px] text-slate-400">{log.actor_role}</div>
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]">
-                          {log.action}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 text-slate-700">{log.summary}</td>
+          {logsLoading ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 rounded-xl border border-slate-200">
+              <Loader2 className="w-5 h-5 animate-spin text-emerald-600" />
+              <span>Memuat log aktivitas...</span>
+            </div>
+          ) : logs.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 p-6">
+              {hasLogsFilter ? (
+                <NoSearchResultState
+                  onReset={() => {
+                    setLogsSearch('');
+                    setDebouncedLogsSearch('');
+                    setLogsAction('');
+                    setLogsPage(1);
+                  }}
+                />
+              ) : (
+                <p className="py-8 text-center text-xs text-slate-500">
+                  Belum ada log aktivitas admin CBT yang tercatat.
+                </p>
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2.5">Waktu</th>
+                      <th className="px-3 py-2.5">Aktor</th>
+                      <th className="px-3 py-2.5">Aksi</th>
+                      <th className="px-3 py-2.5">Ringkasan</th>
+                      <th className="px-3 py-2.5 text-right">Detail</th>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {logsTotal > 25 && (
-            <div className="flex items-center justify-between text-xs text-slate-600">
-              <span>
-                Menampilkan {logs.length} dari {logsTotal} log
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={logsPage <= 1}
-                  onClick={() => setLogsPage((p) => Math.max(1, p - 1))}
-                  className="px-3 py-1.5 rounded-lg border border-slate-200 disabled:opacity-40"
-                >
-                  Sebelumnya
-                </button>
-                <span className="font-semibold">Hal {logsPage}</span>
-                <button
-                  type="button"
-                  disabled={logsPage * 25 >= logsTotal}
-                  onClick={() => setLogsPage((p) => p + 1)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-200 disabled:opacity-40"
-                >
-                  Berikutnya
-                </button>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {logs.map((log) => (
+                      <tr key={log.id} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 whitespace-nowrap text-slate-500">
+                          {new Date(log.created_at).toLocaleString('id-ID')}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-semibold text-slate-800">{log.actor_name}</div>
+                          <div className="text-[10px] text-slate-400">{log.actor_role}</div>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">
+                            {log.action}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-700 max-w-md">{log.summary}</td>
+                        <td className="px-3 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedLog(log)}
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            Detail
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
+
+              {/* Mobile Card List */}
+              <div className="md:hidden divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                {logs.map((log) => (
+                  <div key={log.id} className="p-3.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">
+                          {log.actor_name}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          {log.actor_role} · {new Date(log.created_at).toLocaleString('id-ID')}
+                        </p>
+                      </div>
+                      <span className="shrink-0 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">
+                        {log.action}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-700 leading-relaxed">{log.summary}</p>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedLog(log)}
+                      className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Lihat Detail Metadata
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {logsTotal > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  Menampilkan <strong className="text-slate-900">{logs.length}</strong> dari{' '}
+                  <strong className="text-slate-900">{logsTotal}</strong> log
+                </span>
+                <select
+                  aria-label="Jumlah log per halaman"
+                  value={logsPageSize}
+                  onChange={(e) => {
+                    setLogsPageSize(Number(e.target.value));
+                    setLogsPage(1);
+                  }}
+                  className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
+                >
+                  <option value={15}>15 / hal</option>
+                  <option value={25}>25 / hal</option>
+                  <option value={50}>50 / hal</option>
+                </select>
+              </div>
+              {logsTotal > logsPageSize && (
+                <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                  <button
+                    type="button"
+                    disabled={logsPage <= 1 || logsLoading}
+                    onClick={() => setLogsPage((p) => Math.max(1, p - 1))}
+                    aria-label="Halaman log sebelumnya"
+                    className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-2 font-semibold text-slate-700">
+                    Hal {logsPage} / {totalLogPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={logsPage >= totalLogPages || logsLoading}
+                    onClick={() => setLogsPage((p) => Math.min(totalLogPages, p + 1))}
+                    aria-label="Halaman log berikutnya"
+                    className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
+
+      {/* Modals */}
+      <LogDetailModal log={selectedLog} onClose={() => setSelectedLog(null)} />
+      <ConfirmClearAiKeyModal
+        open={confirmClearOpen}
+        busy={saving}
+        onConfirm={() => void executeSaveConfig()}
+        onCancel={() => setConfirmClearOpen(false)}
+      />
     </div>
   );
 }

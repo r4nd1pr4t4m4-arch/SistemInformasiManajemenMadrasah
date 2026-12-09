@@ -9,34 +9,42 @@ import {
 import { deleteR2Object, isR2Configured, uploadBufferToR2 } from '@/lib/storage/r2';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
 import { buildCbtR2ProxyUrl, resolveCbtMediaUrl } from '@/lib/cbt/media-url';
+import {
+  isMimeAllowedForProfile,
+  resolveDetectedMediaMime,
+} from '@/lib/storage/media-mime';
+import {
+  CBT_MEDIA_MAX_AUDIO_BYTES,
+  CBT_MEDIA_MAX_IMAGE_BYTES,
+  isUnsafeSvgContent,
+} from '@/lib/cbt/media-helpers';
 
-const ALLOWED_IMAGE_MIME = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-  'image/svg+xml',
-]);
-const ALLOWED_AUDIO_MIME = new Set([
-  'audio/mpeg',
-  'audio/mp3',
-  'audio/wav',
-  'audio/ogg',
-  'audio/mp4',
-  'audio/x-m4a',
-  'audio/webm',
-]);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' };
+
+function jsonNoStore(data: unknown, init?: ResponseInit) {
+  return NextResponse.json(data, {
+    ...init,
+    headers: {
+      ...NO_STORE_HEADERS,
+      ...(init?.headers || {}),
+    },
+  });
+}
 
 export async function GET(request: NextRequest) {
-  const { errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
-  if (errorResponse) return errorResponse;
+  const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
+  if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore({
       ok: false,
       configured: false,
-      message: diag.message,
+      message: canViewDiag
+        ? diag.message
+        : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
       assets: [],
       r2Configured: isR2Configured(),
     });
@@ -45,7 +53,7 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const assetType = searchParams.get('type') || '';
-    const search = (searchParams.get('search') || '').trim();
+    const search = (searchParams.get('search') || '').trim().slice(0, 100);
 
     const cbtDb = createCbtSupabaseAdminClient();
     let query = cbtDb
@@ -58,8 +66,10 @@ export async function GET(request: NextRequest) {
       query = query.eq('asset_type', assetType);
     }
     if (search) {
-      const escaped = search.replace(/[%_]/g, '');
-      query = query.ilike('title', `%${escaped}%`);
+      const escaped = search.replace(/[%_,()]/g, '');
+      if (escaped) {
+        query = query.ilike('title', `%${escaped}%`);
+      }
     }
 
     const { data, error } = await query;
@@ -80,7 +90,7 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       configured: true,
       r2Configured: isR2Configured(),
@@ -96,46 +106,93 @@ export async function POST(request: NextRequest) {
   if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore(
+      {
+        error: canViewDiag
+          ? diag.message
+          : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      },
+      { status: 503 }
+    );
+  }
   if (!isR2Configured()) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: 'Cloudflare R2 belum dikonfigurasi pada environment variables.' },
       { status: 503 }
     );
   }
 
   try {
-    const formData = await request.formData();
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch {
+      return jsonNoStore({ error: 'Payload unggahan form-data tidak valid.' }, { status: 400 });
+    }
+
     const file = formData.get('file');
     const customTitle = String(formData.get('title') || '').trim();
     const subjectId = String(formData.get('subject_id') || '').trim() || null;
 
+    if (subjectId && !UUID_RE.test(subjectId)) {
+      return jsonNoStore({ error: 'Format parameter subject_id tidak valid.' }, { status: 400 });
+    }
     if (!(file instanceof File)) {
-      return NextResponse.json({ error: 'Berkas gambar atau audio wajib diunggah.' }, { status: 400 });
+      return jsonNoStore({ error: 'Berkas gambar atau audio wajib diunggah.' }, { status: 400 });
     }
-
-    const isImage = ALLOWED_IMAGE_MIME.has(file.type);
-    const isAudio = ALLOWED_AUDIO_MIME.has(file.type);
-    if (!isImage && !isAudio) {
-      return NextResponse.json(
-        { error: `Format berkas "${file.type}" tidak didukung. Gunakan JPG/PNG/WEBP/GIF atau MP3/WAV/OGG/M4A.` },
-        { status: 400 }
-      );
+    if (file.size <= 0) {
+      return jsonNoStore({ error: 'Berkas yang diunggah kosong (0 B).' }, { status: 400 });
     }
-
-    const maxBytes = isImage ? 5 * 1024 * 1024 : 15 * 1024 * 1024;
-    if (file.size > maxBytes) {
-      return NextResponse.json(
-        { error: `Ukuran berkas melebihi batas maksimal (${isImage ? '5 MB' : '15 MB'}).` },
+    if (file.size > CBT_MEDIA_MAX_AUDIO_BYTES) {
+      return jsonNoStore(
+        { error: 'Ukuran berkas melebihi batas maksimal sistem (15 MB).' },
         { status: 400 }
       );
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
+    const detectedMime = resolveDetectedMediaMime({
+      sampleBytes: buffer.subarray(0, 4096),
+      headerContentType: file.type,
+      fileName: file.name,
+    });
+
+    const isImage = isMimeAllowedForProfile(detectedMime, 'CBT_IMAGE');
+    const isAudio = !isImage && isMimeAllowedForProfile(detectedMime, 'CBT_AUDIO');
+    if (!isImage && !isAudio) {
+      return jsonNoStore(
+        {
+          error: `Format berkas "${detectedMime || file.type || 'tidak dikenal'}" tidak didukung. Gunakan JPG/PNG/WEBP/GIF/SVG atau MP3/WAV/OGG/M4A/WEBM.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const maxBytes = isImage ? CBT_MEDIA_MAX_IMAGE_BYTES : CBT_MEDIA_MAX_AUDIO_BYTES;
+    if (buffer.byteLength > maxBytes) {
+      return jsonNoStore(
+        { error: `Ukuran berkas melebihi batas maksimal (${isImage ? '5 MB' : '15 MB'}).` },
+        { status: 400 }
+      );
+    }
+
+    if (detectedMime === 'image/svg+xml' && isUnsafeSvgContent(buffer.toString('utf8'))) {
+      return jsonNoStore(
+        { error: 'Berkas SVG mengandung skrip atau atribut aktif yang tidak diizinkan.' },
+        { status: 400 }
+      );
+    }
+
+    const canonicalMime =
+      isAudio && detectedMime === 'video/webm' ? 'audio/webm' : detectedMime;
+    const safeTitle = (customTitle || file.name).trim().slice(0, 200) || 'media-cbt';
+
     const uploaded = await uploadBufferToR2({
       folder: isImage ? 'cbt-images' : 'cbt-audio',
       fileName: file.name,
-      contentType: file.type,
+      contentType: canonicalMime,
       body: buffer,
     });
 
@@ -146,11 +203,11 @@ export async function POST(request: NextRequest) {
       .from('cbt_media_assets')
       .insert({
         asset_type: isImage ? 'IMAGE' : 'AUDIO',
-        title: customTitle || file.name,
+        title: safeTitle,
         r2_key: uploaded.objectKey,
         file_url: proxyFileUrl,
-        mime_type: file.type,
-        file_size: file.size,
+        mime_type: canonicalMime,
+        file_size: buffer.byteLength,
         subject_id: subjectId,
         uploaded_by: session.userId,
         uploaded_by_name: session.fullName || session.email || 'Pengguna',
@@ -159,6 +216,7 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (error) {
+      await deleteR2Object(uploaded.objectKey).catch(() => {});
       return apiErrorResponse(error, 'Gagal menyimpan metadata media CBT.', 500, 'POST /api/cbt/media');
     }
 
@@ -170,7 +228,7 @@ export async function POST(request: NextRequest) {
       summary: `Mengunggah ${isImage ? 'gambar' : 'audio'} soal "${data.title}"`,
     });
 
-    return NextResponse.json(
+    return jsonNoStore(
       {
         ok: true,
         asset: {
@@ -191,13 +249,26 @@ export async function DELETE(request: NextRequest) {
   if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore(
+      {
+        error: canViewDiag
+          ? diag.message
+          : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      },
+      { status: 503 }
+    );
+  }
 
   try {
     const { searchParams } = new URL(request.url);
-    const id = searchParams.get('id');
+    const id = (searchParams.get('id') || '').trim();
     if (!id) {
-      return NextResponse.json({ error: 'Parameter id media wajib disertakan.' }, { status: 400 });
+      return jsonNoStore({ error: 'Parameter id media wajib disertakan.' }, { status: 400 });
+    }
+    if (!UUID_RE.test(id)) {
+      return jsonNoStore({ error: 'Format id media tidak valid.' }, { status: 400 });
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
@@ -208,12 +279,12 @@ export async function DELETE(request: NextRequest) {
       .maybeSingle();
 
     if (!asset) {
-      return NextResponse.json({ error: 'Media tidak ditemukan.' }, { status: 404 });
+      return jsonNoStore({ error: 'Media tidak ditemukan.' }, { status: 404 });
     }
 
     const isAdmin = hasAnyRole(session, PERMISSIONS.CBT_ADMIN_MANAGE);
     if (!isAdmin && asset.uploaded_by !== session.userId) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Anda hanya dapat menghapus media yang Anda unggah sendiri.' },
         { status: 403 }
       );
@@ -240,7 +311,7 @@ export async function DELETE(request: NextRequest) {
       summary: `Menghapus ${asset.asset_type === 'IMAGE' ? 'gambar' : 'audio'} "${asset.title}"`,
     });
 
-    return NextResponse.json({ ok: true });
+    return jsonNoStore({ ok: true });
   } catch (err) {
     return apiErrorResponse(err, 'Gagal menghapus media CBT.', 500, 'DELETE /api/cbt/media');
   }

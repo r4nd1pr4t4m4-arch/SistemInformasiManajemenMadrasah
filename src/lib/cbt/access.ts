@@ -43,7 +43,9 @@ export async function assertCanAccessCbtExam(
 
   if (
     mode === 'MONITOR' &&
-    (session.teacherAssignments?.isExamSupervisor || session.teacherAssignments?.isExamCommittee)
+    (hasAnyRole(session, ['KEPALA_LEMBAGA']) ||
+      session.teacherAssignments?.isExamSupervisor ||
+      session.teacherAssignments?.isExamCommittee)
   ) {
     return { allowed: true, exam };
   }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import mammoth from 'mammoth';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
+import { hasAnyRole } from '@/lib/auth/session';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import {
   createCbtSupabaseAdminClient,
@@ -15,6 +16,19 @@ import {
 } from '@/lib/domain/cbt';
 import type { CbtQuestionType } from '@/lib/cbt/types';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' };
+
+function jsonNoStore(data: unknown, init?: ResponseInit) {
+  return NextResponse.json(data, {
+    ...init,
+    headers: {
+      ...NO_STORE_HEADERS,
+      ...(init?.headers || {}),
+    },
+  });
+}
+
 /**
  * POST /api/cbt/questions/import-docx
  * Mengimpor soal multi-tipe dari dokumen Microsoft Word (.docx).
@@ -25,37 +39,69 @@ export async function POST(request: NextRequest) {
   if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore(
+      {
+        error: canViewDiag
+          ? diag.message
+          : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      },
+      { status: 503 }
+    );
+  }
 
   try {
-    const formData = await request.formData();
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch {
+      return jsonNoStore({ error: 'Payload form-data tidak valid.' }, { status: 400 });
+    }
     const examId = String(formData.get('exam_id') || '').trim();
     const file = formData.get('file');
 
     if (!examId) {
-      return NextResponse.json({ error: 'Parameter exam_id wajib disertakan.' }, { status: 400 });
+      return jsonNoStore({ error: 'Parameter exam_id wajib disertakan.' }, { status: 400 });
+    }
+    if (!UUID_RE.test(examId)) {
+      return jsonNoStore({ error: 'Format parameter exam_id tidak valid.' }, { status: 400 });
     }
     if (!(file instanceof File)) {
-      return NextResponse.json({ error: 'File Word (.docx) wajib diunggah.' }, { status: 400 });
+      return jsonNoStore({ error: 'File Word (.docx) wajib diunggah.' }, { status: 400 });
     }
     if (!file.name.toLowerCase().endsWith('.docx')) {
-      return NextResponse.json({ error: 'Format file harus .docx (Microsoft Word).' }, { status: 400 });
+      return jsonNoStore({ error: 'Format file harus .docx (Microsoft Word).' }, { status: 400 });
+    }
+    if (file.size === 0) {
+      return jsonNoStore({ error: 'File Word (.docx) kosong dan tidak dapat diproses.' }, { status: 400 });
     }
     if (file.size > 10 * 1024 * 1024) {
-      return NextResponse.json({ error: 'Ukuran file .docx maksimal 10 MB.' }, { status: 400 });
+      return jsonNoStore({ error: 'Ukuran file .docx maksimal 10 MB.' }, { status: 400 });
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
     const access = await assertCanAccessCbtExam(cbtDb, session, examId, 'MANAGE');
     if (!access.allowed) {
-      return NextResponse.json({ error: access.reason }, { status: 403 });
+      return jsonNoStore(
+        { error: access.reason },
+        { status: access.exam === null ? 404 : 403 }
+      );
     }
 
-    const arrayBuf = await file.arrayBuffer();
-    const extracted = await mammoth.extractRawText({ buffer: Buffer.from(arrayBuf) });
-    const rawText = (extracted.value || '').trim();
+    let rawText = '';
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const extracted = await mammoth.extractRawText({ buffer: Buffer.from(arrayBuf) });
+      rawText = (extracted.value || '').trim();
+    } catch {
+      return jsonNoStore(
+        { error: 'File Word (.docx) rusak atau tidak dapat dibaca.' },
+        { status: 400 }
+      );
+    }
     if (!rawText) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Dokumen Word kosong atau tidak mengandung teks soal yang dapat dibaca.' },
         { status: 400 }
       );
@@ -63,13 +109,19 @@ export async function POST(request: NextRequest) {
 
     const parsed = parseBatchQuestionsText(rawText);
     if (parsed.valid.length === 0) {
-      return NextResponse.json(
+      return jsonNoStore(
         {
           error:
             parsed.errors[0]?.message ||
             'Tidak ada blok soal valid ditemukan. Pastikan format tag ([PG], [PGK], [BS], [JODOH], [ISIAN], [ESAI]) & pemisah `---` sesuai.',
           parseErrors: parsed.errors,
         },
+        { status: 400 }
+      );
+    }
+    if (parsed.valid.length > 200) {
+      return jsonNoStore(
+        { error: 'Maksimal 200 soal per impor dokumen Word.' },
         { status: 400 }
       );
     }
@@ -96,7 +148,7 @@ export async function POST(request: NextRequest) {
         addingCount: 1,
       });
       if (errMsg) {
-        return NextResponse.json(
+        return jsonNoStore(
           { error: `Impor Word dibatalkan pada soal ke-${i + 1}: ${errMsg}` },
           { status: 400 }
         );
@@ -136,7 +188,7 @@ export async function POST(request: NextRequest) {
       summary: `Mengimpor ${rows.length} soal dari Word (${file.name})`,
     });
 
-    return NextResponse.json(
+    return jsonNoStore(
       {
         ok: true,
         insertedCount: rows.length,

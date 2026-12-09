@@ -1,31 +1,73 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
+import { hasAnyRole } from '@/lib/auth/session';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import {
   createCbtSupabaseAdminClient,
   diagnoseCbtSupabaseKey,
 } from '@/lib/supabase/cbt-admin';
+import {
+  parseLogsPaginationParams,
+  sanitizeLogsSearchQuery,
+} from '@/lib/cbt/pengaturan-helpers';
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+};
+
+function jsonNoStore(body: unknown, status = 200): NextResponse {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
+
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
+
+const VALID_ACTION_CODE_REGEX = /^[A-Z0-9_]{1,64}$/;
 
 export async function GET(request: NextRequest) {
-  const { errorResponse } = await requireApiRoles(PERMISSIONS.CBT_DASHBOARD_VIEW);
-  if (errorResponse) return errorResponse;
+  const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_DASHBOARD_VIEW);
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
+  const canManageConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json(
-      { ok: false, configured: false, message: diag.message, logs: [], total: 0 },
-      { status: 200 }
+    return jsonNoStore(
+      {
+        ok: false,
+        configured: false,
+        message: canManageConfig
+          ? diag.message
+          : 'Database CBT belum dikonfigurasi. Hubungi administrator.',
+        logs: [],
+        total: 0,
+      },
+      200
     );
   }
 
   try {
     const { searchParams } = new URL(request.url);
-    const search = (searchParams.get('search') || '').trim();
-    const action = (searchParams.get('action') || '').trim();
-    const page = Math.max(1, Number(searchParams.get('page') || 1));
-    const pageSize = Math.min(100, Math.max(10, Number(searchParams.get('pageSize') || 25)));
-    const from = (page - 1) * pageSize;
-    const to = from + pageSize - 1;
+    const search = sanitizeLogsSearchQuery(searchParams.get('search') || '');
+    const rawAction = (searchParams.get('action') || '').trim().toUpperCase();
+    const { page, pageSize, from, to } = parseLogsPaginationParams(
+      searchParams.get('page'),
+      searchParams.get('pageSize')
+    );
+
+    if (rawAction && !VALID_ACTION_CODE_REGEX.test(rawAction)) {
+      return jsonNoStore({
+        ok: true,
+        configured: true,
+        logs: [],
+        total: 0,
+        page,
+        pageSize,
+      });
+    }
 
     const cbtDb = createCbtSupabaseAdminClient();
     let query = cbtDb
@@ -34,22 +76,23 @@ export async function GET(request: NextRequest) {
       .order('created_at', { ascending: false })
       .range(from, to);
 
-    if (action) {
-      query = query.eq('action', action);
+    if (rawAction) {
+      query = query.eq('action', rawAction);
     }
     if (search) {
-      const escaped = search.replace(/[%_]/g, '');
       query = query.or(
-        `actor_name.ilike.%${escaped}%,summary.ilike.%${escaped}%,target_type.ilike.%${escaped}%`
+        `actor_name.ilike.%${search}%,summary.ilike.%${search}%,target_type.ilike.%${search}%`
       );
     }
 
     const { data, count, error } = await query;
     if (error) {
-      return apiErrorResponse(error, 'Gagal memuat log aktivitas CBT.', 500, 'GET /api/cbt/logs');
+      return withNoStore(
+        apiErrorResponse(error, 'Gagal memuat log aktivitas CBT.', 500, 'GET /api/cbt/logs')
+      );
     }
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       configured: true,
       logs: data || [],
@@ -58,6 +101,8 @@ export async function GET(request: NextRequest) {
       pageSize,
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memuat log aktivitas CBT.', 500, 'GET /api/cbt/logs');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal memuat log aktivitas CBT.', 500, 'GET /api/cbt/logs')
+    );
   }
 }

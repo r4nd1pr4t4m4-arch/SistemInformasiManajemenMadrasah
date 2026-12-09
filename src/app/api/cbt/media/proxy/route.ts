@@ -49,6 +49,13 @@ const ALLOWED_AUDIO_MIMES = new Set([
 const MAX_CBT_MEDIA_BYTES = 16 * 1024 * 1024; // 16 MB
 const MAX_REDIRECTS = 5;
 
+function proxyJsonError(error: string, status: number): NextResponse {
+  return NextResponse.json(
+    { error },
+    { status, headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
 function detectMediaMimeFromBytes(buf: Buffer, fallbackHint?: string): string | null {
   if (buf.length < 4) return null;
   // PNG
@@ -257,10 +264,7 @@ export async function GET(request: NextRequest) {
     getCurrentCbtStudent().catch(() => null),
   ]);
   if (!portalSession && !cbtStudent) {
-    return NextResponse.json(
-      { error: 'Sesi tidak valid. Silakan masuk terlebih dahulu.' },
-      { status: 401 }
-    );
+    return proxyJsonError('Sesi tidak valid. Silakan masuk terlebih dahulu.', 401);
   }
 
   const rawKey = request.nextUrl.searchParams.get('key')?.trim() || '';
@@ -278,10 +282,7 @@ export async function GET(request: NextRequest) {
 
   if (resolvedR2Key) {
     if (!isR2Configured()) {
-      return NextResponse.json(
-        { error: 'Penyimpanan Cloudflare R2 belum dikonfigurasi.' },
-        { status: 503 }
-      );
+      return proxyJsonError('Penyimpanan Cloudflare R2 belum dikonfigurasi.', 503);
     }
 
     try {
@@ -293,33 +294,30 @@ export async function GET(request: NextRequest) {
         resolvedR2Key.startsWith('cbt-audio/') ? 'audio' : 'image'
       );
       const mime =
-        ALLOWED_IMAGE_MIMES.has(inferred) || ALLOWED_AUDIO_MIMES.has(inferred)
-          ? inferred
-          : sniffed || inferred;
+        sniffed && (ALLOWED_IMAGE_MIMES.has(sniffed) || ALLOWED_AUDIO_MIMES.has(sniffed))
+          ? sniffed
+          : inferred;
 
       if (!ALLOWED_IMAGE_MIMES.has(mime) && !ALLOWED_AUDIO_MIMES.has(mime)) {
-        return NextResponse.json({ error: 'Format media CBT tidak diizinkan.' }, { status: 400 });
+        return proxyJsonError('Format media CBT tidak diizinkan.', 400);
       }
 
       return buildStreamableMediaResponse(request, buffer, mime);
     } catch {
-      return NextResponse.json({ error: 'Berkas media R2 tidak ditemukan.' }, { status: 404 });
+      return proxyJsonError('Berkas media R2 tidak ditemukan.', 404);
     }
   }
 
   // Mode 2: Proxy URL eksternal — HANYA Google Drive yang diizinkan
   if (!rawUrl) {
-    return NextResponse.json({ error: 'Parameter key atau url wajib diisi.' }, { status: 400 });
+    return proxyJsonError('Parameter key atau url wajib diisi.', 400);
   }
 
   const driveId = extractGoogleDriveFileId(rawUrl);
   if (!driveId) {
-    return NextResponse.json(
-      {
-        error:
-          'URL eksternal hanya mendukung tautan Google Drive (drive.google.com) atau berkas Cloudflare R2.',
-      },
-      { status: 400 }
+    return proxyJsonError(
+      'URL eksternal hanya mendukung tautan Google Drive (drive.google.com) atau berkas Cloudflare R2.',
+      400
     );
   }
 
@@ -379,11 +377,8 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.json(
-    {
-      error:
-        'Media tidak dapat dimuat dari sumber eksternal. Pastikan tautan dapat diakses publik (Untuk Google Drive, ubah akses menjadi "Siapa saja yang memiliki link").',
-    },
-    { status: 502 }
+  return proxyJsonError(
+    'Media tidak dapat dimuat dari sumber eksternal. Pastikan tautan dapat diakses publik (Untuk Google Drive, ubah akses menjadi "Siapa saja yang memiliki link").',
+    502
   );
 }

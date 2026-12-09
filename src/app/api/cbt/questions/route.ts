@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
+import { hasAnyRole } from '@/lib/auth/session';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import {
   createCbtSupabaseAdminClient,
@@ -18,6 +19,19 @@ import type { CbtQuestionType } from '@/lib/cbt/types';
 import { isValidCbtMediaInput } from '@/lib/cbt/media-url';
 import { DRIVE_ONLY_URL_ERROR } from '@/lib/storage/r2-url-helper';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' };
+
+function jsonNoStore(data: unknown, init?: ResponseInit) {
+  return NextResponse.json(data, {
+    ...init,
+    headers: {
+      ...NO_STORE_HEADERS,
+      ...(init?.headers || {}),
+    },
+  });
+}
+
 const optionalMediaUrlSchema = z
   .string()
   .nullable()
@@ -31,12 +45,12 @@ const SingleQuestionSchema = z.object({
   exam_id: z.string().uuid(),
   question_type: z.enum(['PG', 'PG_KOMPLEKS', 'BENAR_SALAH', 'MENJODOHKAN', 'ISIAN_SINGKAT', 'ESAI']),
   order_no: z.number().int().min(1).optional(),
-  content_html: z.string().min(1),
+  content_html: z.string().min(1).max(100_000),
   media_url: optionalMediaUrlSchema,
   audio_url: optionalMediaUrlSchema,
   options_json: z.unknown().default([]),
   answer_key_json: z.record(z.string(), z.unknown()).default({}),
-  essay_rubric: z.string().nullable().optional(),
+  essay_rubric: z.string().max(50_000).nullable().optional(),
   essay_min_chars: z.number().int().min(0).default(0),
   weight: z.number().min(0.1).max(100).default(2),
   is_required: z.boolean().default(true),
@@ -48,7 +62,7 @@ const SingleQuestionSchema = z.object({
 const BulkInsertSchema = z.object({
   action: z.literal('BULK_INSERT'),
   exam_id: z.string().uuid(),
-  questions: z.array(SingleQuestionSchema.omit({ exam_id: true, id: true })).min(1),
+  questions: z.array(SingleQuestionSchema.omit({ exam_id: true, id: true })).min(1).max(200),
 });
 
 const CopyQuestionsSchema = z.object({
@@ -63,20 +77,34 @@ export async function GET(request: NextRequest) {
 
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({ ok: false, configured: false, message: diag.message, questions: [] });
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore({
+      ok: false,
+      configured: false,
+      message: canViewDiag
+        ? diag.message
+        : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      questions: [],
+    });
   }
 
   try {
     const { searchParams } = new URL(request.url);
-    const examId = searchParams.get('exam_id');
+    const examId = (searchParams.get('exam_id') || '').trim();
     if (!examId) {
-      return NextResponse.json({ error: 'Parameter exam_id wajib disertakan.' }, { status: 400 });
+      return jsonNoStore({ error: 'Parameter exam_id wajib disertakan.' }, { status: 400 });
+    }
+    if (!UUID_RE.test(examId)) {
+      return jsonNoStore({ error: 'Format parameter exam_id tidak valid.' }, { status: 400 });
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
     const access = await assertCanAccessCbtExam(cbtDb, session, examId, 'MANAGE');
     if (!access.allowed) {
-      return NextResponse.json({ error: access.reason }, { status: 403 });
+      return jsonNoStore(
+        { error: access.reason },
+        { status: access.exam === null ? 404 : 403 }
+      );
     }
     const { data, error } = await cbtDb
       .from('cbt_questions')
@@ -89,7 +117,7 @@ export async function GET(request: NextRequest) {
       return apiErrorResponse(error, 'Gagal memuat daftar soal.', 500, 'GET /api/cbt/questions');
     }
 
-    return NextResponse.json({ ok: true, configured: true, questions: data || [] });
+    return jsonNoStore({ ok: true, configured: true, questions: data || [] });
   } catch (err) {
     return apiErrorResponse(err, 'Gagal memuat daftar soal.', 500, 'GET /api/cbt/questions');
   }
@@ -100,19 +128,52 @@ export async function POST(request: NextRequest) {
   if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore(
+      {
+        error: canViewDiag
+          ? diag.message
+          : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      },
+      { status: 503 }
+    );
+  }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonNoStore({ error: 'Payload JSON tidak valid.' }, { status: 400 });
+    }
     const cbtDb = createCbtSupabaseAdminClient();
 
     // 1. Copy from another exam
     const copyParsed = CopyQuestionsSchema.safeParse(body);
     if (copyParsed.success) {
       const { source_exam_id, target_exam_id } = copyParsed.data;
-      const targetAccess = await assertCanAccessCbtExam(cbtDb, session, target_exam_id, 'MANAGE');
+      if (source_exam_id === target_exam_id) {
+        return jsonNoStore(
+          { error: 'Ujian sumber dan ujian tujuan tidak boleh sama.' },
+          { status: 400 }
+        );
+      }
+      const [targetAccess, sourceAccess] = await Promise.all([
+        assertCanAccessCbtExam(cbtDb, session, target_exam_id, 'MANAGE'),
+        assertCanAccessCbtExam(cbtDb, session, source_exam_id, 'MANAGE'),
+      ]);
       if (!targetAccess.allowed) {
-        return NextResponse.json({ error: targetAccess.reason }, { status: 403 });
+        return jsonNoStore(
+          { error: targetAccess.reason },
+          { status: targetAccess.exam === null ? 404 : 403 }
+        );
+      }
+      if (!sourceAccess.allowed) {
+        return jsonNoStore(
+          { error: sourceAccess.reason || 'Anda tidak memiliki akses untuk menyalin soal dari ujian sumber tersebut.' },
+          { status: sourceAccess.exam === null ? 404 : 403 }
+        );
       }
       const [
         { data: srcQuestions, error: srcErr },
@@ -138,7 +199,7 @@ export async function POST(request: NextRequest) {
       ]);
       if (srcErr) return apiErrorResponse(srcErr, 'Gagal membaca soal sumber.', 500, 'POST /api/cbt/questions');
       if (!srcQuestions || srcQuestions.length === 0) {
-        return NextResponse.json({ error: 'Ujian sumber tidak memiliki soal.' }, { status: 400 });
+        return jsonNoStore({ error: 'Ujian sumber tidak memiliki soal.' }, { status: 400 });
       }
 
       // Cek apakah salin paralel (tahun pelajaran, semester, mapel, & tingkat kelas SAMA -> boleh 100%)
@@ -212,7 +273,7 @@ export async function POST(request: NextRequest) {
             addingImportedCount: 1,
           });
           if (impErr) {
-            return NextResponse.json(
+            return jsonNoStore(
               {
                 error: sameScopeParallel
                   ? `Salin soal dibatalkan (Soal #${i + 1}): ${impErr}`
@@ -232,7 +293,7 @@ export async function POST(request: NextRequest) {
           addingCount: 1,
         });
         if (errMsg) {
-          return NextResponse.json(
+          return jsonNoStore(
             { error: `Salin soal dibatalkan (Soal #${i + 1}): ${errMsg}` },
             { status: 400 }
           );
@@ -274,7 +335,7 @@ export async function POST(request: NextRequest) {
         summary: `Menyalin ${clones.length} soal dari ujian lain`,
       });
 
-      return NextResponse.json({ ok: true, insertedCount: clones.length });
+      return jsonNoStore({ ok: true, insertedCount: clones.length });
     }
 
     // 2. Bulk insert (Batch Parser / Excel Import)
@@ -283,7 +344,10 @@ export async function POST(request: NextRequest) {
       const { exam_id, questions } = bulkParsed.data;
       const bulkAccess = await assertCanAccessCbtExam(cbtDb, session, exam_id, 'MANAGE');
       if (!bulkAccess.allowed) {
-        return NextResponse.json({ error: bulkAccess.reason }, { status: 403 });
+        return jsonNoStore(
+          { error: bulkAccess.reason },
+          { status: bulkAccess.exam === null ? 404 : 403 }
+        );
       }
       const [{ data: examRow }, { data: existingRows }] = await Promise.all([
         cbtDb.from('cbt_exams').select('subject_id, type_quotas').eq('id', exam_id).maybeSingle(),
@@ -306,7 +370,7 @@ export async function POST(request: NextRequest) {
           addingCount: 1,
         });
         if (errMsg) {
-          return NextResponse.json(
+          return jsonNoStore(
             { error: `Validasi ketat gagal pada soal ke-${i + 1}: ${errMsg}` },
             { status: 400 }
           );
@@ -346,13 +410,13 @@ export async function POST(request: NextRequest) {
         summary: `Menambahkan ${rows.length} soal secara batch/impor`,
       });
 
-      return NextResponse.json({ ok: true, insertedCount: rows.length }, { status: 201 });
+      return jsonNoStore({ ok: true, insertedCount: rows.length }, { status: 201 });
     }
 
     // 3. Single question insert
     const singleParsed = SingleQuestionSchema.safeParse(body);
     if (!singleParsed.success) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Format soal tidak valid.', details: singleParsed.error.flatten() },
         { status: 400 }
       );
@@ -361,7 +425,10 @@ export async function POST(request: NextRequest) {
     const q = singleParsed.data;
     const singleAccess = await assertCanAccessCbtExam(cbtDb, session, q.exam_id, 'MANAGE');
     if (!singleAccess.allowed) {
-      return NextResponse.json({ error: singleAccess.reason }, { status: 403 });
+      return jsonNoStore(
+        { error: singleAccess.reason },
+        { status: singleAccess.exam === null ? 404 : 403 }
+      );
     }
     const [{ data: examRow }, { data: existingRows }] = await Promise.all([
       cbtDb.from('cbt_exams').select('subject_id, type_quotas').eq('id', q.exam_id).maybeSingle(),
@@ -376,7 +443,7 @@ export async function POST(request: NextRequest) {
       addingCount: 1,
     });
     if (quotaErr) {
-      return NextResponse.json({ error: quotaErr }, { status: 400 });
+      return jsonNoStore({ error: quotaErr }, { status: 400 });
     }
     const existingCount = existingRows?.length ?? 0;
 
@@ -386,7 +453,7 @@ export async function POST(request: NextRequest) {
         exam_id: q.exam_id,
         subject_id: examRow?.subject_id ?? null,
         question_type: q.question_type,
-        order_no: q.order_no ?? (existingCount ?? 0) + 1,
+        order_no: q.order_no ?? existingCount + 1,
         content_html: q.content_html,
         media_url: q.media_url || null,
         audio_url: q.audio_url || null,
@@ -406,7 +473,7 @@ export async function POST(request: NextRequest) {
 
     if (error) return apiErrorResponse(error, 'Gagal menyimpan soal.', 500, 'POST /api/cbt/questions');
 
-    return NextResponse.json({ ok: true, question: data }, { status: 201 });
+    return jsonNoStore({ ok: true, question: data }, { status: 201 });
   } catch (err) {
     return apiErrorResponse(err, 'Gagal menyimpan soal CBT.', 500, 'POST /api/cbt/questions');
   }
@@ -417,32 +484,55 @@ export async function PUT(request: NextRequest) {
   if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore(
+      {
+        error: canViewDiag
+          ? diag.message
+          : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      },
+      { status: 503 }
+    );
+  }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonNoStore({ error: 'Payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = SingleQuestionSchema.safeParse(body);
     if (!parsed.success || !parsed.data.id) {
-      return NextResponse.json({ error: 'Data pembaruan soal tidak valid.' }, { status: 400 });
+      return jsonNoStore({ error: 'Data pembaruan soal tidak valid.' }, { status: 400 });
     }
 
     const q = parsed.data;
     const cbtDb = createCbtSupabaseAdminClient();
     const access = await assertCanAccessCbtExam(cbtDb, session, q.exam_id, 'MANAGE');
     if (!access.allowed) {
-      return NextResponse.json({ error: access.reason }, { status: 403 });
+      return jsonNoStore(
+        { error: access.reason },
+        { status: access.exam === null ? 404 : 403 }
+      );
     }
     const [{ data: examRow }, { data: existingRows }] = await Promise.all([
       cbtDb.from('cbt_exams').select('status, type_quotas').eq('id', q.exam_id).maybeSingle(),
       cbtDb.from('cbt_questions').select('id, question_type').eq('exam_id', q.exam_id),
     ]);
     const prevQuestion = (existingRows || []).find((r) => r.id === q.id);
+    if (!prevQuestion) {
+      return jsonNoStore(
+        { error: 'Butir soal tidak ditemukan pada jadwal ujian ini.' },
+        { status: 404 }
+      );
+    }
     if (
       examRow?.status === 'ACTIVE' &&
-      prevQuestion &&
       prevQuestion.question_type !== q.question_type
     ) {
-      return NextResponse.json(
+      return jsonNoStore(
         {
           error:
             'Ujian sedang berstatus ACTIVE; tipe soal tidak dapat diubah karena akan memengaruhi kelengkapan kuota. Ubah status ujian ke DRAFT terlebih dahulu.',
@@ -461,13 +551,13 @@ export async function PUT(request: NextRequest) {
       addingCount: 1,
     });
     if (quotaErr) {
-      return NextResponse.json({ error: quotaErr }, { status: 400 });
+      return jsonNoStore({ error: quotaErr }, { status: 400 });
     }
     const { data, error } = await cbtDb
       .from('cbt_questions')
       .update({
         question_type: q.question_type,
-        order_no: q.order_no,
+        ...(q.order_no !== undefined ? { order_no: q.order_no } : {}),
         content_html: q.content_html,
         media_url: q.media_url || null,
         audio_url: q.audio_url || null,
@@ -482,12 +572,13 @@ export async function PUT(request: NextRequest) {
         ...(q.max_audio_plays !== undefined ? { max_audio_plays: q.max_audio_plays } : {}),
       })
       .eq('id', q.id)
+      .eq('exam_id', q.exam_id)
       .select('*')
       .single();
 
     if (error) return apiErrorResponse(error, 'Gagal memperbarui soal.', 500, 'PUT /api/cbt/questions');
 
-    return NextResponse.json({ ok: true, question: data });
+    return jsonNoStore({ ok: true, question: data });
   } catch (err) {
     return apiErrorResponse(err, 'Gagal memperbarui soal.', 500, 'PUT /api/cbt/questions');
   }
@@ -498,23 +589,46 @@ export async function DELETE(request: NextRequest) {
   if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore(
+      {
+        error: canViewDiag
+          ? diag.message
+          : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      },
+      { status: 503 }
+    );
+  }
 
   try {
     const { searchParams } = new URL(request.url);
     const idsParam = searchParams.get('ids') || searchParams.get('id') || '';
-    const ids = idsParam.split(',').map((s) => s.trim()).filter(Boolean);
+    const ids = Array.from(new Set(idsParam.split(',').map((s) => s.trim()).filter(Boolean)));
     if (ids.length === 0) {
-      return NextResponse.json({ error: 'ID soal wajib disertakan.' }, { status: 400 });
+      return jsonNoStore({ error: 'ID soal wajib disertakan.' }, { status: 400 });
+    }
+    if (ids.length > 200) {
+      return jsonNoStore({ error: 'Maksimal 200 butir soal per penghapusan batch.' }, { status: 400 });
+    }
+    if (ids.some((id) => !UUID_RE.test(id))) {
+      return jsonNoStore({ error: 'Terdapat ID soal dengan format tidak valid.' }, { status: 400 });
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
-    const { data: qRows } = await cbtDb.from('cbt_questions').select('exam_id').in('id', ids);
-    const uniqueExamIds = Array.from(new Set((qRows || []).map((r) => String(r.exam_id || '')).filter(Boolean)));
+    const { data: qRows } = await cbtDb.from('cbt_questions').select('id, exam_id').in('id', ids);
+    if (!qRows || qRows.length === 0) {
+      return jsonNoStore({ error: 'Soal yang dipilih tidak ditemukan.' }, { status: 404 });
+    }
+
+    const uniqueExamIds = Array.from(new Set(qRows.map((r) => String(r.exam_id || '')).filter(Boolean)));
     for (const eid of uniqueExamIds) {
       const access = await assertCanAccessCbtExam(cbtDb, session, eid, 'MANAGE');
       if (!access.allowed) {
-        return NextResponse.json({ error: access.reason }, { status: 403 });
+        return jsonNoStore(
+          { error: access.reason },
+          { status: access.exam === null ? 404 : 403 }
+        );
       }
     }
     if (uniqueExamIds.length > 0) {
@@ -524,7 +638,7 @@ export async function DELETE(request: NextRequest) {
         .in('id', uniqueExamIds);
       const activeExam = (examStatuses || []).find((e) => e.status === 'ACTIVE');
       if (activeExam) {
-        return NextResponse.json(
+        return jsonNoStore(
           {
             error: `Soal pada ujian "${activeExam.title}" yang berstatus ACTIVE tidak dapat dihapus. Ubah status ujian ke DRAFT terlebih dahulu.`,
           },
@@ -532,17 +646,25 @@ export async function DELETE(request: NextRequest) {
         );
       }
     }
-    const { error } = await cbtDb.from('cbt_questions').delete().in('id', ids);
+
+    const existingIds = qRows.map((r) => String(r.id));
+    const { data: deletedRows, error } = await cbtDb
+      .from('cbt_questions')
+      .delete()
+      .in('id', existingIds)
+      .select('id');
     if (error) return apiErrorResponse(error, 'Gagal menghapus soal.', 500, 'DELETE /api/cbt/questions');
+
+    const deletedCount = deletedRows?.length ?? 0;
 
     await logCbtAdminActivity(cbtDb, {
       session,
       action: 'DELETE_QUESTIONS',
       targetType: 'cbt_questions',
-      summary: `Menghapus ${ids.length} butir soal CBT`,
+      summary: `Menghapus ${deletedCount} butir soal CBT`,
     });
 
-    return NextResponse.json({ ok: true, deletedCount: ids.length });
+    return jsonNoStore({ ok: true, deletedCount });
   } catch (err) {
     return apiErrorResponse(err, 'Gagal menghapus soal.', 500, 'DELETE /api/cbt/questions');
   }

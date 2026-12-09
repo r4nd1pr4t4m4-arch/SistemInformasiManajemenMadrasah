@@ -1,93 +1,166 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
+import { hasAnyRole } from '@/lib/auth/session';
 import { apiErrorResponse } from '@/lib/security/api-error';
-import { createSupabaseAdminClient } from '@/lib/supabase/admin';
+import { stripHtmlToPlainText } from '@/lib/security/rich-text';
+import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import {
   createCbtSupabaseAdminClient,
   diagnoseCbtSupabaseKey,
 } from '@/lib/supabase/cbt-admin';
 import { assertCanAccessCbtExam } from '@/lib/cbt/access';
 import { loadCbtKkmContext, resolveKkmFromContext } from '@/lib/cbt/kkm';
+import { isValidUuid } from '@/lib/cbt/dashboard-helpers';
+import {
+  classifyDifficultyLabel,
+  classifyItemRecommendation,
+  computeDistractorEffectiveness,
+} from '@/lib/cbt/analisis-helpers';
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+};
+
+function jsonNoStore(body: unknown, status = 200): NextResponse {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
+
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
 
 export async function GET(request: NextRequest) {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
-  if (errorResponse || !session) return errorResponse!;
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
+  const canManageConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({ ok: false, configured: false, message: diag.message });
+    return jsonNoStore({
+      ok: false,
+      configured: false,
+      message: canManageConfig
+        ? diag.message
+        : 'Database CBT belum dikonfigurasi. Hubungi administrator.',
+    });
+  }
+  if (!isSupabaseAdminConfigured()) {
+    return jsonNoStore({ error: 'Database utama belum dikonfigurasi.' }, 503);
   }
 
   try {
     const { searchParams } = new URL(request.url);
-    const examId = searchParams.get('exam_id') || '';
+    const examId = (searchParams.get('exam_id') || '').trim();
     if (!examId) {
-      return NextResponse.json({ ok: true, configured: true, analysis: null });
+      return jsonNoStore({ ok: true, configured: true, analysis: null });
+    }
+    if (!isValidUuid(examId)) {
+      return jsonNoStore({ error: 'ID ujian tidak valid.' }, 400);
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
     const access = await assertCanAccessCbtExam(cbtDb, session, examId, 'MANAGE');
-    if (!access.allowed) {
-      return NextResponse.json({ error: access.reason }, { status: 403 });
+    if (!access.exam) {
+      return jsonNoStore({ error: 'Ujian tidak ditemukan.' }, 404);
     }
+    if (!access.allowed) {
+      return jsonNoStore({ error: access.reason }, 403);
+    }
+
+    const exam = access.exam;
     const mainDb = createSupabaseAdminClient();
 
-    const [{ data: exam }, { data: questions }, { data: attempts }, { data: students }, { data: classrooms }, kkmCtx] =
-      await Promise.all([
-        cbtDb.from('cbt_exams').select('*').eq('id', examId).maybeSingle(),
-        cbtDb.from('cbt_questions').select('*').eq('exam_id', examId).order('order_no'),
-        cbtDb
-          .from('cbt_attempts')
-          .select('*')
-          .eq('exam_id', examId)
-          .in('status', ['SUBMITTED', 'GRADED'])
-          .order('final_score', { ascending: false }),
-        mainDb.from('students').select('id, full_name, nis'),
-        mainDb.from('classrooms').select('id, name'),
-        loadCbtKkmContext(mainDb),
-      ]);
+    const [questionsRes, attemptsRes, kkmCtx] = await Promise.all([
+      cbtDb.from('cbt_questions').select('*').eq('exam_id', examId).order('order_no'),
+      cbtDb
+        .from('cbt_attempts')
+        .select('*')
+        .eq('exam_id', examId)
+        .in('status', ['SUBMITTED', 'GRADED'])
+        .order('final_score', { ascending: false }),
+      loadCbtKkmContext(mainDb),
+    ]);
 
-    if (!exam) return NextResponse.json({ error: 'Ujian tidak ditemukan.' }, { status: 404 });
+    if (questionsRes.error) throw questionsRes.error;
+    if (attemptsRes.error) throw attemptsRes.error;
 
-    const attemptIds = (attempts || []).map((a) => a.id as string);
-    const { data: answers } =
+    const questions = questionsRes.data || [];
+    const attempts = attemptsRes.data || [];
+
+    const attemptIds = attempts.map((a) => String(a.id));
+    const studentIds = Array.from(
+      new Set(attempts.map((a) => String(a.student_id || '')).filter(Boolean))
+    );
+    const classroomIds = Array.from(
+      new Set(attempts.map((a) => String(a.classroom_id || '')).filter(Boolean))
+    );
+
+    const [answersRes, studentsRes, classroomsRes] = await Promise.all([
       attemptIds.length > 0
-        ? await cbtDb.from('cbt_attempt_answers').select('*').in('attempt_id', attemptIds)
-        : { data: [] };
+        ? cbtDb.from('cbt_attempt_answers').select('*').in('attempt_id', attemptIds)
+        : Promise.resolve({ data: [], error: null }),
+      studentIds.length > 0
+        ? mainDb.from('students').select('id, full_name').in('id', studentIds)
+        : Promise.resolve({ data: [], error: null }),
+      classroomIds.length > 0
+        ? mainDb.from('classrooms').select('id, name').in('id', classroomIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
 
-    const studentMap = new Map((students || []).map((s) => [s.id as string, s.full_name as string]));
-    const clsMap = new Map((classrooms || []).map((c) => [c.id as string, c.name as string]));
+    if (answersRes.error) throw answersRes.error;
+    if (studentsRes.error) throw studentsRes.error;
+    if (classroomsRes.error) throw classroomsRes.error;
+
+    const answers = answersRes.data || [];
+    const students = studentsRes.data || [];
+    const classrooms = classroomsRes.data || [];
+
+    const studentMap = new Map(students.map((s) => [String(s.id), String(s.full_name || 'Siswa')]));
+    const clsMap = new Map(classrooms.map((c) => [String(c.id), String(c.name || '-')]));
 
     // Upper 27% & Lower 27% for Discrimination Index (D)
-    const totalN = (attempts || []).length;
+    const totalN = attempts.length;
     const groupSize = Math.max(1, Math.round(totalN * 0.27));
-    const upperIds = new Set((attempts || []).slice(0, groupSize).map((a) => a.id as string));
-    const lowerIds = new Set(
-      (attempts || []).slice(Math.max(0, totalN - groupSize)).map((a) => a.id as string)
-    );
+    const upperIds = new Set(attempts.slice(0, groupSize).map((a) => String(a.id)));
+    const lowerIds = new Set(attempts.slice(Math.max(0, totalN - groupSize)).map((a) => String(a.id)));
 
     const ansByQuestion = new Map<string, Array<Record<string, unknown>>>();
     const ansByAttempt = new Map<string, Array<Record<string, unknown>>>();
-    for (const a of (answers || []) as Array<Record<string, unknown>>) {
-      const qList = ansByQuestion.get(a.question_id as string) || [];
+    for (const a of answers as Array<Record<string, unknown>>) {
+      const qId = String(a.question_id || '');
+      const aId = String(a.attempt_id || '');
+      const qList = ansByQuestion.get(qId) || [];
       qList.push(a);
-      ansByQuestion.set(a.question_id as string, qList);
+      ansByQuestion.set(qId, qList);
 
-      const aList = ansByAttempt.get(a.attempt_id as string) || [];
+      const aList = ansByAttempt.get(aId) || [];
       aList.push(a);
-      ansByAttempt.set(a.attempt_id as string, aList);
+      ansByAttempt.set(aId, aList);
     }
 
     const attemptStudentMap = new Map(
-      (attempts || []).map((a) => [
-        a.id as string,
+      attempts.map((a) => [
+        String(a.id),
         {
-          student_id: a.student_id as string,
-          name: studentMap.get(a.student_id as string) || 'Siswa',
-          classroom: a.classroom_id ? clsMap.get(a.classroom_id as string) || '-' : '-',
+          student_id: String(a.student_id || ''),
+          name: studentMap.get(String(a.student_id || '')) || 'Siswa',
+          classroom: a.classroom_id ? clsMap.get(String(a.classroom_id)) || '-' : '-',
         },
       ])
     );
+
+    const getWrongStudentNames = (qAnswers: Array<Record<string, unknown>>): string[] => {
+      const correctAttemptIds = new Set(
+        qAnswers.filter((a) => a.is_correct === true).map((a) => String(a.attempt_id || ''))
+      );
+      return attempts
+        .filter((att) => !correctAttemptIds.has(String(att.id)))
+        .map((att) => attemptStudentMap.get(String(att.id))?.name || 'Siswa')
+        .sort((a, b) => a.localeCompare(b, 'id'));
+    };
 
     const pgItems: Array<Record<string, unknown>> = [];
     const pgkItems: Array<Record<string, unknown>> = [];
@@ -96,58 +169,50 @@ export async function GET(request: NextRequest) {
     const isianItems: Array<Record<string, unknown>> = [];
     const esaiItems: Array<Record<string, unknown>> = [];
 
-    (questions || []).forEach((q, idx) => {
-      const qAnswers = ansByQuestion.get(q.id as string) || [];
+    questions.forEach((q, idx) => {
+      const qAnswers = ansByQuestion.get(String(q.id)) || [];
       const correctCount = qAnswers.filter((a) => a.is_correct === true).length;
       const pIndex = totalN > 0 ? Number((correctCount / totalN).toFixed(2)) : 0;
 
       const upperCorrect = qAnswers.filter(
-        (a) => upperIds.has(a.attempt_id as string) && a.is_correct === true
+        (a) => upperIds.has(String(a.attempt_id)) && a.is_correct === true
       ).length;
       const lowerCorrect = qAnswers.filter(
-        (a) => lowerIds.has(a.attempt_id as string) && a.is_correct === true
+        (a) => lowerIds.has(String(a.attempt_id)) && a.is_correct === true
       ).length;
       const dIndex =
         totalN >= 4 ? Number(((upperCorrect - lowerCorrect) / groupSize).toFixed(2)) : 0;
 
-      const difficultyLabel =
-        pIndex > 0.7 ? 'Mudah' : pIndex >= 0.3 ? 'Sedang' : 'Sulit';
-      const recommendation =
-        totalN < 4
-          ? 'Sampel Kurang'
-          : dIndex >= 0.3
-          ? 'Baik (Pertahankan)'
-          : dIndex >= 0.2
-          ? 'Cukup (Revisi Ringan)'
-          : 'Revisi / Ganti';
-
-      const stemPreview = String(q.content_html || '').replace(/<[^>]+>/g, ' ').trim().slice(0, 100);
+      const difficultyLabel = classifyDifficultyLabel(pIndex);
+      const recommendation = classifyItemRecommendation(totalN, dIndex);
+      const stemPreview =
+        stripHtmlToPlainText(String(q.content_html || '')).slice(0, 140) ||
+        '(Soal media / tanpa teks)';
 
       if (q.question_type === 'PG') {
         const dist: Record<string, number> = {};
         for (const a of qAnswers) {
-          const sel = String((a.answer_json as Record<string, unknown>)?.selectedOptionId || '-');
+          const rawSel = String(
+            (a.answer_json as Record<string, unknown>)?.selectedOptionId || ''
+          ).trim();
+          const sel = rawSel ? rawSel.toUpperCase() : '-';
           dist[sel] = (dist[sel] || 0) + 1;
         }
-        const correctKey = String((q.answer_key_json as Record<string, unknown>)?.correctOptionId || '-').toUpperCase();
+        const correctKey =
+          String((q.answer_key_json as Record<string, unknown>)?.correctOptionId || '-')
+            .trim()
+            .toUpperCase() || '-';
         const optionIds = Array.isArray(q.options_json)
           ? (q.options_json as Array<{ id?: string }>)
-              .map((o) => String(o?.id || '').toUpperCase())
+              .map((o) => String(o?.id || '').trim().toUpperCase())
               .filter(Boolean)
           : Object.keys(dist).map((k) => k.toUpperCase());
-        const distractorIds = optionIds.filter((id) => id !== correctKey && id !== '-');
-        const effectiveDistractors =
-          totalN > 0
-            ? distractorIds.filter((id) => (dist[id] || 0) / totalN >= 0.05).length
-            : 0;
-        const distractorStatus =
-          totalN < 4
-            ? 'Sampel Kurang'
-            : distractorIds.length === 0
-            ? '-'
-            : effectiveDistractors === distractorIds.length
-            ? `Efektif (${effectiveDistractors}/${distractorIds.length})`
-            : `Revisi Pengecoh (${effectiveDistractors}/${distractorIds.length})`;
+        const distractorStatus = computeDistractorEffectiveness(
+          totalN,
+          correctKey,
+          optionIds,
+          dist
+        );
 
         pgItems.push({
           no: idx + 1,
@@ -174,9 +239,6 @@ export async function GET(request: NextRequest) {
           difficultyLabel,
         });
       } else if (q.question_type === 'BENAR_SALAH') {
-        const wrongStudents = qAnswers
-          .filter((a) => a.is_correct === false)
-          .map((a) => attemptStudentMap.get(a.attempt_id as string)?.name || 'Siswa');
         bsItems.push({
           no: idx + 1,
           question_id: q.id,
@@ -184,12 +246,9 @@ export async function GET(request: NextRequest) {
           correctCount,
           totalN,
           pIndex,
-          wrongStudents,
+          wrongStudents: getWrongStudentNames(qAnswers),
         });
       } else if (q.question_type === 'MENJODOHKAN') {
-        const wrongStudents = qAnswers
-          .filter((a) => a.is_correct === false)
-          .map((a) => attemptStudentMap.get(a.attempt_id as string)?.name || 'Siswa');
         jodohItems.push({
           no: idx + 1,
           question_id: q.id,
@@ -197,12 +256,9 @@ export async function GET(request: NextRequest) {
           correctCount,
           totalN,
           pIndex,
-          wrongStudents,
+          wrongStudents: getWrongStudentNames(qAnswers),
         });
       } else if (q.question_type === 'ISIAN_SINGKAT') {
-        const wrongStudents = qAnswers
-          .filter((a) => a.is_correct === false)
-          .map((a) => attemptStudentMap.get(a.attempt_id as string)?.name || 'Siswa');
         isianItems.push({
           no: idx + 1,
           question_id: q.id,
@@ -212,7 +268,7 @@ export async function GET(request: NextRequest) {
           pIndex,
           dIndex,
           difficultyLabel,
-          wrongStudents,
+          wrongStudents: getWrongStudentNames(qAnswers),
         });
       } else if (q.question_type === 'ESAI') {
         const avgScore =
@@ -242,15 +298,15 @@ export async function GET(request: NextRequest) {
       classroomIds: Array.isArray(exam.classroom_ids) ? (exam.classroom_ids as string[]) : [],
       fallback: Number(exam.passing_grade ?? 75),
     });
-    const studentReports = (attempts || []).map((a) => {
-      const aAns = ansByAttempt.get(a.id as string) || [];
+    const studentReports = attempts.map((a) => {
+      const aAns = ansByAttempt.get(String(a.id)) || [];
       const correct = aAns.filter((x) => x.is_correct === true).length;
       const wrong = aAns.filter((x) => x.is_correct === false).length;
       const score = Number(a.final_score ?? 0);
       return {
         attempt_id: a.id,
-        student_name: studentMap.get(a.student_id as string) || 'Siswa',
-        classroom_name: a.classroom_id ? clsMap.get(a.classroom_id as string) || '-' : '-',
+        student_name: studentMap.get(String(a.student_id || '')) || 'Siswa',
+        classroom_name: a.classroom_id ? clsMap.get(String(a.classroom_id)) || '-' : '-',
         final_score: score,
         correct,
         wrong,
@@ -258,28 +314,30 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    // Rekap Kelas
+    // Rekap Kelas (terurut alami)
     const byClass = new Map<string, number[]>();
     for (const sr of studentReports) {
       const list = byClass.get(sr.classroom_name) || [];
       list.push(sr.final_score);
       byClass.set(sr.classroom_name, list);
     }
-    const classRecaps = Array.from(byClass.entries()).map(([classroom, scores]) => {
-      const avg = Number((scores.reduce((x, y) => x + y, 0) / scores.length).toFixed(2));
-      const passed = scores.filter((s) => s >= kkm).length;
-      return {
-        classroom,
-        count: scores.length,
-        avg,
-        highest: Math.max(...scores),
-        lowest: Math.min(...scores),
-        passed,
-        passRate: Math.round((passed / scores.length) * 100),
-      };
-    });
+    const classRecaps = Array.from(byClass.entries())
+      .map(([classroom, scores]) => {
+        const avg = Number((scores.reduce((x, y) => x + y, 0) / scores.length).toFixed(2));
+        const passed = scores.filter((s) => s >= kkm).length;
+        return {
+          classroom,
+          count: scores.length,
+          avg,
+          highest: Math.max(...scores),
+          lowest: Math.min(...scores),
+          passed,
+          passRate: Math.round((passed / scores.length) * 100),
+        };
+      })
+      .sort((a, b) => a.classroom.localeCompare(b.classroom, 'id', { numeric: true }));
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       configured: true,
       exam: { id: exam.id, title: exam.title, passing_grade: kkm },
@@ -294,6 +352,8 @@ export async function GET(request: NextRequest) {
       classRecaps,
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal menghitung analisis butir soal.', 500, 'GET /api/cbt/analysis');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal menghitung analisis butir soal.', 500, 'GET /api/cbt/analysis')
+    );
   }
 }

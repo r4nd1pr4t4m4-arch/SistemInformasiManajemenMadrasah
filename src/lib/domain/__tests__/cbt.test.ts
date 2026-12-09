@@ -29,7 +29,7 @@ import {
   hashCbtPassword,
   verifyCbtPassword,
 } from '../../cbt/crypto';
-import { canAccessPortalPath } from '../../auth/rbac';
+import { canAccessPortalPath, hasRolePermission, PERMISSIONS } from '../../auth/rbac';
 import { CBT_EXAM_THEMES, getStudentExamTheme } from '../../cbt/exam-theme';
 import {
   validatePgkSelection,
@@ -56,6 +56,78 @@ import {
   isMimeAllowedForProfile,
   resolveDetectedMediaMime,
 } from '../../storage/media-mime';
+import {
+  canExposeCbtExamPin,
+  getCbtExamStatusMeta,
+  getCbtInputPeriodStatus,
+  isValidUuid,
+} from '../../cbt/dashboard-helpers';
+import {
+  computeParticipantStats,
+  pruneSelectedStudentIds,
+  validateParticipantUpsertInput,
+} from '../../cbt/participants-helpers';
+import {
+  matchesExamStatusFilter,
+  validateExamItemFormInput,
+  validateRemedialFormInput,
+  validateScheduleFormInput,
+} from '../../cbt/exams-helpers';
+import {
+  filterBankSoalQuestions,
+  isValidBankSoalUuid,
+  paginateItems,
+  parseExcelQuestionRows,
+  sanitizePgKeysAfterOptionRemoval,
+  validateManualQuestionPayload,
+  type BankSoalQuestionRow,
+} from '../../cbt/bank-soal-helpers';
+import {
+  canDeleteMediaAsset,
+  CBT_MEDIA_MAX_AUDIO_BYTES,
+  CBT_MEDIA_MAX_IMAGE_BYTES,
+  computeMediaFolderStats,
+  filterMediaAssetsByScope,
+  formatMediaBytes,
+  isUnsafeSvgContent,
+  validateClientMediaFile,
+  type CbtMediaAssetRow,
+} from '../../cbt/media-helpers';
+import {
+  canBroadcastToAllExams,
+  canExecuteMonitoringActions,
+  computeAvailableRooms,
+  computeMonitorCounts,
+  filterMonitorRows,
+  groupRowsIntoSeatMap,
+  pruneSelectedMonitorIds,
+  validateBroadcastPayload,
+  type MonitorRow,
+} from '../../cbt/monitoring-helpers';
+import {
+  areAllEssayQuestionsGraded,
+  filterAttemptResults,
+  formatStudentAnswerSummary,
+  isSafeCanvasImageUrl,
+  validateEssayScoreEntry,
+  type AttemptResultRow,
+} from '../../cbt/nilai-helpers';
+import {
+  classifyDifficultyLabel,
+  classifyItemRecommendation,
+  computeAnalysisOverview,
+  computeDistractorEffectiveness,
+  filterAnalysisQuestionItems,
+  filterStudentReports,
+  type AnalysisData,
+} from '../../cbt/analisis-helpers';
+import {
+  DEFAULT_CBT_CONFIG_FORM,
+  escapeCsvCellSafe,
+  parseLogsPaginationParams,
+  sanitizeLogsSearchQuery,
+  validateCbtConfigFormInput,
+} from '../../cbt/pengaturan-helpers';
 
 test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
   const input = `[PG]
@@ -966,4 +1038,1098 @@ test('PER_TYPE section timer state machine handles 1+10% threshold, exact carry-
     resumedAtMs: unlockedMs - 5_000,
   });
   assert.equal(skewedTrimMs, 120_000);
+});
+
+test('CBT dashboard helpers enforce UUID validation, PIN exposure rules, period status, status metadata, and /portal/cbt RBAC matrix', () => {
+  // UUID validation
+  assert.equal(isValidUuid('550e8400-e29b-41d4-a716-446655440000'), true);
+  assert.equal(isValidUuid('not-a-uuid,status.eq.ACTIVE'), false);
+  assert.equal(isValidUuid(''), false);
+
+  // PIN exposure gating
+  assert.equal(
+    canExposeCbtExamPin({ requirePin: true, examPin: '123456', status: 'ACTIVE', canManageExam: false }),
+    '123456'
+  );
+  assert.equal(
+    canExposeCbtExamPin({ requirePin: true, examPin: '123456', status: 'DRAFT', canManageExam: false }),
+    null
+  );
+  assert.equal(
+    canExposeCbtExamPin({ requirePin: true, examPin: '123456', status: 'DRAFT', canManageExam: true }),
+    '123456'
+  );
+  assert.equal(
+    canExposeCbtExamPin({ requirePin: true, examPin: '123456', status: 'CLOSED', canManageExam: false }),
+    null
+  );
+  assert.equal(
+    canExposeCbtExamPin({ requirePin: false, examPin: '123456', status: 'ACTIVE', canManageExam: true }),
+    null
+  );
+
+  // Input period status with explicit serverTime reference
+  const startIso = '2026-12-10T01:00:00.000Z';
+  const endIso = '2026-12-10T10:00:00.000Z';
+  assert.equal(
+    getCbtInputPeriodStatus(startIso, endIso, new Date('2026-12-10T00:00:00.000Z').getTime())?.state,
+    'UPCOMING'
+  );
+  assert.equal(
+    getCbtInputPeriodStatus(startIso, endIso, new Date('2026-12-10T05:00:00.000Z').getTime())?.state,
+    'OPEN'
+  );
+  assert.equal(
+    getCbtInputPeriodStatus(startIso, endIso, new Date('2026-12-10T11:00:00.000Z').getTime())?.state,
+    'ENDED'
+  );
+  assert.equal(getCbtInputPeriodStatus('invalid-date', endIso), null);
+
+  // Exam status metadata
+  assert.equal(getCbtExamStatusMeta('ACTIVE').label, 'Aktif');
+  assert.equal(getCbtExamStatusMeta('DRAFT').label, 'Draf');
+  assert.equal(getCbtExamStatusMeta('CLOSED').label, 'Selesai');
+  assert.equal(getCbtExamStatusMeta('ARCHIVED').label, 'Diarsipkan');
+  assert.equal(getCbtExamStatusMeta('CUSTOM').label, 'CUSTOM');
+
+  // Full /portal/cbt RBAC matrix
+  const allowedDashboardRoles = [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'KEPALA_TU',
+    'STAF_TU',
+    'GURU',
+    'WALI_KELAS',
+  ] as const;
+  for (const role of allowedDashboardRoles) {
+    assert.equal(canAccessPortalPath('/portal/cbt', [role]), true, `Expected ${role} to access /portal/cbt`);
+  }
+
+  const deniedDashboardRoles = ['SISWA', 'ORANG_TUA', 'ALUMNI', 'UMUM', 'BENDAHARA'] as const;
+  for (const role of deniedDashboardRoles) {
+    assert.equal(canAccessPortalPath('/portal/cbt', [role]), false, `Expected ${role} to be denied /portal/cbt`);
+  }
+});
+
+test('CBT participants helpers validate upsert inputs, distinguish expired vs no-account stats, prune selections, and enforce /portal/cbt/peserta RBAC matrix', () => {
+  // Missing NISN
+  const missingNisn = validateParticipantUpsertInput({
+    expectedUsername: null,
+    participantNumber: '001',
+    password: '',
+  });
+  assert.equal(missingNisn.valid, false);
+  assert.ok(missingNisn.errors.username);
+
+  // Short password & long participant number
+  const invalidPwd = validateParticipantUpsertInput({
+    expectedUsername: 'S-0012345678',
+    participantNumber: 'A'.repeat(51),
+    password: 'abc',
+  });
+  assert.equal(invalidPwd.valid, false);
+  assert.ok(invalidPwd.errors.participantNumber);
+  assert.ok(invalidPwd.errors.password);
+
+  // Valid with blank password (auto-generate / keep existing)
+  const validAuto = validateParticipantUpsertInput({
+    expectedUsername: 'S-0012345678',
+    participantNumber: 'CBT-2026-0001',
+    password: '',
+  });
+  assert.equal(validAuto.valid, true);
+
+  // Stats distinguish withoutAcc vs expired accurately
+  const stats = computeParticipantStats([
+    { has_account: true, is_expired: false, is_blocked: false, is_logged_in: true },
+    { has_account: true, is_expired: false, is_blocked: true, is_logged_in: false },
+    { has_account: false, is_expired: true, is_blocked: false, is_logged_in: false },
+    { has_account: false, is_expired: false, is_blocked: false, is_logged_in: false },
+  ]);
+  assert.deepEqual(stats, {
+    total: 4,
+    withAcc: 2,
+    expired: 1,
+    withoutAcc: 1,
+    blocked: 1,
+    loggedIn: 1,
+  });
+
+  // Prune stale selections across filter changes
+  const pruned = pruneSelectedStudentIds(
+    new Set(['s1', 's2', 'stale-id']),
+    new Set(['s2', 's3'])
+  );
+  assert.deepEqual(Array.from(pruned), ['s2']);
+
+  // /portal/cbt/peserta RBAC matrix
+  const allowedPesertaRoles = ['SUPERADMIN', 'OPERATOR', 'KEPALA_TU', 'STAF_TU'] as const;
+  for (const role of allowedPesertaRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/peserta', [role]),
+      true,
+      `Expected ${role} to access /portal/cbt/peserta`
+    );
+  }
+
+  const deniedPesertaRoles = [
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'GURU',
+    'WALI_KELAS',
+    'SISWA',
+    'ORANG_TUA',
+    'ALUMNI',
+    'UMUM',
+  ] as const;
+  for (const role of deniedPesertaRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/peserta', [role]),
+      false,
+      `Expected ${role} to be denied /portal/cbt/peserta`
+    );
+  }
+});
+
+test('CBT exams helpers validate schedules, exam items, remedial bounds, CLOSED/ARCHIVED filter, and /portal/cbt/ujian RBAC matrix', () => {
+  // Status filter parity (CLOSED includes ARCHIVED)
+  assert.equal(matchesExamStatusFilter('ARCHIVED', 'CLOSED'), true);
+  assert.equal(matchesExamStatusFilter('CLOSED', 'CLOSED'), true);
+  assert.equal(matchesExamStatusFilter('ACTIVE', 'CLOSED'), false);
+  assert.equal(matchesExamStatusFilter('DRAFT', 'ALL'), true);
+
+  // Schedule form validation
+  assert.ok(validateScheduleFormInput({ name: 'AB', startDate: '2026-12-01', endDate: '2026-12-05' }));
+  assert.ok(validateScheduleFormInput({ name: 'PAS Ganjil', startDate: '2026-12-10', endDate: '2026-12-05' }));
+  assert.equal(validateScheduleFormInput({ name: 'PAS Ganjil', startDate: '2026-12-01', endDate: '2026-12-05' }), null);
+
+  // Exam item form validation
+  const baseQuotas = normalizeCbtTypeQuotas({
+    PG: { enabled: true, max: 10, durationMinutes: 20, defaultWeight: 2 },
+  });
+  const emptyQuotas = normalizeCbtTypeQuotas({
+    PG: { enabled: false, max: 0, defaultWeight: 2 },
+    PG_KOMPLEKS: { enabled: false, max: 0, defaultWeight: 3 },
+    BENAR_SALAH: { enabled: false, max: 0, defaultWeight: 2 },
+    MENJODOHKAN: { enabled: false, max: 0, defaultWeight: 3 },
+    ISIAN_SINGKAT: { enabled: false, max: 0, defaultWeight: 2 },
+    ESAI: { enabled: false, max: 0, defaultWeight: 5 },
+  });
+
+  // Block ACTIVE on new exam creation
+  assert.ok(
+    validateExamItemFormInput({
+      scheduleId: 'sched-1',
+      scheduleStartDate: '2026-12-01',
+      scheduleEndDate: '2026-12-05',
+      subjectId: 'subj-1',
+      gradeLevel: 'VII',
+      title: 'PAS Matematika Kelas VII',
+      classroomIds: ['cls-1'],
+      startAt: '2026-12-02T07:30:00+07:00',
+      endAt: '2026-12-02T09:00:00+07:00',
+      timingMode: 'GLOBAL',
+      durationMinutes: 60,
+      maxViolations: 3,
+      typeQuotas: baseQuotas,
+      isEditing: false,
+      status: 'ACTIVE',
+    })
+  );
+
+  // Block date outside parent schedule
+  assert.ok(
+    validateExamItemFormInput({
+      scheduleId: 'sched-1',
+      scheduleStartDate: '2026-12-01',
+      scheduleEndDate: '2026-12-05',
+      subjectId: 'subj-1',
+      gradeLevel: 'VII',
+      title: 'PAS Matematika Kelas VII',
+      classroomIds: ['cls-1'],
+      startAt: '2026-12-06T07:30:00+07:00',
+      endAt: '2026-12-06T09:00:00+07:00',
+      timingMode: 'GLOBAL',
+      durationMinutes: 60,
+      maxViolations: 3,
+      typeQuotas: baseQuotas,
+      isEditing: false,
+      status: 'DRAFT',
+    })
+  );
+
+  // Block all quotas disabled
+  assert.ok(
+    validateExamItemFormInput({
+      scheduleId: 'sched-1',
+      scheduleStartDate: '2026-12-01',
+      scheduleEndDate: '2026-12-05',
+      subjectId: 'subj-1',
+      gradeLevel: 'VII',
+      title: 'PAS Matematika Kelas VII',
+      classroomIds: ['cls-1'],
+      startAt: '2026-12-02T07:30:00+07:00',
+      endAt: '2026-12-02T09:00:00+07:00',
+      timingMode: 'GLOBAL',
+      durationMinutes: 60,
+      maxViolations: 3,
+      typeQuotas: emptyQuotas,
+      isEditing: false,
+      status: 'DRAFT',
+    })
+  );
+
+  // Valid exam item
+  assert.equal(
+    validateExamItemFormInput({
+      scheduleId: 'sched-1',
+      scheduleStartDate: '2026-12-01',
+      scheduleEndDate: '2026-12-05',
+      subjectId: 'subj-1',
+      gradeLevel: 'VII',
+      title: 'PAS Matematika Kelas VII',
+      classroomIds: ['cls-1'],
+      startAt: '2026-12-02T07:30:00+07:00',
+      endAt: '2026-12-02T09:00:00+07:00',
+      timingMode: 'PER_TYPE',
+      durationMinutes: 20,
+      maxViolations: 3,
+      typeQuotas: baseQuotas,
+      isEditing: false,
+      status: 'DRAFT',
+    }),
+    null
+  );
+
+  // Remedial form validation
+  assert.ok(
+    validateRemedialFormInput({
+      startAt: '2026-12-04T07:30:00+07:00',
+      endAt: '2026-12-04T09:30:00+07:00',
+      parentEndDate: '2026-12-05',
+    })
+  );
+  assert.equal(
+    validateRemedialFormInput({
+      startAt: '2026-12-06T07:30:00+07:00',
+      endAt: '2026-12-06T09:30:00+07:00',
+      parentEndDate: '2026-12-05',
+    }),
+    null
+  );
+
+  // /portal/cbt/ujian RBAC matrix
+  const allowedUjianRoles = ['SUPERADMIN', 'OPERATOR', 'WAKA_KURIKULUM', 'GURU', 'WALI_KELAS'] as const;
+  for (const role of allowedUjianRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/ujian', [role]),
+      true,
+      `Expected ${role} to access /portal/cbt/ujian`
+    );
+  }
+
+  const deniedUjianRoles = [
+    'KEPALA_LEMBAGA',
+    'KEPALA_TU',
+    'STAF_TU',
+    'SISWA',
+    'ORANG_TUA',
+    'ALUMNI',
+    'UMUM',
+  ] as const;
+  for (const role of deniedUjianRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/ujian', [role]),
+      false,
+      `Expected ${role} to be denied /portal/cbt/ujian`
+    );
+  }
+});
+
+test('bank-soal helpers validate manual payloads, option removals, Excel import, filtering, pagination, and RBAC', () => {
+  assert.equal(isValidBankSoalUuid('550e8400-e29b-41d4-a716-446655440000'), true);
+  assert.equal(isValidBankSoalUuid('invalid-uuid'), false);
+
+  // sanitizePgKeysAfterOptionRemoval prevents orphaned keys when removing last option
+  const reconciled = sanitizePgKeysAfterOptionRemoval(['A', 'B', 'C'], 'D', ['B', 'D', 'B']);
+  assert.equal(reconciled.pgCorrect, 'A');
+  assert.deepEqual(reconciled.pgkCorrect, ['B']);
+
+  const reconciledEmptyPgk = sanitizePgKeysAfterOptionRemoval(['A', 'B'], 'B', ['D']);
+  assert.equal(reconciledEmptyPgk.pgCorrect, 'B');
+  assert.deepEqual(reconciledEmptyPgk.pgkCorrect, ['A']);
+
+  // validateManualQuestionPayload rejects PG pointing to cleared option
+  const baseManual = {
+    weight: 2,
+    essayMinChars: 0,
+    maxAudioPlays: 0,
+    bsStatements: [{ id: 'S1', text: 'Pernyataan 1', correct: true }],
+    jodohPairs: [{ id: 'P1', left: 'Kiri', right: 'Kanan' }],
+    jodohDistractors: [],
+    isianBlanks: [{ id: 'B1', label: 'Isian 1', keys: 'Jakarta | DKI' }],
+    cleanStemHtml: '<p>Pertanyaan uji</p>',
+  };
+
+  const invalidPgKey = validateManualQuestionPayload({
+    ...baseManual,
+    qType: 'PG',
+    pgOptions: [
+      { id: 'A', label: 'A', text: 'Opsi A' },
+      { id: 'B', label: 'B', text: 'Opsi B' },
+      { id: 'C', label: 'C', text: '' },
+    ],
+    pgCorrect: 'C',
+    pgkCorrect: ['A'],
+  });
+  assert.equal(invalidPgKey.ok, false);
+
+  const validPgkDedup = validateManualQuestionPayload({
+    ...baseManual,
+    qType: 'PG_KOMPLEKS',
+    pgOptions: [
+      { id: 'A', label: 'A', text: 'Opsi A' },
+      { id: 'B', label: 'B', text: 'Opsi B' },
+      { id: 'C', label: 'C', text: '' },
+    ],
+    pgCorrect: 'A',
+    pgkCorrect: ['A', 'C', 'A'],
+  });
+  assert.equal(validPgkDedup.ok, true);
+  if (validPgkDedup.ok) {
+    assert.deepEqual(validPgkDedup.answerKeyJson, { correctOptionIds: ['A'] });
+  }
+
+  // validateManualQuestionPayload supports BENAR_SALAH, MENJODOHKAN, ISIAN_SINGKAT (single & cloze), ESAI
+  const validBs = validateManualQuestionPayload({
+    ...baseManual,
+    qType: 'BENAR_SALAH',
+    pgOptions: [],
+    pgCorrect: 'A',
+    pgkCorrect: [],
+  });
+  assert.equal(validBs.ok, true);
+
+  const validJodoh = validateManualQuestionPayload({
+    ...baseManual,
+    qType: 'MENJODOHKAN',
+    jodohDistractors: [{ id: 'D1', right: 'Pengecoh' }],
+    pgOptions: [],
+    pgCorrect: 'A',
+    pgkCorrect: [],
+  });
+  assert.equal(validJodoh.ok, true);
+  if (validJodoh.ok) {
+    assert.equal((validJodoh.optionsJson as unknown[]).length, 2);
+  }
+
+  const validClozeIsian = validateManualQuestionPayload({
+    ...baseManual,
+    qType: 'ISIAN_SINGKAT',
+    cleanStemHtml: '<p>Ibukota baru {{1}} berada di {{2}}</p>',
+    isianBlanks: [
+      { id: 'B1', label: 'Isian 1', keys: 'Nusantara | IKN' },
+      { id: 'B2', label: 'Isian 2', keys: 'Kalimantan Timur' },
+    ],
+    pgOptions: [],
+    pgCorrect: 'A',
+    pgkCorrect: [],
+  });
+  assert.equal(validClozeIsian.ok, true);
+  if (validClozeIsian.ok) {
+    assert.ok(Array.isArray(validClozeIsian.answerKeyJson.blanks));
+  }
+
+  const invalidWeight = validateManualQuestionPayload({
+    ...baseManual,
+    qType: 'ESAI',
+    weight: 0,
+    pgOptions: [],
+    pgCorrect: 'A',
+    pgkCorrect: [],
+  });
+  assert.equal(invalidWeight.ok, false);
+
+  // parseExcelQuestionRows escapes HTML and skips PG/PGK with keys pointing to empty options
+  const excelResult = parseExcelQuestionRows([
+    {
+      TIPE: 'PG',
+      PERTANYAAN: 'Nilai x < 5 && x > 1 adalah?',
+      OPSI_A: '2',
+      OPSI_B: '7',
+      KUNCI: 'A',
+      BOBOT: 2,
+    },
+    {
+      TIPE: 'PG',
+      PERTANYAAN: 'Soal kunci kosong',
+      OPSI_A: 'Satu',
+      OPSI_B: 'Dua',
+      KUNCI: 'D',
+      BOBOT: 2,
+    },
+    {
+      TIPE: 'PGK',
+      PERTANYAAN: 'Pilih A & B',
+      OPSI_A: 'A1',
+      OPSI_B: 'B1',
+      KUNCI: 'A, B, D',
+      BOBOT: 3,
+    },
+    {
+      TIPE: 'ESAI',
+      PERTANYAAN: 'Uraikan <sistem>',
+      RUBRIK: '<rubrik>',
+      BOBOT: 10,
+    },
+  ]);
+  assert.equal(excelResult.valid.length, 3);
+  assert.equal(excelResult.skippedCount, 1);
+  assert.ok(excelResult.valid[0].content_html.includes('&lt; 5 &amp;&amp; x &gt; 1'));
+  assert.deepEqual(excelResult.valid[1].answer_key_json, { correctOptionIds: ['A', 'B'] });
+
+  // filterBankSoalQuestions & paginateItems
+  const mockQuestions: BankSoalQuestionRow[] = [
+    {
+      id: 'q1',
+      exam_id: 'e1',
+      question_type: 'PG',
+      order_no: 1,
+      content_html: '<p>Fotosintesis terjadi di kloroplas</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: [],
+      answer_key_json: {},
+      essay_rubric: null,
+      essay_min_chars: 0,
+      weight: 2,
+      is_required: true,
+      kd_tp: 'KD 3.1 Biologi',
+    },
+    {
+      id: 'q2',
+      exam_id: 'e1',
+      question_type: 'ESAI',
+      order_no: 2,
+      content_html: '<p>Jelaskan hukum Newton</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: [],
+      answer_key_json: {},
+      essay_rubric: null,
+      essay_min_chars: 0,
+      weight: 5,
+      is_required: true,
+      kd_tp: 'KD 4.2 Fisika',
+    },
+  ];
+  assert.equal(filterBankSoalQuestions(mockQuestions, 'ALL', 'biologi').length, 1);
+  assert.equal(filterBankSoalQuestions(mockQuestions, 'ESAI', '').length, 1);
+
+  const paged = paginateItems(['1', '2', '3', '4', '5'], 5, 2);
+  assert.equal(paged.currentPage, 3);
+  assert.equal(paged.totalPages, 3);
+  assert.deepEqual(paged.items, ['5']);
+
+  // /portal/cbt/bank-soal RBAC matrix
+  const allowedBankRoles = ['SUPERADMIN', 'OPERATOR', 'WAKA_KURIKULUM', 'GURU', 'WALI_KELAS'] as const;
+  for (const role of allowedBankRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/bank-soal', [role]),
+      true,
+      `Expected ${role} to access /portal/cbt/bank-soal`
+    );
+  }
+  const deniedBankRoles = [
+    'KEPALA_LEMBAGA',
+    'KEPALA_TU',
+    'STAF_TU',
+    'SISWA',
+    'ORANG_TUA',
+    'ALUMNI',
+    'UMUM',
+  ] as const;
+  for (const role of deniedBankRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/bank-soal', [role]),
+      false,
+      `Expected ${role} to be denied /portal/cbt/bank-soal`
+    );
+  }
+});
+
+test('media helpers format bytes, enforce ownership/SVG/client validation, filter scope, compute stats, and enforce /portal/cbt/media RBAC', () => {
+  assert.equal(formatMediaBytes(0), '0 B');
+  assert.equal(formatMediaBytes(Number.NaN), '0 B');
+  assert.equal(formatMediaBytes(512), '512 B');
+  assert.equal(formatMediaBytes(2048), '2.0 KB');
+  assert.equal(formatMediaBytes(2 * 1024 * 1024), '2.00 MB');
+
+  // Ownership check
+  assert.equal(canDeleteMediaAsset({ uploaded_by: 'u1' }, 'u1', false), true);
+  assert.equal(canDeleteMediaAsset({ uploaded_by: 'u1' }, 'u2', false), false);
+  assert.equal(canDeleteMediaAsset({ uploaded_by: 'u1' }, 'u2', true), true);
+  assert.equal(canDeleteMediaAsset({ uploaded_by: 'u1' }, null, false), false);
+
+  // SVG sanitization check
+  assert.equal(
+    isUnsafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="5" /></svg>'),
+    false
+  );
+  assert.equal(isUnsafeSvgContent('<svg><script>alert(1)</script></svg>'), true);
+  assert.equal(isUnsafeSvgContent('<svg onload="alert(1)"></svg>'), true);
+  assert.equal(isUnsafeSvgContent('<svg><a href="javascript:alert(1)">x</a></svg>'), true);
+  assert.equal(isUnsafeSvgContent('<svg><foreignObject><body></body></foreignObject></svg>'), true);
+
+  // Client file validation
+  assert.ok(validateClientMediaFile({ name: 'empty.png', type: 'image/png', size: 0 }, 'IMAGE'));
+  assert.ok(
+    validateClientMediaFile(
+      { name: 'huge.png', type: 'image/png', size: CBT_MEDIA_MAX_IMAGE_BYTES + 1 },
+      'IMAGE'
+    )
+  );
+  assert.ok(
+    validateClientMediaFile(
+      { name: 'huge.mp3', type: 'audio/mpeg', size: CBT_MEDIA_MAX_AUDIO_BYTES + 1 },
+      'AUDIO'
+    )
+  );
+  assert.ok(
+    validateClientMediaFile({ name: 'audio.mp3', type: 'audio/mpeg', size: 1024 }, 'IMAGE')
+  );
+  assert.equal(
+    validateClientMediaFile({ name: 'diagram.png', type: 'image/png', size: 1024 }, 'IMAGE'),
+    null
+  );
+  assert.equal(
+    validateClientMediaFile({ name: 'listening.mp3', type: 'audio/mpeg', size: 2048 }, 'AUDIO'),
+    null
+  );
+
+  // Scope filter & folder stats
+  const sampleAssets: CbtMediaAssetRow[] = [
+    {
+      id: 'm1',
+      asset_type: 'IMAGE',
+      title: 'Diagram 1',
+      file_url: '/api/cbt/media/proxy?key=cbt-images%2F1.png',
+      mime_type: 'image/png',
+      file_size: 1000,
+      uploaded_by: 'teacher-1',
+      uploaded_by_name: 'Guru Satu',
+      created_at: '2026-12-09T01:00:00Z',
+    },
+    {
+      id: 'm2',
+      asset_type: 'IMAGE',
+      title: 'Diagram 2',
+      file_url: '/api/cbt/media/proxy?key=cbt-images%2F2.png',
+      mime_type: 'image/png',
+      file_size: 2500,
+      uploaded_by: 'teacher-2',
+      uploaded_by_name: 'Guru Dua',
+      created_at: '2026-12-09T02:00:00Z',
+    },
+  ];
+  assert.equal(filterMediaAssetsByScope(sampleAssets, 'ALL', 'teacher-1').length, 2);
+  assert.equal(filterMediaAssetsByScope(sampleAssets, 'MINE', 'teacher-1').length, 1);
+  assert.deepEqual(computeMediaFolderStats(sampleAssets, 'teacher-1'), {
+    totalCount: 2,
+    totalBytes: 3500,
+    ownedCount: 1,
+  });
+
+  // /portal/cbt/media RBAC matrix
+  const allowedMediaRoles = ['SUPERADMIN', 'OPERATOR', 'WAKA_KURIKULUM', 'GURU', 'WALI_KELAS'] as const;
+  for (const role of allowedMediaRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/media', [role]),
+      true,
+      `Expected ${role} to access /portal/cbt/media`
+    );
+  }
+  const deniedMediaRoles = [
+    'KEPALA_LEMBAGA',
+    'KEPALA_TU',
+    'STAF_TU',
+    'SISWA',
+    'ORANG_TUA',
+    'ALUMNI',
+    'UMUM',
+  ] as const;
+  for (const role of deniedMediaRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/media', [role]),
+      false,
+      `Expected ${role} to be denied /portal/cbt/media`
+    );
+  }
+});
+
+test('monitoring helpers enforce action/broadcast RBAC, filter/count/prune/seatmap/room grouping, and /portal/cbt/monitoring RBAC', () => {
+  // Action RBAC
+  assert.equal(canExecuteMonitoringActions(['SUPERADMIN']), true);
+  assert.equal(canExecuteMonitoringActions(['STAF_TU']), true);
+  assert.equal(canExecuteMonitoringActions(['GURU']), true);
+  assert.equal(canExecuteMonitoringActions(['KEPALA_LEMBAGA']), false);
+  assert.equal(canExecuteMonitoringActions(['SISWA']), false);
+
+  // Global broadcast RBAC
+  assert.equal(canBroadcastToAllExams(['OPERATOR'], false), true);
+  assert.equal(canBroadcastToAllExams(['GURU'], true), true);
+  assert.equal(canBroadcastToAllExams(['GURU'], false), false);
+
+  // Broadcast validation
+  assert.ok(
+    validateBroadcastPayload({
+      scope: 'ALL',
+      examId: 'ex-1',
+      studentIds: [],
+      message: 'Info ujian',
+      canBroadcastAll: false,
+    })
+  );
+  assert.ok(
+    validateBroadcastPayload({
+      scope: 'STUDENTS',
+      examId: 'ex-1',
+      studentIds: [],
+      message: 'Info ujian',
+      canBroadcastAll: true,
+    })
+  );
+  assert.equal(
+    validateBroadcastPayload({
+      scope: 'EXAM',
+      examId: 'ex-1',
+      studentIds: [],
+      message: 'Waktu tersisa 5 menit lagi.',
+      canBroadcastAll: false,
+    }),
+    null
+  );
+
+  // Sample rows
+  const sampleRows: MonitorRow[] = [
+    {
+      student_id: 's1',
+      full_name: 'Budi Santoso',
+      nis: '1001',
+      classroom_name: 'VII-A',
+      exam_room_name: 'Ruang 2',
+      seat_number: '10',
+      username: 'cbt1001',
+      is_logged_in: true,
+      monitor_status: 'CURANG',
+      attempt_id: 'a1',
+      answered_count: 5,
+      total_questions: 20,
+      violation_count: 3,
+      unlock_count: 1,
+      final_score: null,
+      logs: [],
+    },
+    {
+      student_id: 's2',
+      full_name: 'Ani Wijaya',
+      nis: '1002',
+      classroom_name: 'VII-B',
+      exam_room_name: 'Ruang 2',
+      seat_number: '2',
+      username: 'cbt1002',
+      is_logged_in: true,
+      monitor_status: 'SELESAI',
+      attempt_id: 'a2',
+      answered_count: 20,
+      total_questions: 20,
+      violation_count: 0,
+      final_score: 90,
+      logs: [],
+    },
+    {
+      student_id: 's3',
+      full_name: 'Citra Dewi',
+      nis: '1003',
+      classroom_name: 'VII-A',
+      exam_room_name: 'Ruang 1',
+      seat_number: '1',
+      username: 'cbt1003',
+      is_logged_in: false,
+      monitor_status: 'BELUM_LOGIN',
+      attempt_id: null,
+      answered_count: 0,
+      total_questions: 20,
+      violation_count: 0,
+      final_score: null,
+      logs: [],
+    },
+  ];
+
+  assert.deepEqual(computeMonitorCounts(sampleRows), {
+    ALL: 3,
+    BELUM_LOGIN: 1,
+    LOGIN: 0,
+    MENGERJAKAN: 0,
+    SELESAI: 1,
+    CURANG: 1,
+  });
+
+  assert.equal(filterMonitorRows(sampleRows, 'CURANG', 'budi').length, 1);
+  assert.equal(filterMonitorRows(sampleRows, 'ALL', 'Ruang 1').length, 1);
+
+  const pruned = pruneSelectedMonitorIds(new Set(['s1', 'missing-id']), sampleRows);
+  assert.deepEqual(Array.from(pruned), ['s1']);
+
+  const seatMap = groupRowsIntoSeatMap(sampleRows);
+  assert.equal(seatMap[0].room, 'Ruang 1');
+  assert.equal(seatMap[1].room, 'Ruang 2');
+  assert.equal(seatMap[1].students[0].seat_number, '2');
+  assert.equal(seatMap[1].students[1].seat_number, '10');
+
+  assert.deepEqual(computeAvailableRooms(sampleRows), [
+    ['Ruang 1', 1],
+    ['Ruang 2', 2],
+  ]);
+
+  // /portal/cbt/monitoring RBAC matrix
+  const allowedMonitorRoles = [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'KEPALA_TU',
+    'STAF_TU',
+    'GURU',
+    'WALI_KELAS',
+  ] as const;
+  for (const role of allowedMonitorRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/monitoring', [role]),
+      true,
+      `Expected ${role} to access /portal/cbt/monitoring`
+    );
+  }
+  const deniedMonitorRoles = ['SISWA', 'ORANG_TUA', 'ALUMNI', 'UMUM'] as const;
+  for (const role of deniedMonitorRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/monitoring', [role]),
+      false,
+      `Expected ${role} to be denied /portal/cbt/monitoring`
+    );
+  }
+});
+
+test('nilai helpers format answers, validate canvas URL & essay scores, filter attempts, check essay completion, and enforce /portal/cbt/nilai RBAC', () => {
+  assert.equal(formatStudentAnswerSummary('PG', { selectedOptionId: 'B' }), 'Opsi B');
+  assert.equal(
+    formatStudentAnswerSummary('PG_KOMPLEKS', { selectedOptionIds: ['A', 'C'] }),
+    'Opsi A, C'
+  );
+  assert.ok(
+    formatStudentAnswerSummary('BENAR_SALAH', { statements: { S1: true, S2: false } }).includes(
+      'Benar'
+    )
+  );
+  assert.ok(
+    formatStudentAnswerSummary('MENJODOHKAN', { pairs: { P1: 'Jakarta' } }).includes('P1 → Jakarta')
+  );
+  assert.ok(
+    formatStudentAnswerSummary('ISIAN_SINGKAT', { blanks: { B1: 'IKN' } }).includes('IKN')
+  );
+  assert.equal(formatStudentAnswerSummary('ESAI', { text: 'Jawaban uraian' }), 'Jawaban uraian');
+
+  assert.ok(isSafeCanvasImageUrl('data:image/png;base64,iVBORw0KGgo='));
+  assert.ok(isSafeCanvasImageUrl('/api/cbt/media/proxy?key=cbt-images%2Fcanvas.png'));
+  assert.equal(isSafeCanvasImageUrl('javascript:alert(1)'), null);
+  assert.equal(isSafeCanvasImageUrl('https://evil.example/x.png'), null);
+
+  assert.ok(validateEssayScoreEntry(-1, 5));
+  assert.ok(validateEssayScoreEntry(Number.NaN, 5));
+  assert.ok(validateEssayScoreEntry(6, 5));
+  assert.equal(validateEssayScoreEntry(4.5, 5), null);
+
+  assert.equal(areAllEssayQuestionsGraded(['q1', 'q2'], new Set(['q1'])), false);
+  assert.equal(areAllEssayQuestionsGraded(['q1', 'q2'], new Set(['q1', 'q2'])), true);
+  assert.equal(areAllEssayQuestionsGraded([], new Set()), true);
+
+  const sampleAttempts: AttemptResultRow[] = [
+    {
+      id: 'a1',
+      student_id: 's1',
+      student_name: 'Ahmad Fauzi',
+      student_nis: '2001',
+      classroom_name: 'VIII-A',
+      status: 'SUBMITTED',
+      auto_score: 60,
+      essay_score: 0,
+      final_score: 60,
+      essay_pending: true,
+      synced_to_assessment_at: null,
+      submitted_at: '2026-12-09T02:00:00Z',
+    },
+    {
+      id: 'a2',
+      student_id: 's2',
+      student_name: 'Rina Marlina',
+      student_nis: '2002',
+      classroom_name: 'VIII-B',
+      status: 'GRADED',
+      auto_score: 70,
+      essay_score: 20,
+      final_score: 90,
+      essay_pending: false,
+      synced_to_assessment_at: '2026-12-09T03:00:00Z',
+      submitted_at: '2026-12-09T02:10:00Z',
+    },
+  ];
+  assert.equal(filterAttemptResults(sampleAttempts, 'ESSAY_PENDING', '', 75).length, 1);
+  assert.equal(filterAttemptResults(sampleAttempts, 'PASSED', '', 75).length, 1);
+  assert.equal(filterAttemptResults(sampleAttempts, 'FAILED', '', 75).length, 1);
+  assert.equal(filterAttemptResults(sampleAttempts, 'UNSYNCED', '', 75).length, 1);
+  assert.equal(filterAttemptResults(sampleAttempts, 'ALL', '2002', 75).length, 1);
+
+  const allowedNilaiRoles = ['SUPERADMIN', 'OPERATOR', 'WAKA_KURIKULUM', 'GURU', 'WALI_KELAS'] as const;
+  for (const role of allowedNilaiRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/nilai', [role]),
+      true,
+      `Expected ${role} to access /portal/cbt/nilai`
+    );
+  }
+  const deniedNilaiRoles = [
+    'KEPALA_LEMBAGA',
+    'KEPALA_TU',
+    'STAF_TU',
+    'SISWA',
+    'ORANG_TUA',
+    'ALUMNI',
+    'UMUM',
+  ] as const;
+  for (const role of deniedNilaiRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/nilai', [role]),
+      false,
+      `Expected ${role} to be denied /portal/cbt/nilai`
+    );
+  }
+});
+
+test('analisis helpers classify P/D, compute distractor effectiveness, summarize overview, filter items & reports, and enforce /portal/cbt/analisis RBAC', () => {
+  assert.equal(classifyDifficultyLabel(0.85), 'Mudah');
+  assert.equal(classifyDifficultyLabel(0.5), 'Sedang');
+  assert.equal(classifyDifficultyLabel(0.2), 'Sulit');
+
+  assert.equal(classifyItemRecommendation(3, 0.4), 'Sampel Kurang');
+  assert.equal(classifyItemRecommendation(20, 0.35), 'Baik (Pertahankan)');
+  assert.equal(classifyItemRecommendation(20, 0.25), 'Cukup (Revisi Ringan)');
+  assert.equal(classifyItemRecommendation(20, 0.1), 'Revisi / Ganti');
+
+  // Lowercase distribution keys normalized; effective >=5%
+  assert.equal(
+    computeDistractorEffectiveness(3, 'A', ['A', 'B', 'C', 'D'], { a: 2, b: 1 }),
+    'Sampel Kurang'
+  );
+  assert.equal(
+    computeDistractorEffectiveness(20, 'A', ['A', 'B', 'C', 'D'], { a: 10, b: 4, c: 3, d: 3 }),
+    'Efektif (3/3)'
+  );
+  assert.equal(
+    computeDistractorEffectiveness(20, 'A', ['A', 'B', 'C', 'D'], { a: 18, b: 2, c: 0, d: 0 }),
+    'Revisi Pengecoh (1/3)'
+  );
+
+  const sampleData: AnalysisData = {
+    exam: { id: 'exam-1', title: 'UAS Matematika', passing_grade: 75 },
+    totalParticipants: 2,
+    pgItems: [
+      {
+        no: 1,
+        question_id: 'q1',
+        stem: 'Hitung luas segitiga',
+        correctKey: 'A',
+        correctCount: 2,
+        totalN: 2,
+        pIndex: 1,
+        dIndex: 0.4,
+        difficultyLabel: 'Mudah',
+        distractorStatus: 'Sampel Kurang',
+        recommendation: 'Baik (Pertahankan)',
+        distribution: { A: 2 },
+      },
+      {
+        no: 2,
+        question_id: 'q2',
+        stem: 'Tentukan akar persamaan',
+        correctKey: 'B',
+        correctCount: 0,
+        totalN: 2,
+        pIndex: 0,
+        dIndex: 0.1,
+        difficultyLabel: 'Sulit',
+        distractorStatus: 'Sampel Kurang',
+        recommendation: 'Revisi / Ganti',
+        distribution: { C: 2 },
+      },
+    ],
+    pgkItems: [],
+    bsItems: [],
+    jodohItems: [],
+    isianItems: [],
+    esaiItems: [
+      {
+        no: 3,
+        question_id: 'q3',
+        stem: 'Jelaskan pembuktian Pythagoras',
+        weight: 10,
+        avgScore: 8,
+        responsesCount: 2,
+        ungradedCount: 1,
+      },
+    ],
+    studentReports: [
+      {
+        attempt_id: 'att-1',
+        student_name: 'Siti Aminah',
+        classroom_name: 'VIII-A',
+        final_score: 85,
+        correct: 8,
+        wrong: 2,
+        passed: true,
+      },
+      {
+        attempt_id: 'att-2',
+        student_name: 'Budi Santoso',
+        classroom_name: 'VIII-B',
+        final_score: 65,
+        correct: 6,
+        wrong: 4,
+        passed: false,
+      },
+    ],
+    classRecaps: [],
+  };
+
+  const overview = computeAnalysisOverview(sampleData);
+  assert.equal(overview.totalParticipants, 2);
+  assert.equal(overview.kkm, 75);
+  assert.equal(overview.avgScore, 75);
+  assert.equal(overview.passedCount, 1);
+  assert.equal(overview.passRate, 50);
+  assert.equal(overview.needsRevisionCount, 1);
+  assert.equal(overview.ungradedEssayTotal, 1);
+  assert.equal(overview.totalQuestions, 3);
+
+  assert.equal(filterAnalysisQuestionItems(sampleData.pgItems, '#2').length, 1);
+  assert.equal(filterAnalysisQuestionItems(sampleData.pgItems, 'segitiga').length, 1);
+  assert.equal(filterStudentReports(sampleData.studentReports, '', 'PASSED').length, 1);
+  assert.equal(filterStudentReports(sampleData.studentReports, 'viii-b', 'FAILED').length, 1);
+
+  const allowedAnalisisRoles = ['SUPERADMIN', 'OPERATOR', 'WAKA_KURIKULUM', 'GURU', 'WALI_KELAS'] as const;
+  for (const role of allowedAnalisisRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/analisis', [role]),
+      true,
+      `Expected ${role} to access /portal/cbt/analisis`
+    );
+  }
+  const deniedAnalisisRoles = [
+    'KEPALA_LEMBAGA',
+    'KEPALA_TU',
+    'STAF_TU',
+    'SISWA',
+    'ORANG_TUA',
+    'ALUMNI',
+    'UMUM',
+  ] as const;
+  for (const role of deniedAnalisisRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/analisis', [role]),
+      false,
+      `Expected ${role} to be denied /portal/cbt/analisis`
+    );
+  }
+});
+
+test('pengaturan helpers validate config dates/bounds/key conflict, sanitize PostgREST log search, guard pagination & CSV injection, and enforce /portal/cbt/pengaturan RBAC', () => {
+  // Valid default config
+  assert.equal(validateCbtConfigFormInput(DEFAULT_CBT_CONFIG_FORM).ok, true);
+
+  // Date range validation (end <= start rejected)
+  const badDates = validateCbtConfigFormInput({
+    ...DEFAULT_CBT_CONFIG_FORM,
+    questionInputStart: '2026-12-10T10:00',
+    questionInputEnd: '2026-12-10T09:00',
+  });
+  assert.equal(badDates.ok, false);
+
+  // Conflicting clearAiKey + new aiApiKey rejected
+  const keyConflict = validateCbtConfigFormInput({
+    ...DEFAULT_CBT_CONFIG_FORM,
+    aiApiKey: 'sk-test-1234',
+    clearAiKey: true,
+  });
+  assert.equal(keyConflict.ok, false);
+
+  // PostgREST filter-injection chars stripped safely
+  assert.equal(
+    sanitizeLogsSearchQuery('budi,actor_name.ilike.%admin%(*)'),
+    'budi actor name ilike admin'
+  );
+
+  // Pagination safety against NaN & extreme sizes
+  assert.deepEqual(parseLogsPaginationParams('abc', '999'), {
+    page: 1,
+    pageSize: 100,
+    from: 0,
+    to: 99,
+  });
+  assert.deepEqual(parseLogsPaginationParams('-5', '3'), {
+    page: 1,
+    pageSize: 10,
+    from: 0,
+    to: 9,
+  });
+
+  // CSV formula-injection neutralization
+  assert.equal(escapeCsvCellSafe('=CMD()'), '"\'=CMD()"');
+  assert.equal(escapeCsvCellSafe(' +SUM(A1)'), '"\' +SUM(A1)"');
+  assert.equal(escapeCsvCellSafe('Normal "Quoted"'), '"Normal ""Quoted"""');
+
+  // View & Edit RBAC matrix for /portal/cbt/pengaturan
+  const allowedViewRoles = [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_LEMBAGA',
+    'WAKA_KURIKULUM',
+    'KEPALA_TU',
+    'STAF_TU',
+    'GURU',
+    'WALI_KELAS',
+  ] as const;
+  for (const role of allowedViewRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/pengaturan', [role]),
+      true,
+      `Expected ${role} to view /portal/cbt/pengaturan`
+    );
+  }
+  const deniedViewRoles = ['SISWA', 'ORANG_TUA', 'ALUMNI', 'UMUM', 'BENDAHARA'] as const;
+  for (const role of deniedViewRoles) {
+    assert.equal(
+      canAccessPortalPath('/portal/cbt/pengaturan', [role]),
+      false,
+      `Expected ${role} to be denied /portal/cbt/pengaturan`
+    );
+  }
+
+  // Config write permission restricted strictly to SUPERADMIN & OPERATOR
+  assert.equal(hasRolePermission(['SUPERADMIN'], PERMISSIONS.CBT_CONFIG_MANAGE), true);
+  assert.equal(hasRolePermission(['OPERATOR'], PERMISSIONS.CBT_CONFIG_MANAGE), true);
+  assert.equal(hasRolePermission(['GURU'], PERMISSIONS.CBT_CONFIG_MANAGE), false);
+  assert.equal(hasRolePermission(['WAKA_KURIKULUM'], PERMISSIONS.CBT_CONFIG_MANAGE), false);
+  assert.equal(hasRolePermission(['KEPALA_TU'], PERMISSIONS.CBT_CONFIG_MANAGE), false);
+  assert.equal(hasRolePermission(['KEPALA_LEMBAGA'], PERMISSIONS.CBT_CONFIG_MANAGE), false);
 });

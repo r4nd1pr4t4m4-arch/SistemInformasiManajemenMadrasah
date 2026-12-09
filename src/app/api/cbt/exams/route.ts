@@ -28,11 +28,20 @@ import {
   CBT_QUESTION_TYPE_ORDER,
   type CbtQuestionType,
 } from '@/lib/cbt/types';
+import { isValidUuid } from '@/lib/cbt/dashboard-helpers';
+import { toWibDateString } from '@/lib/cbt/exams-helpers';
 
-function toWibDateString(iso: string): string {
-  const ms = new Date(iso).getTime();
-  if (!Number.isFinite(ms)) return '';
-  return new Date(ms + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+};
+
+function jsonNoStore(body: unknown, status = 200): NextResponse {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
+
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
 }
 
 const ExamPayloadSchema = z.object({
@@ -72,14 +81,19 @@ const QuickPatchSchema = z.object({
 
 export async function GET() {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
-  if (errorResponse || !session) return errorResponse!;
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
+  const canManageConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({
+    return jsonNoStore({
       ok: false,
       configured: false,
-      message: diag.message,
+      message: canManageConfig
+        ? diag.message
+        : 'Layanan database CBT sedang dalam konfigurasi oleh Administrator.',
       exams: [],
       schedules: [],
       subjects: [],
@@ -89,7 +103,7 @@ export async function GET() {
     });
   }
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Database utama belum dikonfigurasi.' }, { status: 503 });
+    return jsonNoStore({ error: 'Database utama belum dikonfigurasi.' }, 503);
   }
 
   try {
@@ -259,36 +273,67 @@ export async function GET() {
       ? subjects || []
       : (subjects || []).filter((s) => taughtSubjectIds.has(s.id as string));
 
-    return NextResponse.json({
+    const visibleScheduleIds = new Set(
+      scopedExams
+        .map((ex) => ex.schedule_id)
+        .filter((sid): sid is string => Boolean(sid))
+    );
+    const scopedSchedules = isAdmin
+      ? schedules || []
+      : (schedules || []).filter((sc) => visibleScheduleIds.has(sc.id as string));
+
+    return jsonNoStore({
       ok: true,
       configured: true,
       isAdmin,
       activeYear: activeYear ?? null,
       exams: scopedExams,
-      schedules: schedules || [],
+      schedules: scopedSchedules,
       subjects: allowedSubjects,
       classrooms: classrooms || [],
       gradeLevels,
       examPeriods: examPeriods || [],
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memuat jadwal ujian CBT.', 500, 'GET /api/cbt/exams');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal memuat jadwal ujian CBT.', 500, 'GET /api/cbt/exams')
+    );
   }
 }
 
 export async function POST(request: NextRequest) {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_ADMIN_MANAGE);
-  if (errorResponse || !session) return errorResponse!;
-
-  const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
-  if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Database utama belum dikonfigurasi.' }, { status: 503 });
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
   }
 
+  const canManageConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+  const diag = diagnoseCbtSupabaseKey();
+  if (!diag.ok) {
+    return jsonNoStore(
+      {
+        error: canManageConfig
+          ? diag.message
+          : 'Layanan database CBT sedang dalam konfigurasi oleh Administrator.',
+      },
+      503
+    );
+  }
+  if (!isSupabaseAdminConfigured()) {
+    return jsonNoStore({ error: 'Database utama belum dikonfigurasi.' }, 503);
+  }
+
+  let body: unknown;
   try {
-    const body = await request.json();
-    const parsed = ExamPayloadSchema.safeParse(body);
+    body = await request.json();
+  } catch {
+    return jsonNoStore({ error: 'Format body JSON tidak valid.' }, 400);
+  }
+
+  return withNoStore(
+    await (async () => {
+      try {
+        const parsed = ExamPayloadSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Data jadwal ujian tidak valid.', details: parsed.error.flatten() },
@@ -444,22 +489,47 @@ export async function POST(request: NextRequest) {
       summary: `Menambahkan ujian "${v.title}" (Tingkat ${v.grade_level}, mode ${v.timing_mode}, ${effectiveDuration} menit)`,
     });
 
-    return NextResponse.json({ ok: true, exam: data }, { status: 201 });
-  } catch (err) {
-    return apiErrorResponse(err, 'Gagal membuat jadwal ujian CBT.', 500, 'POST /api/cbt/exams');
-  }
+        return jsonNoStore({ ok: true, exam: data }, 201);
+      } catch (err) {
+        return apiErrorResponse(err, 'Gagal membuat jadwal ujian CBT.', 500, 'POST /api/cbt/exams');
+      }
+    })()
+  );
 }
 
 export async function PUT(request: NextRequest) {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_ADMIN_MANAGE);
-  if (errorResponse || !session) return errorResponse!;
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
+  const canManageConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    return jsonNoStore(
+      {
+        error: canManageConfig
+          ? diag.message
+          : 'Layanan database CBT sedang dalam konfigurasi oleh Administrator.',
+      },
+      503
+    );
+  }
+  if (!isSupabaseAdminConfigured()) {
+    return jsonNoStore({ error: 'Database utama belum dikonfigurasi.' }, 503);
+  }
 
+  let body: unknown;
   try {
-    const body = await request.json();
-    const cbtDb = createCbtSupabaseAdminClient();
+    body = await request.json();
+  } catch {
+    return jsonNoStore({ error: 'Format body JSON tidak valid.' }, 400);
+  }
+
+  return withNoStore(
+    await (async () => {
+      try {
+        const cbtDb = createCbtSupabaseAdminClient();
 
     const quick = QuickPatchSchema.safeParse(body);
     if (quick.success) {
@@ -1013,43 +1083,98 @@ export async function PUT(request: NextRequest) {
       summary: `Memperbarui jadwal ujian "${v.title}" (Tingkat ${v.grade_level}, mode ${v.timing_mode})`,
     });
 
-    return NextResponse.json({ ok: true, exam: data });
-  } catch (err) {
-    return apiErrorResponse(err, 'Gagal memperbarui jadwal ujian CBT.', 500, 'PUT /api/cbt/exams');
-  }
+        return jsonNoStore({ ok: true, exam: data });
+      } catch (err) {
+        return apiErrorResponse(err, 'Gagal memperbarui jadwal ujian CBT.', 500, 'PUT /api/cbt/exams');
+      }
+    })()
+  );
 }
 
 export async function DELETE(request: NextRequest) {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_ADMIN_MANAGE);
-  if (errorResponse || !session) return errorResponse!;
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
+  const canManageConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    return jsonNoStore(
+      {
+        error: canManageConfig
+          ? diag.message
+          : 'Layanan database CBT sedang dalam konfigurasi oleh Administrator.',
+      },
+      503
+    );
+  }
 
   try {
     const { searchParams } = new URL(request.url);
     const idsParam = searchParams.get('ids') || searchParams.get('id') || '';
-    const ids = idsParam.split(',').map((s) => s.trim()).filter(Boolean);
-    if (ids.length === 0) {
-      return NextResponse.json({ error: 'ID jadwal ujian wajib disertakan.' }, { status: 400 });
+    const rawIds = idsParam.split(',').map((s) => s.trim()).filter(Boolean);
+    if (rawIds.length === 0) {
+      return jsonNoStore({ error: 'ID jadwal ujian wajib disertakan.' }, 400);
+    }
+    if (rawIds.some((id) => !isValidUuid(id))) {
+      return jsonNoStore({ error: 'Format ID jadwal ujian tidak valid.' }, 400);
+    }
+
+    const ids = Array.from(new Set(rawIds));
+    if (ids.length > 50) {
+      return jsonNoStore({ error: 'Maksimal 50 jadwal ujian dapat dihapus sekaligus.' }, 400);
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
-    const { error } = await cbtDb.from('cbt_exams').delete().in('id', ids);
+    const { count: attemptCount, error: attemptErr } = await cbtDb
+      .from('cbt_attempts')
+      .select('id', { count: 'exact', head: true })
+      .in('exam_id', ids);
+
+    if (attemptErr) {
+      return withNoStore(
+        apiErrorResponse(attemptErr, 'Gagal memeriksa riwayat pengerjaan ujian.', 500, 'DELETE /api/cbt/exams')
+      );
+    }
+    if ((attemptCount ?? 0) > 0) {
+      return jsonNoStore(
+        {
+          error:
+            'Jadwal ujian tidak dapat dihapus karena sudah ada peserta yang mengerjakan ujian ini. Tutup atau arsipkan ujian sebagai gantinya.',
+        },
+        400
+      );
+    }
+
+    const { data: deletedRows, error } = await cbtDb
+      .from('cbt_exams')
+      .delete()
+      .in('id', ids)
+      .select('id');
     if (error) {
-      return apiErrorResponse(error, 'Gagal menghapus jadwal ujian.', 500, 'DELETE /api/cbt/exams');
+      return withNoStore(
+        apiErrorResponse(error, 'Gagal menghapus jadwal ujian.', 500, 'DELETE /api/cbt/exams')
+      );
+    }
+
+    const deletedCount = deletedRows?.length ?? 0;
+    if (deletedCount === 0) {
+      return jsonNoStore({ error: 'Jadwal ujian tidak ditemukan.' }, 404);
     }
 
     await logCbtAdminActivity(cbtDb, {
       session,
       action: 'DELETE_EXAM',
       targetType: 'cbt_exams',
-      summary: `Menghapus ${ids.length} jadwal ujian CBT`,
+      summary: `Menghapus ${deletedCount} jadwal ujian CBT`,
       metadata: { ids },
     });
 
-    return NextResponse.json({ ok: true, deletedCount: ids.length });
+    return jsonNoStore({ ok: true, deletedCount });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal menghapus jadwal ujian.', 500, 'DELETE /api/cbt/exams');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal menghapus jadwal ujian.', 500, 'DELETE /api/cbt/exams')
+    );
   }
 }

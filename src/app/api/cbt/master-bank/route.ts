@@ -12,15 +12,29 @@ import { assertCanAccessCbtExam } from '@/lib/cbt/access';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
 import {
   getMasterBankImportLimit,
+  normalizeCbtTypeQuotas,
   validateMasterBankImportQuota,
   validateQuestionAgainstQuotas,
 } from '@/lib/domain/cbt';
 import { CBT_QUESTION_TYPE_ORDER, type CbtQuestionType } from '@/lib/cbt/types';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' };
+
+function jsonNoStore(data: unknown, init?: ResponseInit) {
+  return NextResponse.json(data, {
+    ...init,
+    headers: {
+      ...NO_STORE_HEADERS,
+      ...(init?.headers || {}),
+    },
+  });
+}
+
 const PublishFromExamSchema = z.object({
   action: z.literal('PUBLISH_FROM_EXAM'),
   exam_id: z.string().uuid(),
-  question_ids: z.array(z.string().uuid()).min(1),
+  question_ids: z.array(z.string().uuid()).min(1).max(200),
   grade_level: z.string().trim().min(1).max(20).optional(),
   semester: z.enum(['GANJIL', 'GENAP', 'UMUM']).default('UMUM'),
 });
@@ -28,7 +42,7 @@ const PublishFromExamSchema = z.object({
 const ImportToExamSchema = z.object({
   action: z.literal('IMPORT_TO_EXAM'),
   target_exam_id: z.string().uuid(),
-  master_question_ids: z.array(z.string().uuid()).min(1),
+  master_question_ids: z.array(z.string().uuid()).min(1).max(200),
 });
 
 const PostSchema = z.discriminatedUnion('action', [PublishFromExamSchema, ImportToExamSchema]);
@@ -51,15 +65,27 @@ export async function GET(request: NextRequest) {
 
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({ ok: false, configured: false, message: diag.message, items: [] });
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore({
+      ok: false,
+      configured: false,
+      message: canViewDiag
+        ? diag.message
+        : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      items: [],
+    });
   }
 
   try {
     const { searchParams } = new URL(request.url);
-    const examId = searchParams.get('exam_id') || '';
+    const examId = (searchParams.get('exam_id') || '').trim();
     const filterType = searchParams.get('question_type') || '';
     const filterGrade = searchParams.get('grade_level') || '';
     const search = (searchParams.get('q') || '').trim().toLowerCase();
+
+    if (examId && !UUID_RE.test(examId)) {
+      return jsonNoStore({ error: 'Format parameter exam_id tidak valid.' }, { status: 400 });
+    }
 
     const isAdmin = hasAnyRole(session, PERMISSIONS.CBT_ADMIN_MANAGE);
     const cbtDb = createCbtSupabaseAdminClient();
@@ -69,14 +95,20 @@ export async function GET(request: NextRequest) {
       CbtQuestionType,
       { importedCount: number; maxImport: number | null; totalCount: number; maxTotal: number }
     >;
-    let targetSubjectId = searchParams.get('subject_id') || '';
+    let targetSubjectId = (searchParams.get('subject_id') || '').trim();
+    if (!examId && targetSubjectId && !UUID_RE.test(targetSubjectId)) {
+      return jsonNoStore({ error: 'Format parameter subject_id tidak valid.' }, { status: 400 });
+    }
     let targetGradeLevels: string[] = [];
     let quotaSummary: QuotaSummaryMap | null = null;
 
     if (examId) {
       const access = await assertCanAccessCbtExam(cbtDb, session, examId, 'MANAGE');
       if (!access.allowed) {
-        return NextResponse.json({ error: access.reason }, { status: 403 });
+        return jsonNoStore(
+          { error: access.reason },
+          { status: access.exam === null ? 404 : 403 }
+        );
       }
       const [{ data: examRow }, { data: examQuestions }] = await Promise.all([
         cbtDb
@@ -108,23 +140,25 @@ export async function GET(request: NextRequest) {
           );
         }
 
+        const normalizedQuotas = normalizeCbtTypeQuotas(examRow.type_quotas);
         const summaryObj = {} as QuotaSummaryMap;
         for (const qt of CBT_QUESTION_TYPE_ORDER) {
           const sameType = (examQuestions || []).filter((q) => q.question_type === qt);
           const importedCount = sameType.filter((q) => Boolean(q.is_imported_bank)).length;
           const maxImport = getMasterBankImportLimit(qt, examRow.type_quotas);
+          const rule = normalizedQuotas[qt];
           summaryObj[qt] = {
             importedCount,
             maxImport,
             totalCount: sameType.length,
-            maxTotal: maxImport !== null ? Math.ceil(maxImport * 2) : 0,
+            maxTotal: rule?.enabled ? rule.max : 0,
           };
         }
         quotaSummary = summaryObj;
 
         // Jika jadwal ujian tujuan belum memiliki mata pelajaran atau tingkat kelas, jangan tampilkan soal lintas mapel/kelas
         if (!targetSubjectId || targetGradeLevels.length === 0) {
-          return NextResponse.json({
+          return jsonNoStore({
             ok: true,
             items: [],
             targetGradeLevels,
@@ -139,7 +173,7 @@ export async function GET(request: NextRequest) {
     // Untuk guru non-admin, batasi hanya mapel yang diampu aktif di DB-1
     const taughtSubjectIds = session.teacherAssignments?.taughtSubjectIds || [];
     if (!isAdmin && targetSubjectId && !taughtSubjectIds.includes(targetSubjectId)) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Anda hanya dapat mengakses Bank Soal Induk untuk mata pelajaran yang Anda ampu.' },
         { status: 403 }
       );
@@ -156,7 +190,7 @@ export async function GET(request: NextRequest) {
       query = query.eq('subject_id', targetSubjectId);
     } else if (!isAdmin) {
       if (taughtSubjectIds.length === 0) {
-        return NextResponse.json({
+        return jsonNoStore({
           ok: true,
           items: [],
           targetGradeLevels,
@@ -179,7 +213,7 @@ export async function GET(request: NextRequest) {
     const { data, error } = await query;
     if (error) {
       if (isMissingMasterTableError(error)) {
-        return NextResponse.json({
+        return jsonNoStore({
           ok: false,
           migrationRequired: true,
           message:
@@ -198,7 +232,7 @@ export async function GET(request: NextRequest) {
       return hay.includes(search);
     });
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       migrationRequired: false,
       items: filteredItems,
@@ -220,13 +254,28 @@ export async function POST(request: NextRequest) {
   if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore(
+      {
+        error: canViewDiag
+          ? diag.message
+          : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      },
+      { status: 503 }
+    );
+  }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonNoStore({ error: 'Payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = PostSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Payload Bank Soal Induk tidak valid.', details: parsed.error.flatten() },
         { status: 400 }
       );
@@ -239,9 +288,13 @@ export async function POST(request: NextRequest) {
     if (v.action === 'PUBLISH_FROM_EXAM') {
       const access = await assertCanAccessCbtExam(cbtDb, session, v.exam_id, 'MANAGE');
       if (!access.allowed) {
-        return NextResponse.json({ error: access.reason }, { status: 403 });
+        return jsonNoStore(
+          { error: access.reason },
+          { status: access.exam === null ? 404 : 403 }
+        );
       }
 
+      const uniqueQuestionIds = Array.from(new Set(v.question_ids));
       const [{ data: examRow }, { data: qRows }] = await Promise.all([
         cbtDb
           .from('cbt_exams')
@@ -252,11 +305,11 @@ export async function POST(request: NextRequest) {
           .from('cbt_questions')
           .select('*')
           .eq('exam_id', v.exam_id)
-          .in('id', v.question_ids),
+          .in('id', uniqueQuestionIds),
       ]);
 
       if (!examRow || !qRows || qRows.length === 0) {
-        return NextResponse.json({ error: 'Soal ujian yang dipilih tidak ditemukan.' }, { status: 404 });
+        return jsonNoStore({ error: 'Soal ujian yang dipilih tidak ditemukan.' }, { status: 404 });
       }
 
       let resolvedGrade = v.grade_level || '';
@@ -294,7 +347,7 @@ export async function POST(request: NextRequest) {
       const { error: insErr } = await cbtDb.from('cbt_master_questions').insert(inserts);
       if (insErr) {
         if (isMissingMasterTableError(insErr)) {
-          return NextResponse.json(
+          return jsonNoStore(
             { error: 'Jalankan migrasi 0002_cbt_enrichment.sql terlebih dahulu di DB-3.' },
             { status: 503 }
           );
@@ -310,15 +363,19 @@ export async function POST(request: NextRequest) {
         summary: `Menyetor ${inserts.length} soal ke Bank Soal Induk (Tingkat ${resolvedGrade})`,
       });
 
-      return NextResponse.json({ ok: true, publishedCount: inserts.length }, { status: 201 });
+      return jsonNoStore({ ok: true, publishedCount: inserts.length }, { status: 201 });
     }
 
     // IMPORT_TO_EXAM (Validasi ketat batas 50% per tipe soal)
     const targetAccess = await assertCanAccessCbtExam(cbtDb, session, v.target_exam_id, 'MANAGE');
     if (!targetAccess.allowed) {
-      return NextResponse.json({ error: targetAccess.reason }, { status: 403 });
+      return jsonNoStore(
+        { error: targetAccess.reason },
+        { status: targetAccess.exam === null ? 404 : 403 }
+      );
     }
 
+    const uniqueMasterIds = Array.from(new Set(v.master_question_ids));
     const [{ data: targetExam }, { data: existingRows }, { data: masterRows, error: mErr }] =
       await Promise.all([
         cbtDb
@@ -333,13 +390,13 @@ export async function POST(request: NextRequest) {
         cbtDb
           .from('cbt_master_questions')
           .select('*')
-          .in('id', v.master_question_ids)
+          .in('id', uniqueMasterIds)
           .eq('is_active', true),
       ]);
 
     if (mErr) {
       if (isMissingMasterTableError(mErr)) {
-        return NextResponse.json(
+        return jsonNoStore(
           { error: 'Jalankan migrasi 0002_cbt_enrichment.sql terlebih dahulu di DB-3.' },
           { status: 503 }
         );
@@ -347,7 +404,7 @@ export async function POST(request: NextRequest) {
       return apiErrorResponse(mErr, 'Gagal membaca Bank Soal Induk.', 500, 'POST /api/cbt/master-bank');
     }
     if (!targetExam || !masterRows || masterRows.length === 0) {
-      return NextResponse.json({ error: 'Butir Bank Soal Induk tidak ditemukan.' }, { status: 404 });
+      return jsonNoStore({ error: 'Butir Bank Soal Induk tidak ditemukan.' }, { status: 404 });
     }
 
     // Validasi KETAT: hanya boleh impor dari mata pelajaran dan tingkat kelas yang SAMA
@@ -371,7 +428,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (!targetSubjectId || targetGradeLevels.length === 0) {
-      return NextResponse.json(
+      return jsonNoStore(
         {
           error:
             'Jadwal ujian tujuan harus memiliki mata pelajaran dan rombel/tingkat kelas yang valid sebelum mengimpor dari Bank Soal Induk.',
@@ -384,7 +441,7 @@ export async function POST(request: NextRequest) {
       const masterSubjectId = m.subject_id ? String(m.subject_id) : '';
       const masterGradeLevel = String(m.grade_level || '').trim();
       if (masterSubjectId !== targetSubjectId) {
-        return NextResponse.json(
+        return jsonNoStore(
           {
             error:
               'Impor ditolak: hanya soal dari Bank Soal Induk dengan mata pelajaran yang sama yang diperbolehkan.',
@@ -393,7 +450,7 @@ export async function POST(request: NextRequest) {
         );
       }
       if (!masterGradeLevel || !targetGradeLevels.includes(masterGradeLevel)) {
-        return NextResponse.json(
+        return jsonNoStore(
           {
             error: `Impor ditolak: hanya soal dari Bank Soal Induk dengan tingkat kelas yang sama (${targetGradeLevels.join(', ')}) yang diperbolehkan.`,
           },
@@ -424,7 +481,7 @@ export async function POST(request: NextRequest) {
         addingImportedCount: 1,
       });
       if (importErr) {
-        return NextResponse.json({ error: importErr }, { status: 400 });
+        return jsonNoStore({ error: importErr }, { status: 400 });
       }
 
       // 2. Cek batas kuota & struktur tipe soal (opsi/pernyataan/pasangan/pengecoh)
@@ -436,7 +493,7 @@ export async function POST(request: NextRequest) {
         addingCount: 1,
       });
       if (structErr) {
-        return NextResponse.json(
+        return jsonNoStore(
           { error: `Impor dibatalkan (Butir #${i + 1}): ${structErr}` },
           { status: 400 }
         );
@@ -491,7 +548,7 @@ export async function POST(request: NextRequest) {
       summary: `Mengimpor ${clones.length} soal dari Bank Soal Induk (maks 50%/tipe)`,
     });
 
-    return NextResponse.json({ ok: true, importedCount: clones.length }, { status: 201 });
+    return jsonNoStore({ ok: true, importedCount: clones.length }, { status: 201 });
   } catch (err) {
     return apiErrorResponse(err, 'Gagal memproses Bank Soal Induk.', 500, 'POST /api/cbt/master-bank');
   }
@@ -506,21 +563,36 @@ export async function DELETE(request: NextRequest) {
   if (errorResponse || !session) return errorResponse!;
 
   const diag = diagnoseCbtSupabaseKey();
-  if (!diag.ok) return NextResponse.json({ error: diag.message }, { status: 503 });
+  if (!diag.ok) {
+    const canViewDiag = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
+    return jsonNoStore(
+      {
+        error: canViewDiag
+          ? diag.message
+          : 'Database CBT belum siap digunakan. Hubungi admin atau operator sekolah.',
+      },
+      { status: 503 }
+    );
+  }
 
   try {
     const { searchParams } = new URL(request.url);
-    const id = searchParams.get('id') || '';
-    if (!id) return NextResponse.json({ error: 'ID butir Bank Induk wajib disertakan.' }, { status: 400 });
+    const id = (searchParams.get('id') || '').trim();
+    if (!id) return jsonNoStore({ error: 'ID butir Bank Induk wajib disertakan.' }, { status: 400 });
+    if (!UUID_RE.test(id)) {
+      return jsonNoStore({ error: 'Format ID butir Bank Induk tidak valid.' }, { status: 400 });
+    }
 
     const cbtDb = createCbtSupabaseAdminClient();
     const { data: row } = await cbtDb
       .from('cbt_master_questions')
-      .select('id, subject_id, created_by')
+      .select('id, subject_id, created_by, is_active')
       .eq('id', id)
       .maybeSingle();
 
-    if (!row) return NextResponse.json({ error: 'Butir Bank Induk tidak ditemukan.' }, { status: 404 });
+    if (!row || row.is_active === false) {
+      return jsonNoStore({ error: 'Butir Bank Induk tidak ditemukan atau sudah diarsipkan.' }, { status: 404 });
+    }
 
     const isAdmin = hasAnyRole(session, PERMISSIONS.CBT_ADMIN_MANAGE);
     const taughtSubjects = session.teacherAssignments?.taughtSubjectIds || [];
@@ -529,7 +601,7 @@ export async function DELETE(request: NextRequest) {
       (row.created_by === session.userId && taughtSubjects.includes(String(row.subject_id || '')));
 
     if (!canDelete) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Hanya Admin/Waka atau pembuat soal asli yang masih aktif mengampu mapel ini yang dapat mengarsipkan butir Bank Induk.' },
         { status: 403 }
       );
@@ -543,7 +615,15 @@ export async function DELETE(request: NextRequest) {
       return apiErrorResponse(error, 'Gagal mengarsipkan butir Bank Induk.', 500, 'DELETE /api/cbt/master-bank');
     }
 
-    return NextResponse.json({ ok: true });
+    await logCbtAdminActivity(cbtDb, {
+      session,
+      action: 'DELETE_QUESTIONS',
+      targetType: 'cbt_master_questions',
+      targetId: id,
+      summary: 'Mengarsipkan 1 butir Bank Soal Induk',
+    });
+
+    return jsonNoStore({ ok: true });
   } catch (err) {
     return apiErrorResponse(err, 'Gagal mengarsipkan butir Bank Induk.', 500, 'DELETE /api/cbt/master-bank');
   }

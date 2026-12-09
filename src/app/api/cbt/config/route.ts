@@ -10,6 +10,20 @@ import {
 import { encryptCbtSecret, isCbtCryptoConfigured } from '@/lib/cbt/crypto';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import { parseOptionalIsoDate } from '@/lib/cbt/pengaturan-helpers';
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+};
+
+function jsonNoStore(body: unknown, status = 200): NextResponse {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
+
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
 
 const UpdateConfigSchema = z.object({
   app_title: z.string().trim().min(2).max(100),
@@ -33,14 +47,24 @@ const UpdateConfigSchema = z.object({
 
 export async function GET() {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_DASHBOARD_VIEW);
-  if (errorResponse || !session) return errorResponse!;
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
   const canEditConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json(
-      { ok: false, configured: false, canEditConfig, message: diag.message, config: null },
-      { status: 200 }
+    return jsonNoStore(
+      {
+        ok: false,
+        configured: false,
+        canEditConfig,
+        message: canEditConfig
+          ? diag.message
+          : 'Database CBT belum dikonfigurasi. Hubungi administrator.',
+        config: null,
+      },
+      200
     );
   }
 
@@ -59,7 +83,9 @@ export async function GET() {
     ]);
 
     if (error) {
-      return apiErrorResponse(error, 'Gagal memuat konfigurasi CBT.', 500, 'GET /api/cbt/config');
+      return withNoStore(
+        apiErrorResponse(error, 'Gagal memuat konfigurasi CBT.', 500, 'GET /api/cbt/config')
+      );
     }
 
     const activeYear = activeYearRes?.data as { id?: string; semester?: string } | null;
@@ -85,38 +111,74 @@ export async function GET() {
         }
       : null;
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       configured: true,
       canEditConfig,
-      crypto: isCbtCryptoConfigured(),
+      crypto: canEditConfig ? isCbtCryptoConfigured() : undefined,
       config: safeConfig,
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memuat konfigurasi CBT.', 500, 'GET /api/cbt/config');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal memuat konfigurasi CBT.', 500, 'GET /api/cbt/config')
+    );
   }
 }
 
 export async function PUT(request: NextRequest) {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_CONFIG_MANAGE);
-  if (errorResponse || !session) return errorResponse!;
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({ error: diag.message }, { status: 503 });
+    return jsonNoStore({ error: diag.message }, 503);
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonNoStore({ error: 'Payload JSON tidak valid.' }, 400);
   }
 
   try {
-    const body = await request.json();
     const parsed = UpdateConfigSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Data konfigurasi tidak valid.', details: parsed.error.flatten() },
-        { status: 400 }
+        400
       );
     }
 
     const v = parsed.data;
+    const parsedStart = parseOptionalIsoDate(v.question_input_start_at);
+    if (!parsedStart.valid) {
+      return jsonNoStore({ error: 'Format tanggal mulai input soal tidak valid.' }, 400);
+    }
+    const parsedEnd = parseOptionalIsoDate(v.question_input_end_at);
+    if (!parsedEnd.valid) {
+      return jsonNoStore({ error: 'Format tanggal batas akhir input soal tidak valid.' }, 400);
+    }
+    if (
+      parsedStart.iso &&
+      parsedEnd.iso &&
+      new Date(parsedEnd.iso).getTime() <= new Date(parsedStart.iso).getTime()
+    ) {
+      return jsonNoStore(
+        { error: 'Batas akhir input soal harus lebih lambat dari waktu mulai.' },
+        400
+      );
+    }
+
+    if (v.clear_ai_api_key && v.ai_api_key && v.ai_api_key.length > 0) {
+      return jsonNoStore(
+        { error: 'Tidak dapat menghapus sekaligus mengganti AI API Key dalam satu permintaan.' },
+        400
+      );
+    }
+
     const updatePayload: Record<string, unknown> = {
       id: 'default',
       app_title: v.app_title,
@@ -126,8 +188,8 @@ export async function PUT(request: NextRequest) {
       enable_essay_canvas: v.enable_essay_canvas,
       enable_portrait_lock: v.enable_portrait_lock,
       portrait_grace_seconds: v.portrait_grace_seconds,
-      question_input_start_at: v.question_input_start_at || null,
-      question_input_end_at: v.question_input_end_at || null,
+      question_input_start_at: parsedStart.iso,
+      question_input_end_at: parsedEnd.iso,
       enable_teacher_reminder: v.enable_teacher_reminder,
       auto_activate_exams: v.auto_activate_exams,
       auto_timeout_attempts: v.auto_timeout_attempts,
@@ -139,12 +201,21 @@ export async function PUT(request: NextRequest) {
     if (v.clear_ai_api_key) {
       updatePayload.ai_api_key_encrypted = null;
     } else if (v.ai_api_key && v.ai_api_key.length > 0) {
+      if (!isCbtCryptoConfigured().encryptionKeyOk) {
+        return jsonNoStore(
+          {
+            error:
+              'Kunci enkripsi CBT (CBT_CREDENTIAL_ENCRYPTION_KEY) belum dikonfigurasi di server.',
+          },
+          503
+        );
+      }
       updatePayload.ai_api_key_encrypted = encryptCbtSecret(v.ai_api_key);
     }
 
+    let resolvedActiveYearId: string | null = null;
+    let resolvedActiveSem: 'GANJIL' | 'GENAP' | null = null;
     if (v.allow_student_exam_card !== undefined) {
-      let activeYearId: string | null = null;
-      let activeSem: 'GANJIL' | 'GENAP' | null = null;
       if (isSupabaseAdminConfigured()) {
         const { data: ay } = await createSupabaseAdminClient()
           .from('academic_years')
@@ -153,14 +224,16 @@ export async function PUT(request: NextRequest) {
           .limit(1)
           .maybeSingle();
         if (ay?.id) {
-          activeYearId = ay.id as string;
-          activeSem =
+          resolvedActiveYearId = ay.id as string;
+          resolvedActiveSem =
             String(ay.semester || 'GANJIL').toUpperCase() === 'GENAP' ? 'GENAP' : 'GANJIL';
         }
       }
-      updatePayload.allow_student_exam_card = v.allow_student_exam_card;
-      updatePayload.exam_card_academic_year_id = activeYearId;
-      updatePayload.exam_card_semester = activeSem;
+      updatePayload.allow_student_exam_card = Boolean(
+        v.allow_student_exam_card && resolvedActiveYearId
+      );
+      updatePayload.exam_card_academic_year_id = resolvedActiveYearId;
+      updatePayload.exam_card_semester = resolvedActiveSem;
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
@@ -171,7 +244,9 @@ export async function PUT(request: NextRequest) {
       .single();
 
     if (error) {
-      return apiErrorResponse(error, 'Gagal menyimpan konfigurasi CBT.', 500, 'PUT /api/cbt/config');
+      return withNoStore(
+        apiErrorResponse(error, 'Gagal menyimpan konfigurasi CBT.', 500, 'PUT /api/cbt/config')
+      );
     }
 
     await logCbtAdminActivity(cbtDb, {
@@ -188,8 +263,14 @@ export async function PUT(request: NextRequest) {
       },
     });
 
-    return NextResponse.json({
+    const missingActiveYearWarning =
+      v.allow_student_exam_card && !resolvedActiveYearId
+        ? 'Akses kartu ujian siswa belum dapat diaktifkan karena belum ada Tahun Ajaran aktif.'
+        : undefined;
+
+    return jsonNoStore({
       ok: true,
+      warning: missingActiveYearWarning,
       config: {
         ...data,
         has_ai_api_key: Boolean(data.ai_api_key_encrypted),
@@ -197,6 +278,8 @@ export async function PUT(request: NextRequest) {
       },
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal menyimpan konfigurasi CBT.', 500, 'PUT /api/cbt/config');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal menyimpan konfigurasi CBT.', 500, 'PUT /api/cbt/config')
+    );
   }
 }

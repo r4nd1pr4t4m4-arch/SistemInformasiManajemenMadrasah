@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
+import { hasAnyRole } from '@/lib/auth/session';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import {
@@ -15,11 +16,25 @@ import {
   hashCbtPassword,
 } from '@/lib/cbt/crypto';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
+import { isValidUuid } from '@/lib/cbt/dashboard-helpers';
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+};
+
+function jsonNoStore(body: unknown, status = 200): NextResponse {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
+
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
 
 const GenerateBulkSchema = z.object({
   action: z.literal('GENERATE_BULK'),
   classroom_id: z.string().uuid().optional().nullable(),
-  student_ids: z.array(z.string().uuid()).optional(),
+  student_ids: z.array(z.string().uuid()).max(500).optional(),
   overwrite_existing: z.boolean().default(false),
 });
 
@@ -35,33 +50,33 @@ const UpsertOneSchema = z.object({
 
 const ResetPasswordSchema = z.object({
   action: z.literal('RESET_PASSWORD'),
-  student_ids: z.array(z.string().uuid()).min(1),
+  student_ids: z.array(z.string().uuid()).min(1).max(500),
 });
 
 const ToggleBlockSchema = z.object({
   action: z.literal('TOGGLE_BLOCK'),
-  student_ids: z.array(z.string().uuid()).min(1),
+  student_ids: z.array(z.string().uuid()).min(1).max(500),
   is_blocked: z.boolean(),
   block_reason: z.string().trim().max(250).optional().nullable(),
 });
 
 const ResetLoginSchema = z.object({
   action: z.literal('RESET_LOGIN'),
-  student_ids: z.array(z.string().uuid()).min(1),
+  student_ids: z.array(z.string().uuid()).min(1).max(500),
 });
 
 const LogPrintCardsSchema = z.object({
   action: z.literal('LOG_PRINT_CARDS'),
-  count: z.number().int().min(1),
-  classroom_name: z.string().optional().nullable(),
-  exam_period_name: z.string().optional().nullable(),
+  count: z.number().int().min(1).max(2000),
+  classroom_name: z.string().trim().max(120).optional().nullable(),
+  exam_period_name: z.string().trim().max(120).optional().nullable(),
 });
 
 const ToggleCardAccessSchema = z.object({
   action: z.literal('TOGGLE_CARD_ACCESS'),
   scope: z.enum(['GLOBAL', 'STUDENTS']),
   allow: z.boolean(),
-  student_ids: z.array(z.string().uuid()).optional(),
+  student_ids: z.array(z.string().uuid()).max(500).optional(),
 });
 
 const PostSchema = z.discriminatedUnion('action', [
@@ -75,15 +90,20 @@ const PostSchema = z.discriminatedUnion('action', [
 ]);
 
 export async function GET(request: NextRequest) {
-  const { errorResponse } = await requireApiRoles(PERMISSIONS.CBT_PESERTA_MANAGE);
-  if (errorResponse) return errorResponse;
+  const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_PESERTA_MANAGE);
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
+  const canManageConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({
+    return jsonNoStore({
       ok: false,
       configured: false,
-      message: diag.message,
+      message: canManageConfig
+        ? diag.message
+        : 'Layanan database CBT sedang dalam konfigurasi oleh Administrator.',
       allowStudentExamCard: false,
       participants: [],
       classrooms: [],
@@ -91,14 +111,21 @@ export async function GET(request: NextRequest) {
     });
   }
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Database utama SiM-M belum dikonfigurasi.' }, { status: 503 });
+    return jsonNoStore({ error: 'Database utama SiM-M belum dikonfigurasi.' }, 503);
   }
 
   try {
     const { searchParams } = new URL(request.url);
-    const classroomId = searchParams.get('classroom_id') || '';
-    const examPeriodId = searchParams.get('exam_period_id') || '';
+    const classroomId = (searchParams.get('classroom_id') || '').trim();
+    const examPeriodId = (searchParams.get('exam_period_id') || '').trim();
     const includePasswords = searchParams.get('include_passwords') === 'true';
+
+    if (classroomId && !isValidUuid(classroomId)) {
+      return jsonNoStore({ error: 'Parameter classroom_id tidak valid.' }, 400);
+    }
+    if (examPeriodId && !isValidUuid(examPeriodId)) {
+      return jsonNoStore({ error: 'Parameter exam_period_id tidak valid.' }, 400);
+    }
 
     const mainDb = createSupabaseAdminClient();
     const cbtDb = createCbtSupabaseAdminClient();
@@ -174,18 +201,25 @@ export async function GET(request: NextRequest) {
       ]);
 
     if (enrollErr) {
-      return apiErrorResponse(enrollErr, 'Gagal memuat daftar siswa DB-1.', 500, 'GET /api/cbt/participants');
+      return withNoStore(
+        apiErrorResponse(enrollErr, 'Gagal memuat daftar siswa DB-1.', 500, 'GET /api/cbt/participants')
+      );
     }
     if (accErr) {
-      return apiErrorResponse(accErr, 'Gagal memuat akun peserta CBT DB-3.', 500, 'GET /api/cbt/participants');
+      return withNoStore(
+        apiErrorResponse(accErr, 'Gagal memuat akun peserta CBT DB-3.', 500, 'GET /api/cbt/participants')
+      );
     }
 
     const roomByStudent = new Map<string, { roomName: string; seatNumber: string | null }>();
     if (examPeriodId) {
-      const { data: roomRows } = await mainDb
+      const { data: roomRows, error: examRoomErr } = await mainDb
         .from('exam_room_students')
         .select('student_id, seat_number, room:exam_rooms(room_name)')
         .eq('exam_period_id', examPeriodId);
+      if (examRoomErr) {
+        console.error('[GET /api/cbt/participants] Gagal memuat exam_room_students:', examRoomErr);
+      }
       for (const r of roomRows || []) {
         const roomObj = Array.isArray(r.room) ? r.room[0] : r.room;
         roomByStudent.set(r.student_id as string, {
@@ -262,7 +296,7 @@ export async function GET(request: NextRequest) {
       return String(a.full_name || '').localeCompare(String(b.full_name || ''), 'id');
     });
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       configured: true,
       activeYear: activeYear ?? null,
@@ -273,26 +307,47 @@ export async function GET(request: NextRequest) {
       participants,
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memuat data peserta CBT.', 500, 'GET /api/cbt/participants');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal memuat data peserta CBT.', 500, 'GET /api/cbt/participants')
+    );
   }
 }
 
 export async function POST(request: NextRequest) {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_PESERTA_MANAGE);
-  if (errorResponse || !session) return errorResponse!;
+  if (errorResponse || !session) {
+    return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
+  }
 
+  const canManageConfig = hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE);
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({ error: diag.message }, { status: 503 });
+    return jsonNoStore(
+      {
+        error: canManageConfig
+          ? diag.message
+          : 'Layanan database CBT sedang dalam konfigurasi oleh Administrator.',
+      },
+      503
+    );
+  }
+  if (!isSupabaseAdminConfigured()) {
+    return jsonNoStore({ error: 'Database utama SiM-M belum dikonfigurasi.' }, 503);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return jsonNoStore({ error: 'Format body JSON tidak valid.' }, 400);
   }
 
   try {
-    const body = await request.json();
-    const parsed = PostSchema.safeParse(body);
+    const parsed = PostSchema.safeParse(rawBody);
     if (!parsed.success) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Permintaan tidak valid.', details: parsed.error.flatten() },
-        { status: 400 }
+        400
       );
     }
 
@@ -316,11 +371,15 @@ export async function POST(request: NextRequest) {
     if (payload.action === 'GENERATE_BULK') {
       const activeTerm = await getActiveTerm();
       if (!activeTerm) {
-        return NextResponse.json(
+        return jsonNoStore(
           { error: 'Tahun pelajaran & semester aktif belum ditetapkan di database utama.' },
-          { status: 400 }
+          400
         );
       }
+
+      const uniqueStudentIds = payload.student_ids
+        ? Array.from(new Set(payload.student_ids))
+        : undefined;
 
       let enrollQuery = mainDb
         .from('student_enrollments')
@@ -332,8 +391,8 @@ export async function POST(request: NextRequest) {
       if (payload.classroom_id) {
         enrollQuery = enrollQuery.eq('classroom_id', payload.classroom_id);
       }
-      if (payload.student_ids && payload.student_ids.length > 0) {
-        enrollQuery = enrollQuery.in('student_id', payload.student_ids);
+      if (uniqueStudentIds && uniqueStudentIds.length > 0) {
+        enrollQuery = enrollQuery.in('student_id', uniqueStudentIds);
       }
 
       const [{ data: enrollments, error: enrollErr }, { data: existingAccounts }] = await Promise.all([
@@ -344,7 +403,9 @@ export async function POST(request: NextRequest) {
       ]);
 
       if (enrollErr) {
-        return apiErrorResponse(enrollErr, 'Gagal membaca data siswa.', 500, 'POST /api/cbt/participants');
+        return withNoStore(
+          apiErrorResponse(enrollErr, 'Gagal membaca data siswa.', 500, 'POST /api/cbt/participants')
+        );
       }
 
       const existingMap = new Map(
@@ -413,7 +474,7 @@ export async function POST(request: NextRequest) {
           skippedNoNisn.length > 0
             ? `0 akun dibuat. ${skippedNoNisn.length} siswa dilewati karena belum memiliki NISN.`
             : 'Semua siswa pada target sudah memiliki akun CBT aktif untuk semester ini.';
-        return NextResponse.json({
+        return jsonNoStore({
           ok: true,
           createdCount: 0,
           skippedNoNisn,
@@ -426,11 +487,13 @@ export async function POST(request: NextRequest) {
         .upsert(upsertRows, { onConflict: 'student_id' });
 
       if (upsertErr) {
-        return apiErrorResponse(
-          upsertErr,
-          'Gagal membuat akun CBT massal (pastikan setiap siswa memiliki NISN unik).',
-          500,
-          'POST /api/cbt/participants'
+        return withNoStore(
+          apiErrorResponse(
+            upsertErr,
+            'Gagal membuat akun CBT massal (pastikan setiap siswa memiliki NISN unik).',
+            500,
+            'POST /api/cbt/participants'
+          )
         );
       }
 
@@ -448,7 +511,7 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
         createdCount: upsertRows.length,
         skippedNoNisn,
@@ -462,9 +525,9 @@ export async function POST(request: NextRequest) {
     if (payload.action === 'UPSERT_ONE') {
       const activeTerm = await getActiveTerm();
       if (!activeTerm) {
-        return NextResponse.json(
+        return jsonNoStore(
           { error: 'Tahun pelajaran & semester aktif belum ditetapkan.' },
-          { status: 400 }
+          400
         );
       }
 
@@ -477,14 +540,18 @@ export async function POST(request: NextRequest) {
           .maybeSingle(),
       ]);
 
-      const lockedUsername = formatCbtUsernameFromNisn((studentRow?.nisn as string | null) ?? null);
+      if (!studentRow) {
+        return jsonNoStore({ error: 'Data siswa tidak ditemukan di database utama.' }, 404);
+      }
+
+      const lockedUsername = formatCbtUsernameFromNisn((studentRow.nisn as string | null) ?? null);
       if (!lockedUsername) {
-        return NextResponse.json(
+        return jsonNoStore(
           {
             error:
               'NISN siswa belum diisi di data induk siswa. Lengkapi NISN terlebih dahulu sebelum membuat/mengubah akun CBT.',
           },
-          { status: 400 }
+          400
         );
       }
 
@@ -519,6 +586,7 @@ export async function POST(request: NextRequest) {
       if (plainPwd) {
         rowData.password_hash = hashCbtPassword(plainPwd);
         rowData.password_encrypted = encryptCbtSecret(plainPwd);
+        rowData.active_session_token = null;
       }
 
       const { error } = await cbtDb
@@ -526,11 +594,13 @@ export async function POST(request: NextRequest) {
         .upsert(rowData, { onConflict: 'student_id' });
 
       if (error) {
-        return apiErrorResponse(
-          error,
-          'Gagal menyimpan akun CBT siswa (pastikan NISN siswa unik).',
-          400,
-          'POST /api/cbt/participants'
+        return withNoStore(
+          apiErrorResponse(
+            error,
+            'Gagal menyimpan akun CBT siswa (pastikan NISN siswa unik).',
+            400,
+            'POST /api/cbt/participants'
+          )
         );
       }
 
@@ -542,17 +612,47 @@ export async function POST(request: NextRequest) {
         summary: `Memperbarui akun CBT untuk username "${lockedUsername}"`,
       });
 
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
         message: `Akun peserta CBT (${lockedUsername}) berhasil disimpan.`,
       });
     }
 
     if (payload.action === 'RESET_PASSWORD') {
+      const activeTerm = await getActiveTerm();
+      if (!activeTerm) {
+        return jsonNoStore(
+          { error: 'Tahun pelajaran & semester aktif belum ditetapkan.' },
+          400
+        );
+      }
+
+      const uniqueStudentIds = Array.from(new Set(payload.student_ids));
+      const { data: matchingAccounts, error: matchErr } = await cbtDb
+        .from('cbt_student_accounts')
+        .select('student_id')
+        .in('student_id', uniqueStudentIds)
+        .eq('academic_year_id', activeTerm.id)
+        .eq('semester', activeTerm.semester);
+
+      if (matchErr) {
+        return withNoStore(
+          apiErrorResponse(matchErr, 'Gagal memeriksa akun peserta CBT.', 500, 'POST /api/cbt/participants (RESET_PASSWORD)')
+        );
+      }
+
+      if (!matchingAccounts || matchingAccounts.length === 0) {
+        return jsonNoStore(
+          { error: 'Tidak ada akun CBT aktif semester ini yang dapat direset pada pilihan siswa.' },
+          400
+        );
+      }
+
       let updated = 0;
-      for (const sid of payload.student_ids) {
+      for (const acc of matchingAccounts) {
+        const sid = acc.student_id as string;
         const newPwd = generateCbtPassword10();
-        const { error } = await cbtDb
+        const { data: updatedRows, error } = await cbtDb
           .from('cbt_student_accounts')
           .update({
             password_hash: hashCbtPassword(newPwd),
@@ -560,8 +660,11 @@ export async function POST(request: NextRequest) {
             active_session_token: null,
             updated_by: session.userId,
           })
-          .eq('student_id', sid);
-        if (!error) updated += 1;
+          .eq('student_id', sid)
+          .select('student_id');
+        if (!error && updatedRows && updatedRows.length > 0) {
+          updated += updatedRows.length;
+        }
       }
 
       await logCbtAdminActivity(cbtDb, {
@@ -572,7 +675,7 @@ export async function POST(request: NextRequest) {
         metadata: { count: updated },
       });
 
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
         updatedCount: updated,
         message: `Password ${updated} peserta berhasil direset dengan format 10 karakter.`,
@@ -582,29 +685,34 @@ export async function POST(request: NextRequest) {
     if (payload.action === 'TOGGLE_CARD_ACCESS') {
       const activeTerm = await getActiveTerm();
       if (!activeTerm) {
-        return NextResponse.json(
+        return jsonNoStore(
           { error: 'Tahun pelajaran & semester aktif belum ditetapkan.' },
-          { status: 400 }
+          400
         );
       }
 
       if (payload.scope === 'GLOBAL') {
         const { error } = await cbtDb
           .from('cbt_config')
-          .update({
-            allow_student_exam_card: payload.allow,
-            exam_card_academic_year_id: activeTerm.id,
-            exam_card_semester: activeTerm.semester,
-            updated_by: session.userId,
-          })
-          .eq('id', 'default');
+          .upsert(
+            {
+              id: 'default',
+              allow_student_exam_card: payload.allow,
+              exam_card_academic_year_id: activeTerm.id,
+              exam_card_semester: activeTerm.semester,
+              updated_by: session.userId,
+            },
+            { onConflict: 'id' }
+          );
 
         if (error) {
-          return apiErrorResponse(
-            error,
-            'Gagal memperbarui izin global kartu ujian.',
-            500,
-            'POST /api/cbt/participants (TOGGLE_CARD_ACCESS GLOBAL)'
+          return withNoStore(
+            apiErrorResponse(
+              error,
+              'Gagal memperbarui izin global kartu ujian.',
+              500,
+              'POST /api/cbt/participants (TOGGLE_CARD_ACCESS GLOBAL)'
+            )
           );
         }
 
@@ -616,18 +724,18 @@ export async function POST(request: NextRequest) {
           summary: `${payload.allow ? 'Membuka' : 'Menutup'} akses lihat kartu ujian peserta secara global (${activeTerm.name} ${activeTerm.semester})`,
         });
 
-        return NextResponse.json({
+        return jsonNoStore({
           ok: true,
           message: `Akses global lihat kartu ujian peserta berhasil ${payload.allow ? 'dibuka' : 'ditutup'}.`,
         });
       }
 
-      const studentIds = payload.student_ids || [];
+      const studentIds = Array.from(new Set(payload.student_ids || []));
       if (studentIds.length === 0) {
-        return NextResponse.json({ error: 'Pilih minimal 1 peserta.' }, { status: 400 });
+        return jsonNoStore({ error: 'Pilih minimal 1 peserta.' }, 400);
       }
 
-      const { error } = await cbtDb
+      const { data: updatedRows, error } = await cbtDb
         .from('cbt_student_accounts')
         .update({
           can_view_exam_card: payload.allow,
@@ -635,14 +743,25 @@ export async function POST(request: NextRequest) {
         })
         .in('student_id', studentIds)
         .eq('academic_year_id', activeTerm.id)
-        .eq('semester', activeTerm.semester);
+        .eq('semester', activeTerm.semester)
+        .select('student_id');
 
       if (error) {
-        return apiErrorResponse(
-          error,
-          'Gagal memperbarui izin lihat kartu ujian per siswa.',
-          500,
-          'POST /api/cbt/participants (TOGGLE_CARD_ACCESS STUDENTS)'
+        return withNoStore(
+          apiErrorResponse(
+            error,
+            'Gagal memperbarui izin lihat kartu ujian per siswa.',
+            500,
+            'POST /api/cbt/participants (TOGGLE_CARD_ACCESS STUDENTS)'
+          )
+        );
+      }
+
+      const updatedCount = updatedRows?.length ?? 0;
+      if (updatedCount === 0) {
+        return jsonNoStore(
+          { error: 'Tidak ada akun CBT aktif semester ini pada pilihan siswa tersebut.' },
+          400
         );
       }
 
@@ -650,66 +769,97 @@ export async function POST(request: NextRequest) {
         session,
         action: 'TOGGLE_EXAM_CARD_STUDENTS',
         targetType: 'cbt_student_accounts',
-        summary: `${payload.allow ? 'Membuka' : 'Menutup'} akses lihat kartu ujian untuk ${studentIds.length} peserta`,
+        summary: `${payload.allow ? 'Membuka' : 'Menutup'} akses lihat kartu ujian untuk ${updatedCount} peserta`,
       });
 
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
-        message: `Akses lihat kartu ujian untuk ${studentIds.length} peserta berhasil ${payload.allow ? 'dibuka' : 'ditutup'}.`,
+        updatedCount,
+        message: `Akses lihat kartu ujian untuk ${updatedCount} peserta berhasil ${payload.allow ? 'dibuka' : 'ditutup'}.`,
       });
     }
 
     if (payload.action === 'TOGGLE_BLOCK') {
-      const { error } = await cbtDb
+      const uniqueStudentIds = Array.from(new Set(payload.student_ids));
+      const updatePayload: Record<string, unknown> = {
+        is_blocked: payload.is_blocked,
+        block_reason: payload.is_blocked ? payload.block_reason || 'Diblokir oleh operator' : null,
+        updated_by: session.userId,
+      };
+      if (payload.is_blocked) {
+        updatePayload.active_session_token = null;
+      }
+
+      const { data: updatedRows, error } = await cbtDb
         .from('cbt_student_accounts')
-        .update({
-          is_blocked: payload.is_blocked,
-          block_reason: payload.is_blocked ? payload.block_reason || 'Diblokir oleh operator' : null,
-          active_session_token: payload.is_blocked ? null : undefined,
-          updated_by: session.userId,
-        })
-        .in('student_id', payload.student_ids);
+        .update(updatePayload)
+        .in('student_id', uniqueStudentIds)
+        .select('student_id');
 
       if (error) {
-        return apiErrorResponse(error, 'Gagal memperbarui status blokir.', 500, 'POST /api/cbt/participants');
+        return withNoStore(
+          apiErrorResponse(error, 'Gagal memperbarui status blokir.', 500, 'POST /api/cbt/participants')
+        );
+      }
+
+      const updatedCount = updatedRows?.length ?? 0;
+      if (updatedCount === 0) {
+        return jsonNoStore(
+          { error: 'Tidak ada akun CBT yang cocok untuk diperbarui status blokirnya.' },
+          400
+        );
       }
 
       await logCbtAdminActivity(cbtDb, {
         session,
         action: payload.is_blocked ? 'BLOCK_ACCOUNTS' : 'UNBLOCK_ACCOUNTS',
         targetType: 'cbt_student_accounts',
-        summary: `${payload.is_blocked ? 'Memblokir' : 'Membuka blokir'} ${payload.student_ids.length} akun peserta CBT`,
+        summary: `${payload.is_blocked ? 'Memblokir' : 'Membuka blokir'} ${updatedCount} akun peserta CBT`,
       });
 
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
-        message: `${payload.student_ids.length} akun peserta berhasil ${payload.is_blocked ? 'diblokir' : 'diaktifkan kembali'}.`,
+        updatedCount,
+        message: `${updatedCount} akun peserta berhasil ${payload.is_blocked ? 'diblokir' : 'diaktifkan kembali'}.`,
       });
     }
 
     if (payload.action === 'RESET_LOGIN') {
-      const { error } = await cbtDb
+      const uniqueStudentIds = Array.from(new Set(payload.student_ids));
+      const { data: updatedRows, error } = await cbtDb
         .from('cbt_student_accounts')
         .update({
           active_session_token: null,
           updated_by: session.userId,
         })
-        .in('student_id', payload.student_ids);
+        .in('student_id', uniqueStudentIds)
+        .select('student_id');
 
       if (error) {
-        return apiErrorResponse(error, 'Gagal mereset sesi login peserta.', 500, 'POST /api/cbt/participants');
+        return withNoStore(
+          apiErrorResponse(error, 'Gagal mereset sesi login peserta.', 500, 'POST /api/cbt/participants')
+        );
+      }
+
+      const updatedCount = updatedRows?.length ?? 0;
+      if (updatedCount === 0) {
+        return jsonNoStore(
+          { error: 'Tidak ada akun CBT yang cocok untuk direset sesi loginnya.' },
+          400
+        );
       }
 
       await logCbtAdminActivity(cbtDb, {
         session,
         action: 'RESET_LOGIN',
         targetType: 'cbt_student_accounts',
-        summary: `Reset sesi login (Single-Session Lock) untuk ${payload.student_ids.length} peserta CBT`,
+        summary: `Reset sesi login (Single-Session Lock) untuk ${updatedCount} peserta CBT`,
       });
 
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
-        message: `Sesi login ${payload.student_ids.length} peserta berhasil direset.`,
+        updatedCount,
+        message: `Sesi login ${updatedCount} peserta berhasil direset.`,
       });
     }
 
@@ -720,11 +870,13 @@ export async function POST(request: NextRequest) {
         targetType: 'cbt_student_accounts',
         summary: `Mencetak ${payload.count} Kartu Peserta Ujian CBT${payload.classroom_name ? ` (Kelas ${payload.classroom_name})` : ''}${payload.exam_period_name ? ` — ${payload.exam_period_name}` : ''}`,
       });
-      return NextResponse.json({ ok: true });
+      return jsonNoStore({ ok: true });
     }
 
-    return NextResponse.json({ error: 'Aksi tidak dikenal.' }, { status: 400 });
+    return jsonNoStore({ error: 'Aksi tidak dikenal.' }, 400);
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memproses data peserta CBT.', 500, 'POST /api/cbt/participants');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal memproses data peserta CBT.', 500, 'POST /api/cbt/participants')
+    );
   }
 }

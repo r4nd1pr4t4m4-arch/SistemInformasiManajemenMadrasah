@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import {
   Activity,
@@ -11,13 +11,14 @@ import {
   CalendarRange,
   Check,
   CheckCircle2,
-  Clock,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Eye,
   FileSpreadsheet,
   KeyRound,
   Layers,
-  Loader2,
+  LogIn,
   Pencil,
   Play,
   Plus,
@@ -30,8 +31,6 @@ import {
 } from 'lucide-react';
 import {
   CBT_EXAM_CATEGORY_LABELS,
-  CBT_QUESTION_TYPE_LABELS,
-  CBT_QUESTION_TYPE_ORDER,
   type CbtExamCategory,
   type CbtExamStatus,
   type CbtQuestionType,
@@ -42,18 +41,31 @@ import {
 } from '@/lib/cbt/types';
 import {
   calculatePerTypeTotalDurationMinutes,
-  CBT_MAX_DURATION_MINUTES,
-  CBT_MIN_DURATION_MINUTES,
   DEFAULT_CBT_TYPE_QUOTAS,
   normalizeCbtTypeQuotas,
   type ExamQuotaCompletenessResult,
 } from '@/lib/domain/cbt';
+import { PERMISSIONS } from '@/lib/auth/rbac';
+import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
+import { NoSearchResultState, PermissionDeniedState } from '@/components/ui/state-views';
+import { getCbtExamStatusMeta } from '@/lib/cbt/dashboard-helpers';
+import {
+  matchesExamStatusFilter,
+  validateExamItemFormInput,
+  validateRemedialFormInput,
+  validateScheduleFormInput,
+} from '@/lib/cbt/exams-helpers';
+import {
+  ExamItemFormModal,
+  RemedialFormModal,
+  ScheduleFormModal,
+  UjianConfirmModal,
+} from '@/components/portal/cbt/ujian-modals';
 
 interface ScheduleRow {
   id: string;
   name: string;
   category: CbtExamCategory;
-  academic_year_id: string;
   academic_year_name: string;
   semester: CbtSemester;
   start_date: string;
@@ -61,28 +73,21 @@ interface ScheduleRow {
   exam_period_id: string | null;
   exam_period_name?: string | null;
   parent_schedule_id?: string | null;
-  remedial_mode?: CbtRemedialMode | null;
   exam_count?: number;
   active_count?: number;
   draft_count?: number;
-  closed_count?: number;
   grade_levels?: string[];
 }
 
 interface ExamRow {
   id: string;
   schedule_id: string | null;
-  schedule_name?: string | null;
   grade_level: string | null;
   title: string;
-  category: CbtExamCategory;
-  exam_period_id: string | null;
-  exam_period_name?: string | null;
   subject_id: string;
   subject_name?: string;
   classroom_ids: string[];
   classroom_names?: string[];
-  theme_color: string;
   start_at: string;
   end_at: string;
   timing_mode?: CbtTimingMode;
@@ -116,22 +121,60 @@ interface SubjectOpt {
   id: string;
   name: string;
 }
+
 interface ClassroomOpt {
   id: string;
   name: string;
   grade_level: string;
 }
+
 interface PeriodOpt {
   id: string;
   name: string;
-  start_date: string;
-  end_date: string;
 }
+
 interface ActiveYearMeta {
   id: string;
   name: string;
   semester: CbtSemester;
 }
+
+type ConfirmDialogState =
+  | {
+      kind: 'DELETE_SCHEDULE';
+      schedule: ScheduleRow;
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'danger';
+    }
+  | {
+      kind: 'DELETE_EXAM';
+      exam: ExamRow;
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'danger';
+    }
+  | {
+      kind: 'CLOSE_EXAM';
+      exam: ExamRow;
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'danger';
+    }
+  | {
+      kind: 'REGENERATE_PIN';
+      exam: ExamRow;
+      title: string;
+      description: string;
+      confirmLabel: string;
+      tone: 'primary';
+    };
+
+const SCHEDULES_PER_PAGE = 12;
+const EXAMS_PER_PAGE = 20;
 
 function toLocalInput(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -154,11 +197,88 @@ function addDaysToYmd(ymd: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function formatExamWindowWib(startIso: string, endIso: string): string {
+  const s = new Date(startIso);
+  const e = new Date(endIso);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return '—';
+  const startStr = s.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Jakarta',
+  });
+  const endStr = e.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Jakarta',
+  });
+  return `${startStr} – ${endStr} WIB`;
+}
+
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
+  try {
+    const text = await res.text();
+    if (!text) return {};
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Lanjut ke fallback textarea
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '0';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export default function CbtExamsPage() {
+  const {
+    user: sessionUser,
+    roles,
+    loading: sessionLoading,
+    hasPermission,
+  } = usePortalSession();
+
+  const canViewPage =
+    !sessionLoading && Boolean(sessionUser) && hasPermission(PERMISSIONS.CBT_TEACHER_MANAGE);
+  const clientCanAdmin =
+    !sessionLoading && Boolean(sessionUser) && hasPermission(PERMISSIONS.CBT_ADMIN_MANAGE);
+
   const [loading, setLoading] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [serverIsAdmin, setServerIsAdmin] = useState(false);
+  const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
+  const [authError, setAuthError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const canManageAdmin = canViewPage && clientCanAdmin && serverIsAdmin;
 
   const [activeYear, setActiveYear] = useState<ActiveYearMeta | null>(null);
   const [schedules, setSchedules] = useState<ScheduleRow[]>([]);
@@ -168,14 +288,16 @@ export default function CbtExamsPage() {
   const [gradeLevels, setGradeLevels] = useState<string[]>([]);
   const [examPeriods, setExamPeriods] = useState<PeriodOpt[]>([]);
 
-  // Level navigation (Level 1 = list jadwal induk, Level 2 = detail mapel per tingkat kelas)
+  // Level navigation & pagination
   const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null);
   const [scheduleSearch, setScheduleSearch] = useState('');
+  const [schedulePage, setSchedulePage] = useState(1);
 
-  // Level 2 filters
+  // Level 2 filters & pagination
   const [gradeFilter, setGradeFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | CbtExamStatus>('ALL');
   const [search, setSearch] = useState('');
+  const [examPage, setExamPage] = useState(1);
   const [copiedPinId, setCopiedPinId] = useState<string | null>(null);
 
   // Modal Level 1: Create/Edit Jadwal Induk
@@ -186,6 +308,7 @@ export default function CbtExamsPage() {
   const [schedStartDate, setSchedStartDate] = useState('');
   const [schedEndDate, setSchedEndDate] = useState('');
   const [schedExamPeriodId, setSchedExamPeriodId] = useState('');
+  const [schedModalError, setSchedModalError] = useState<string | null>(null);
 
   // Modal Level 2: Create/Edit Mapel per Tingkat Kelas
   const [modalOpen, setModalOpen] = useState(false);
@@ -215,64 +338,239 @@ export default function CbtExamsPage() {
   const [showResult, setShowResult] = useState(true);
   const [showReviewAfterClosed, setShowReviewAfterClosed] = useState(false);
   const [status, setStatus] = useState<CbtExamStatus>('DRAFT');
+  const [examModalError, setExamModalError] = useState<string | null>(null);
 
   // Modal Susulan / Remedial 1-Klik
   const [remedialExam, setRemedialExam] = useState<ExamRow | null>(null);
   const [remedialMode, setRemedialMode] = useState<CbtRemedialMode>('BOTH');
   const [remedialStartAt, setRemedialStartAt] = useState('');
   const [remedialEndAt, setRemedialEndAt] = useState('');
+  const [remedialModalError, setRemedialModalError] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [schedRes, examRes] = await Promise.all([
-        fetch('/api/cbt/schedules', { cache: 'no-store' }),
-        fetch('/api/cbt/exams', { cache: 'no-store' }),
-      ]);
-      const schedJson = (await schedRes.json()) as {
-        configured?: boolean;
-        message?: string;
-        isAdmin?: boolean;
-        activeYear?: ActiveYearMeta | null;
-        schedules?: ScheduleRow[];
-      };
-      const examJson = (await examRes.json()) as {
-        configured?: boolean;
-        message?: string;
-        isAdmin?: boolean;
-        activeYear?: ActiveYearMeta | null;
-        exams?: ExamRow[];
-        subjects?: SubjectOpt[];
-        classrooms?: ClassroomOpt[];
-        gradeLevels?: string[];
-        examPeriods?: PeriodOpt[];
-      };
+  // Modal Konfirmasi Aksi
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
-      if (schedJson.configured === false || examJson.configured === false) {
-        setToast({
-          type: 'err',
-          text: schedJson.message || examJson.message || 'DB-3 CBT belum dikonfigurasi.',
-        });
-      }
-      setIsAdmin(Boolean(examJson.isAdmin ?? schedJson.isAdmin));
-      setActiveYear(examJson.activeYear ?? schedJson.activeYear ?? null);
-      setSchedules(schedJson.schedules || []);
-      setExams(examJson.exams || []);
-      setSubjects(examJson.subjects || []);
-      setClassrooms(examJson.classrooms || []);
-      setGradeLevels(examJson.gradeLevels || []);
-      setExamPeriods(examJson.examPeriods || []);
-    } finally {
-      setLoading(false);
-    }
+  // Refs
+  const abortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
+  const submittingRef = useRef(false);
+  const copyPinTimerRef = useRef<number | null>(null);
+
+  const closeSchedModal = useCallback(() => {
+    setSchedModalOpen(false);
+    setEditingSchedId(null);
+    setSchedName('');
+    setSchedExamPeriodId('');
+    setSchedModalError(null);
   }, []);
 
+  const closeExamModal = useCallback(() => {
+    setModalOpen(false);
+    setEditingId(null);
+    setExamModalError(null);
+  }, []);
+
+  const closeRemedialModal = useCallback(() => {
+    setRemedialExam(null);
+    setRemedialStartAt('');
+    setRemedialEndAt('');
+    setRemedialModalError(null);
+  }, []);
+
+  const closeAllModals = useCallback(() => {
+    closeSchedModal();
+    closeExamModal();
+    closeRemedialModal();
+    setConfirmDialog(null);
+  }, [closeSchedModal, closeExamModal, closeRemedialModal]);
+
+  const handleAuthFailure = useCallback(
+    (httpStatus: 401 | 403, message?: string) => {
+      if (httpStatus === 401) {
+        clearPortalSessionCache();
+        setAuthStatus('unauthenticated');
+        setAuthError(message || 'Sesi login Anda telah berakhir. Silakan masuk kembali.');
+      } else {
+        setAuthStatus('forbidden');
+        setAuthError(
+          message || 'Akses ditolak. Peran akun Anda tidak memiliki izin untuk halaman ini.'
+        );
+      }
+      setSchedules([]);
+      setExams([]);
+      closeAllModals();
+    },
+    [closeAllModals]
+  );
+
+  const loadData = useCallback(
+    async (isManual = false) => {
+      if (!canViewPage) return;
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const reqId = ++requestIdRef.current;
+
+      if (isManual || hasLoadedOnceRef.current) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+
+      try {
+        const [schedRes, examRes] = await Promise.all([
+          fetch('/api/cbt/schedules', { cache: 'no-store', signal: controller.signal }),
+          fetch('/api/cbt/exams', { cache: 'no-store', signal: controller.signal }),
+        ]);
+
+        const [schedParsed, examParsed] = await Promise.all([
+          parseJsonSafe(schedRes),
+          parseJsonSafe(examRes),
+        ]);
+
+        if (reqId !== requestIdRef.current) return;
+
+        if (schedRes.status === 401 || examRes.status === 401) {
+          const msg =
+            (typeof schedParsed?.error === 'string' && schedParsed.error) ||
+            (typeof examParsed?.error === 'string' && examParsed.error) ||
+            undefined;
+          handleAuthFailure(401, msg);
+          return;
+        }
+        if (schedRes.status === 403 || examRes.status === 403) {
+          const msg =
+            (typeof schedParsed?.error === 'string' && schedParsed.error) ||
+            (typeof examParsed?.error === 'string' && examParsed.error) ||
+            undefined;
+          handleAuthFailure(403, msg);
+          return;
+        }
+
+        if (!schedParsed || !examParsed) {
+          setToast({ type: 'err', text: 'Server mengembalikan respons tidak terduga.' });
+          return;
+        }
+
+        const schedJson = schedParsed as {
+          configured?: boolean;
+          message?: string;
+          error?: string;
+          isAdmin?: boolean;
+          activeYear?: ActiveYearMeta | null;
+          schedules?: ScheduleRow[];
+        };
+        const examJson = examParsed as {
+          configured?: boolean;
+          message?: string;
+          error?: string;
+          isAdmin?: boolean;
+          activeYear?: ActiveYearMeta | null;
+          exams?: ExamRow[];
+          subjects?: SubjectOpt[];
+          classrooms?: ClassroomOpt[];
+          gradeLevels?: string[];
+          examPeriods?: PeriodOpt[];
+        };
+
+        if (schedJson.configured === false || examJson.configured === false) {
+          setToast({
+            type: 'err',
+            text: schedJson.message || examJson.message || 'DB-3 CBT belum dikonfigurasi.',
+          });
+        } else if (!schedRes.ok || !examRes.ok) {
+          setToast({
+            type: 'err',
+            text: schedJson.error || examJson.error || 'Gagal memuat data jadwal ujian CBT.',
+          });
+          return;
+        }
+
+        hasLoadedOnceRef.current = true;
+        setHasLoadedOnce(true);
+        setAuthStatus('ok');
+        setAuthError(null);
+        setServerIsAdmin(Boolean(examJson.isAdmin ?? schedJson.isAdmin));
+        setActiveYear(examJson.activeYear ?? schedJson.activeYear ?? null);
+        setSchedules(schedJson.schedules || []);
+        setExams(examJson.exams || []);
+        setSubjects(examJson.subjects || []);
+        setClassrooms(examJson.classrooms || []);
+        setGradeLevels(examJson.gradeLevels || []);
+        setExamPeriods(examJson.examPeriods || []);
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        if (reqId !== requestIdRef.current) return;
+        setToast({
+          type: 'err',
+          text: 'Tidak dapat terhubung ke server untuk memuat jadwal ujian CBT.',
+        });
+      } finally {
+        if (reqId === requestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [canViewPage, handleAuthFailure]
+  );
+
   useEffect(() => {
+    if (sessionLoading) return;
+    if (!canViewPage) {
+      const id = window.setTimeout(() => {
+        setLoading(false);
+      }, 0);
+      return () => window.clearTimeout(id);
+    }
+
     const id = window.setTimeout(() => {
-      void loadData();
+      void loadData(false);
     }, 0);
-    return () => window.clearTimeout(id);
-  }, [loadData]);
+    return () => {
+      window.clearTimeout(id);
+      abortRef.current?.abort();
+    };
+  }, [sessionLoading, canViewPage, loadData]);
+
+  // Clear copy-pin timer on unmount
+  useEffect(() => {
+    return () => {
+      if (copyPinTimerRef.current !== null) {
+        window.clearTimeout(copyPinTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Global Escape handler for open modals
+  useEffect(() => {
+    if (!schedModalOpen && !modalOpen && !remedialExam && !confirmDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || busy) return;
+      if (confirmDialog) {
+        setConfirmDialog(null);
+      } else if (remedialExam) {
+        closeRemedialModal();
+      } else if (modalOpen) {
+        closeExamModal();
+      } else if (schedModalOpen) {
+        closeSchedModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    schedModalOpen,
+    modalOpen,
+    remedialExam,
+    confirmDialog,
+    busy,
+    closeSchedModal,
+    closeExamModal,
+    closeRemedialModal,
+  ]);
 
   const selectedSchedule = useMemo(
     () => schedules.find((s) => s.id === selectedScheduleId) || null,
@@ -290,21 +588,25 @@ export default function CbtExamsPage() {
     );
   }, [schedules, scheduleSearch]);
 
+  const totalSchedulePages = Math.max(1, Math.ceil(filteredSchedules.length / SCHEDULES_PER_PAGE));
+  const safeSchedulePage = Math.min(schedulePage, totalSchedulePages);
+  const paginatedSchedules = useMemo(() => {
+    const start = (safeSchedulePage - 1) * SCHEDULES_PER_PAGE;
+    return filteredSchedules.slice(start, start + SCHEDULES_PER_PAGE);
+  }, [filteredSchedules, safeSchedulePage]);
+
   const scheduleExams = useMemo(() => {
     if (!selectedScheduleId) return [];
     return exams.filter((e) => e.schedule_id === selectedScheduleId);
   }, [exams, selectedScheduleId]);
 
-  const legacyExams = useMemo(
-    () => exams.filter((e) => !e.schedule_id),
-    [exams]
-  );
+  const legacyExams = useMemo(() => exams.filter((e) => !e.schedule_id), [exams]);
 
   const filteredScheduleExams = useMemo(() => {
     const q = search.trim().toLowerCase();
     return scheduleExams.filter((e) => {
       if (gradeFilter !== 'ALL' && (e.grade_level || '') !== gradeFilter) return false;
-      if (statusFilter !== 'ALL' && e.status !== statusFilter) return false;
+      if (!matchesExamStatusFilter(e.status, statusFilter)) return false;
       if (!q) return true;
       return (
         e.title.toLowerCase().includes(q) ||
@@ -315,6 +617,13 @@ export default function CbtExamsPage() {
       );
     });
   }, [scheduleExams, gradeFilter, statusFilter, search]);
+
+  const totalExamPages = Math.max(1, Math.ceil(filteredScheduleExams.length / EXAMS_PER_PAGE));
+  const safeExamPage = Math.min(examPage, totalExamPages);
+  const paginatedScheduleExams = useMemo(() => {
+    const start = (safeExamPage - 1) * EXAMS_PER_PAGE;
+    return filteredScheduleExams.slice(start, start + EXAMS_PER_PAGE);
+  }, [filteredScheduleExams, safeExamPage]);
 
   const counts = useMemo(
     () => ({
@@ -338,6 +647,8 @@ export default function CbtExamsPage() {
 
   // --- Level 1 Handlers ---
   function openCreateScheduleModal() {
+    if (!canManageAdmin || busy) return;
+    closeAllModals();
     setEditingSchedId(null);
     setSchedName('');
     setSchedCategory('PAS_SAS');
@@ -345,23 +656,42 @@ export default function CbtExamsPage() {
     setSchedStartDate(today);
     setSchedEndDate(addDaysToYmd(today, 7));
     setSchedExamPeriodId('');
+    setSchedModalError(null);
     setSchedModalOpen(true);
   }
 
   function openEditScheduleModal(sc: ScheduleRow) {
+    if (!canManageAdmin || busy) return;
+    closeAllModals();
     setEditingSchedId(sc.id);
     setSchedName(sc.name);
     setSchedCategory(sc.category);
     setSchedStartDate(sc.start_date);
     setSchedEndDate(sc.end_date);
     setSchedExamPeriodId(sc.exam_period_id || '');
+    setSchedModalError(null);
     setSchedModalOpen(true);
   }
 
   async function handleSaveSchedule(e: FormEvent) {
     e.preventDefault();
+    if (!canManageAdmin || submittingRef.current) return;
+
+    const validationErr = validateScheduleFormInput({
+      name: schedName,
+      startDate: schedStartDate,
+      endDate: schedEndDate,
+    });
+    if (validationErr) {
+      setSchedModalError(validationErr);
+      return;
+    }
+
+    submittingRef.current = true;
     setBusy(true);
+    setSchedModalError(null);
     setToast(null);
+
     try {
       const res = await fetch('/api/cbt/schedules', {
         method: editingSchedId ? 'PUT' : 'POST',
@@ -375,55 +705,47 @@ export default function CbtExamsPage() {
           exam_period_id: schedExamPeriodId || null,
         }),
       });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        schedule?: ScheduleRow;
-      };
+
+      const parsed = await parseJsonSafe(res);
+      if (res.status === 401 || res.status === 403) {
+        handleAuthFailure(
+          res.status,
+          typeof parsed?.error === 'string' ? parsed.error : undefined
+        );
+        return;
+      }
+
+      if (!parsed) {
+        setSchedModalError(`Server mengembalikan respons tidak terduga (HTTP ${res.status}).`);
+        return;
+      }
+
+      const json = parsed as { error?: string; schedule?: ScheduleRow };
       if (!res.ok) {
-        setToast({ type: 'err', text: json.error || 'Gagal menyimpan jadwal ujian induk.' });
+        setSchedModalError(json.error || 'Gagal menyimpan jadwal ujian induk.');
       } else {
-        setSchedModalOpen(false);
+        const createdId = !editingSchedId ? json.schedule?.id : undefined;
+        const wasEdit = Boolean(editingSchedId);
+        closeSchedModal();
         setToast({
           type: 'ok',
-          text: editingSchedId
+          text: wasEdit
             ? 'Jadwal ujian induk berhasil diperbarui.'
             : 'Jadwal ujian induk berhasil dibuat. Silakan tambahkan mata pelajaran per tingkat kelas.',
         });
-        await loadData();
-        if (!editingSchedId && json.schedule?.id) {
-          setSelectedScheduleId(json.schedule.id);
+        await loadData(true);
+        if (createdId) {
+          setSelectedScheduleId(createdId);
           setGradeFilter('ALL');
+          setStatusFilter('ALL');
+          setSearch('');
+          setExamPage(1);
         }
       }
+    } catch {
+      setSchedModalError('Gagal terhubung ke server saat menyimpan jadwal induk.');
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleDeleteSchedule(sc: ScheduleRow) {
-    if (
-      !window.confirm(
-        `Hapus jadwal ujian induk "${sc.name}" beserta seluruh item mapel di dalamnya?`
-      )
-    ) {
-      return;
-    }
-    setBusy(true);
-    setToast(null);
-    try {
-      const res = await fetch(`/api/cbt/schedules?id=${encodeURIComponent(sc.id)}`, {
-        method: 'DELETE',
-      });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setToast({ type: 'err', text: json.error || 'Gagal menghapus jadwal induk.' });
-      } else {
-        setToast({ type: 'ok', text: `Jadwal induk "${sc.name}" berhasil dihapus.` });
-        if (selectedScheduleId === sc.id) setSelectedScheduleId(null);
-        await loadData();
-      }
-    } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   }
@@ -446,6 +768,8 @@ export default function CbtExamsPage() {
   }
 
   function openCreateItemModal(targetSched: ScheduleRow) {
+    if (!canManageAdmin || busy) return;
+    closeAllModals();
     setEditingId(null);
     setItemScheduleId(targetSched.id);
     const initSubj = subjects[0]?.id || '';
@@ -482,10 +806,13 @@ export default function CbtExamsPage() {
     setShowResult(true);
     setShowReviewAfterClosed(false);
     setStatus('DRAFT');
+    setExamModalError(null);
     setModalOpen(true);
   }
 
   function openEditModal(exam: ExamRow) {
+    if (!canManageAdmin || busy) return;
+    closeAllModals();
     setEditingId(exam.id);
     setItemScheduleId(exam.schedule_id || selectedScheduleId || '');
     setGradeLevel(exam.grade_level || '');
@@ -512,6 +839,7 @@ export default function CbtExamsPage() {
     setShowResult(Boolean(exam.show_result_to_student));
     setShowReviewAfterClosed(Boolean(exam.show_review_after_closed));
     setStatus(exam.status);
+    setExamModalError(null);
     setModalOpen(true);
   }
 
@@ -534,32 +862,42 @@ export default function CbtExamsPage() {
     );
   }
 
+  const activeScheduleObj = schedules.find((s) => s.id === itemScheduleId) || selectedSchedule;
+
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!itemScheduleId) {
-      setToast({ type: 'err', text: 'Jadwal ujian induk wajib dipilih.' });
-      return;
-    }
-    if (!gradeLevel) {
-      setToast({ type: 'err', text: 'Pilih tingkat kelas terlebih dahulu.' });
-      return;
-    }
-    if (selectedClassrooms.length === 0) {
-      setToast({ type: 'err', text: 'Pilih minimal 1 rombel peserta ujian.' });
-      return;
-    }
-    if (timingMode === 'PER_TYPE' && (perTypeTotalDuration < 2 || perTypeTotalDuration > 360)) {
-      setToast({
-        type: 'err',
-        text: `Total durasi per tipe (${perTypeTotalDuration} menit) harus di antara 2 sampai 360 menit.`,
-      });
+    if (!canManageAdmin || submittingRef.current) return;
+
+    const normalizedQuotas = normalizeCbtTypeQuotas(typeQuotas);
+    const validationErr = validateExamItemFormInput({
+      scheduleId: itemScheduleId,
+      scheduleStartDate: activeScheduleObj?.start_date,
+      scheduleEndDate: activeScheduleObj?.end_date,
+      subjectId,
+      gradeLevel,
+      title,
+      classroomIds: selectedClassrooms,
+      startAt,
+      endAt,
+      timingMode,
+      durationMinutes: Number(durationMinutes),
+      maxViolations: Number(maxViolations),
+      typeQuotas: normalizedQuotas,
+      isEditing: Boolean(editingId),
+      status,
+    });
+
+    if (validationErr) {
+      setExamModalError(validationErr);
       return;
     }
 
+    submittingRef.current = true;
     setBusy(true);
+    setExamModalError(null);
     setToast(null);
+
     try {
-      const normalizedQuotas = normalizeCbtTypeQuotas(typeQuotas);
       const effectiveDuration =
         timingMode === 'PER_TYPE'
           ? calculatePerTypeTotalDurationMinutes(normalizedQuotas)
@@ -572,7 +910,7 @@ export default function CbtExamsPage() {
           id: editingId || undefined,
           schedule_id: itemScheduleId,
           grade_level: gradeLevel,
-          title,
+          title: title.trim(),
           subject_id: subjectId,
           classroom_ids: selectedClassrooms,
           start_at: new Date(startAt).toISOString(),
@@ -600,20 +938,39 @@ export default function CbtExamsPage() {
           status,
         }),
       });
-      const json = (await res.json()) as { error?: string };
+
+      const parsed = await parseJsonSafe(res);
+      if (res.status === 401 || res.status === 403) {
+        handleAuthFailure(
+          res.status,
+          typeof parsed?.error === 'string' ? parsed.error : undefined
+        );
+        return;
+      }
+
+      if (!parsed) {
+        setExamModalError(`Server mengembalikan respons tidak terduga (HTTP ${res.status}).`);
+        return;
+      }
+
+      const json = parsed as { error?: string };
       if (!res.ok) {
-        setToast({ type: 'err', text: json.error || 'Gagal menyimpan jadwal ujian.' });
+        setExamModalError(json.error || 'Gagal menyimpan jadwal ujian.');
       } else {
-        setModalOpen(false);
+        const wasEdit = Boolean(editingId);
+        closeExamModal();
         setToast({
           type: 'ok',
-          text: editingId
+          text: wasEdit
             ? 'Jadwal mapel berhasil diperbarui.'
             : 'Mata pelajaran berhasil ditambahkan ke jadwal ujian.',
         });
-        await loadData();
+        await loadData(true);
       }
+    } catch {
+      setExamModalError('Gagal terhubung ke server saat menyimpan item ujian.');
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   }
@@ -622,7 +979,9 @@ export default function CbtExamsPage() {
     id: string,
     action: 'TOGGLE_STATUS' | 'REGENERATE_PIN',
     nextStatus?: CbtExamStatus
-  ) {
+  ): Promise<boolean> {
+    if (!canManageAdmin || submittingRef.current) return false;
+    submittingRef.current = true;
     setBusy(true);
     setToast(null);
     try {
@@ -631,53 +990,68 @@ export default function CbtExamsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, action, status: nextStatus }),
       });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setToast({ type: 'err', text: json.error || 'Gagal memproses aksi.' });
-      } else {
-        setToast({ type: 'ok', text: 'Jadwal ujian berhasil diperbarui.' });
-        await loadData();
+      const parsed = await parseJsonSafe(res);
+      if (res.status === 401 || res.status === 403) {
+        handleAuthFailure(
+          res.status,
+          typeof parsed?.error === 'string' ? parsed.error : undefined
+        );
+        return false;
       }
+      const json = (parsed || {}) as { error?: string };
+      if (!res.ok) {
+        setToast({ type: 'err', text: json.error || 'Gagal memproses aksi jadwal ujian.' });
+        return false;
+      }
+      setToast({
+        type: 'ok',
+        text:
+          action === 'REGENERATE_PIN'
+            ? 'PIN sesi ujian berhasil diperbarui.'
+            : 'Status jadwal ujian berhasil diperbarui.',
+      });
+      await loadData(true);
+      return true;
+    } catch {
+      setToast({ type: 'err', text: 'Gagal terhubung ke server.' });
+      return false;
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   }
 
   function openRemedialModal(ex: ExamRow) {
+    if (!canManageAdmin || busy) return;
+    closeAllModals();
     setRemedialExam(ex);
     setRemedialMode('BOTH');
     const baseDate = selectedSchedule?.end_date || toLocalInput(ex.end_at).slice(0, 10);
     const nextDay = addDaysToYmd(baseDate, 1);
     setRemedialStartAt(`${nextDay}T07:30`);
     setRemedialEndAt(`${nextDay}T09:30`);
+    setRemedialModalError(null);
   }
 
-  async function handleCreateRemedial() {
-    if (!remedialExam) return;
-    if (!remedialStartAt || !remedialEndAt) {
-      setToast({ type: 'err', text: 'Waktu mulai dan batas akhir masuk susulan wajib diisi.' });
-      return;
-    }
-    const startDateObj = new Date(remedialStartAt);
-    const endDateObj = new Date(remedialEndAt);
-    if (Number.isNaN(startDateObj.getTime()) || Number.isNaN(endDateObj.getTime())) {
-      setToast({ type: 'err', text: 'Format tanggal/waktu susulan tidak valid.' });
-      return;
-    }
-    if (endDateObj.getTime() <= startDateObj.getTime()) {
-      setToast({ type: 'err', text: 'Batas akhir masuk harus lebih besar dari waktu mulai susulan.' });
-      return;
-    }
-    if (selectedSchedule && remedialStartAt.slice(0, 10) < selectedSchedule.end_date) {
-      setToast({
-        type: 'err',
-        text: `Tanggal mulai susulan tidak boleh sebelum hari terakhir jadwal induk asal (${selectedSchedule.end_date}).`,
-      });
+  async function handleCreateRemedial(e: FormEvent) {
+    e.preventDefault();
+    if (!canManageAdmin || !remedialExam || submittingRef.current) return;
+
+    const validationErr = validateRemedialFormInput({
+      startAt: remedialStartAt,
+      endAt: remedialEndAt,
+      parentEndDate: selectedSchedule?.end_date,
+    });
+    if (validationErr) {
+      setRemedialModalError(validationErr);
       return;
     }
 
+    submittingRef.current = true;
     setBusy(true);
+    setRemedialModalError(null);
     setToast(null);
+
     try {
       const res = await fetch('/api/cbt/exams', {
         method: 'PUT',
@@ -686,66 +1060,264 @@ export default function CbtExamsPage() {
           id: remedialExam.id,
           action: 'CREATE_REMEDIAL',
           remedial_mode: remedialMode,
-          start_at: startDateObj.toISOString(),
-          end_at: endDateObj.toISOString(),
+          start_at: new Date(remedialStartAt).toISOString(),
+          end_at: new Date(remedialEndAt).toISOString(),
         }),
       });
-      const json = (await res.json()) as {
+      const parsed = await parseJsonSafe(res);
+      if (res.status === 401 || res.status === 403) {
+        handleAuthFailure(
+          res.status,
+          typeof parsed?.error === 'string' ? parsed.error : undefined
+        );
+        return;
+      }
+      if (!parsed) {
+        setRemedialModalError(`Server mengembalikan respons tidak terduga (HTTP ${res.status}).`);
+        return;
+      }
+
+      const json = parsed as {
         error?: string;
         targetCount?: number;
         exam?: { title?: string };
         remedialScheduleId?: string | null;
       };
       if (!res.ok) {
-        setToast({ type: 'err', text: json.error || 'Gagal membuat sesi susulan/remedial.' });
+        setRemedialModalError(json.error || 'Gagal membuat sesi susulan/remedial.');
       } else {
+        closeRemedialModal();
         setToast({
           type: 'ok',
           text: `Sesi susulan/remedial "${json.exam?.title}" berhasil dibuat untuk ${json.targetCount ?? 0} peserta (status DRAFT).`,
         });
-        setRemedialExam(null);
-        await loadData();
+        await loadData(true);
         if (json.remedialScheduleId) {
           setSelectedScheduleId(json.remedialScheduleId);
           setGradeFilter('ALL');
+          setStatusFilter('ALL');
+          setSearch('');
+          setExamPage(1);
         }
       }
     } catch {
-      setToast({ type: 'err', text: 'Gagal terhubung ke server saat membuat sesi susulan/remedial.' });
+      setRemedialModalError('Gagal terhubung ke server saat membuat sesi susulan/remedial.');
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   }
 
-  async function handleDelete(exam: ExamRow) {
-    if (!window.confirm(`Hapus jadwal ujian "${exam.title}" beserta seluruh soal dan nilai di dalamnya?`)) {
-      return;
-    }
-    setBusy(true);
-    const res = await fetch(`/api/cbt/exams?id=${encodeURIComponent(exam.id)}`, { method: 'DELETE' });
-    setBusy(false);
-    if (res.ok) {
-      setToast({ type: 'ok', text: 'Jadwal ujian berhasil dihapus.' });
-      await loadData();
+  function requestDeleteSchedule(sc: ScheduleRow) {
+    if (!canManageAdmin || busy) return;
+    closeAllModals();
+    setConfirmDialog({
+      kind: 'DELETE_SCHEDULE',
+      schedule: sc,
+      title: 'Hapus Jadwal Ujian Induk',
+      description: `Hapus jadwal ujian induk "${sc.name}" beserta seluruh item mapel di dalamnya? Jadwal yang sudah memiliki pengerjaan siswa tidak dapat dihapus.`,
+      confirmLabel: 'Ya, Hapus Jadwal',
+      tone: 'danger',
+    });
+  }
+
+  function requestDeleteExam(ex: ExamRow) {
+    if (!canManageAdmin || busy) return;
+    closeAllModals();
+    setConfirmDialog({
+      kind: 'DELETE_EXAM',
+      exam: ex,
+      title: 'Hapus Jadwal Mapel Ujian',
+      description: `Hapus jadwal ujian "${ex.title}" beserta seluruh soal di dalamnya?`,
+      confirmLabel: 'Ya, Hapus Ujian',
+      tone: 'danger',
+    });
+  }
+
+  function handleStatusToggleClick(ex: ExamRow) {
+    if (!canManageAdmin || busy) return;
+    if (ex.status === 'ACTIVE') {
+      closeAllModals();
+      setConfirmDialog({
+        kind: 'CLOSE_EXAM',
+        exam: ex,
+        title: 'Tutup Sesi Ujian Aktif',
+        description: `Tutup sesi ujian "${ex.title}" sekarang? Siswa tidak akan dapat memulai sesi baru setelah ditutup.`,
+        confirmLabel: 'Ya, Tutup Ujian',
+        tone: 'danger',
+      });
     } else {
-      const j = (await res.json().catch(() => ({}))) as { error?: string };
-      setToast({ type: 'err', text: j.error || 'Gagal menghapus jadwal ujian.' });
+      void quickAction(ex.id, 'TOGGLE_STATUS', 'ACTIVE');
     }
   }
 
-  const activeScheduleObj = schedules.find((s) => s.id === itemScheduleId) || selectedSchedule;
+  function handleRegeneratePinClick(ex: ExamRow) {
+    if (!canManageAdmin || busy) return;
+    if (ex.status === 'ACTIVE') {
+      closeAllModals();
+      setConfirmDialog({
+        kind: 'REGENERATE_PIN',
+        exam: ex,
+        title: 'Acak Ulang PIN Ujian Aktif',
+        description: `Ujian "${ex.title}" sedang berstatus AKTIF. Mengacak PIN baru akan menggantikan PIN yang sedang dipakai peserta/pengawas. Lanjutkan?`,
+        confirmLabel: 'Ya, Acak PIN Baru',
+        tone: 'primary',
+      });
+    } else {
+      void quickAction(ex.id, 'REGENERATE_PIN');
+    }
+  }
+
+  async function handleConfirmDialogAction() {
+    if (!confirmDialog || !canManageAdmin) return;
+
+    if (confirmDialog.kind === 'CLOSE_EXAM') {
+      const ok = await quickAction(confirmDialog.exam.id, 'TOGGLE_STATUS', 'CLOSED');
+      if (ok) setConfirmDialog(null);
+      return;
+    }
+
+    if (confirmDialog.kind === 'REGENERATE_PIN') {
+      const ok = await quickAction(confirmDialog.exam.id, 'REGENERATE_PIN');
+      if (ok) setConfirmDialog(null);
+      return;
+    }
+
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setBusy(true);
+    setToast(null);
+
+    try {
+      const url =
+        confirmDialog.kind === 'DELETE_SCHEDULE'
+          ? `/api/cbt/schedules?id=${encodeURIComponent(confirmDialog.schedule.id)}`
+          : `/api/cbt/exams?id=${encodeURIComponent(confirmDialog.exam.id)}`;
+
+      const res = await fetch(url, { method: 'DELETE' });
+      const parsed = await parseJsonSafe(res);
+
+      if (res.status === 401 || res.status === 403) {
+        handleAuthFailure(
+          res.status,
+          typeof parsed?.error === 'string' ? parsed.error : undefined
+        );
+        return;
+      }
+
+      const json = (parsed || {}) as { error?: string };
+      if (!res.ok) {
+        setToast({
+          type: 'err',
+          text:
+            json.error ||
+            (confirmDialog.kind === 'DELETE_SCHEDULE'
+              ? 'Gagal menghapus jadwal induk.'
+              : 'Gagal menghapus jadwal ujian.'),
+        });
+      } else {
+        if (
+          confirmDialog.kind === 'DELETE_SCHEDULE' &&
+          selectedScheduleId === confirmDialog.schedule.id
+        ) {
+          setSelectedScheduleId(null);
+        }
+        setConfirmDialog(null);
+        setToast({
+          type: 'ok',
+          text:
+            confirmDialog.kind === 'DELETE_SCHEDULE'
+              ? `Jadwal induk "${confirmDialog.schedule.name}" berhasil dihapus.`
+              : `Jadwal ujian "${confirmDialog.exam.title}" berhasil dihapus.`,
+        });
+        await loadData(true);
+      }
+    } catch {
+      setToast({ type: 'err', text: 'Gagal terhubung ke server saat menghapus data.' });
+    } finally {
+      submittingRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyPin(ex: ExamRow) {
+    if (!ex.exam_pin) return;
+    const ok = await copyTextSafe(ex.exam_pin);
+    if (ok) {
+      setCopiedPinId(ex.id);
+      if (copyPinTimerRef.current !== null) window.clearTimeout(copyPinTimerRef.current);
+      copyPinTimerRef.current = window.setTimeout(() => {
+        setCopiedPinId(null);
+        copyPinTimerRef.current = null;
+      }, 1500);
+      setToast({ type: 'ok', text: `PIN ujian "${ex.title}" berhasil disalin.` });
+    } else {
+      setToast({
+        type: 'err',
+        text: 'Clipboard diblokir browser. Sorot kode PIN pada kartu/tabel untuk menyalin manual.',
+      });
+    }
+  }
+
+  // Gate unauthenticated / forbidden early
+  if ((!sessionLoading && !sessionUser) || authStatus === 'unauthenticated') {
+    return (
+      <div className="max-w-lg mx-auto my-8 bg-white rounded-3xl border border-amber-200 p-6 sm:p-8 text-center space-y-4 shadow-xs">
+        <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+          <LogIn className="w-6 h-6" />
+        </div>
+        <div className="space-y-1.5">
+          <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
+            Sesi Autentikasi Diperlukan
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+            {authError ||
+              'Sesi login Anda telah berakhir atau belum terautentikasi. Silakan masuk kembali untuk mengakses jadwal ujian CBT.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          <Link
+            href="/login?next=/portal/cbt/ujian"
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-xs transition"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>Masuk Kembali</span>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (
+    (!sessionLoading && sessionUser && !hasPermission(PERMISSIONS.CBT_TEACHER_MANAGE)) ||
+    authStatus === 'forbidden'
+  ) {
+    return (
+      <div className="mt-4">
+        <PermissionDeniedState
+          description={
+            authError ||
+            'Peran akun Anda tidak memiliki hak akses untuk membuka Jadwal & Pengaturan Ujian CBT.'
+          }
+          currentRoles={roles}
+        />
+      </div>
+    );
+  }
+
+  const initialLoading = sessionLoading || (loading && !hasLoadedOnce);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 w-full max-w-full space-y-5">
       {/* Header */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-start gap-3">
+      <section className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
           <div className="w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
             <CalendarRange className="w-5 h-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 break-words">
                 Jadwal &amp; Pengaturan Ujian CBT
               </h1>
               {activeYear && (
@@ -754,196 +1326,286 @@ export default function CbtExamsPage() {
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed break-words">
               {selectedSchedule
                 ? `Daftar mata pelajaran per tingkat kelas pada "${selectedSchedule.name}".`
                 : 'Kelola jadwal ujian induk (Level 1) lalu tambahkan mata pelajaran per tingkat kelas di dalamnya.'}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => void loadData()}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            disabled={loading || refreshing || busy}
+            aria-busy={refreshing || undefined}
+            onClick={() => void loadData(true)}
+            className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Muat Ulang
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>{refreshing ? 'Memuat...' : 'Muat Ulang'}</span>
           </button>
-          {isAdmin && !selectedSchedule && (
+          {canManageAdmin && !selectedSchedule && (
             <button
               type="button"
+              disabled={busy || initialLoading}
               onClick={openCreateScheduleModal}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs"
+              className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs disabled:opacity-50"
             >
-              <Plus className="w-4 h-4" />
-              Buat Jadwal Ujian Baru
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Buat Jadwal Ujian Baru</span>
             </button>
           )}
-          {isAdmin && selectedSchedule && (
+          {canManageAdmin && selectedSchedule && (
             <button
               type="button"
+              disabled={busy || initialLoading}
               onClick={() => openCreateItemModal(selectedSchedule)}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs"
+              className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs disabled:opacity-50"
             >
-              <Plus className="w-4 h-4" />
-              Tambah Mapel ke Jadwal
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Tambah Mapel ke Jadwal</span>
             </button>
           )}
         </div>
-      </div>
+      </section>
 
-      {!isAdmin && !loading && (
-        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-xs text-sky-900 flex items-center gap-2">
-          <Layers className="w-4 h-4 shrink-0 text-sky-700" />
-          <span>
-            <strong>Mode Lihat Saja (Guru Mapel):</strong> Pembuatan dan pengaturan jadwal ujian dikelola oleh Admin/Kurikulum. Buka jadwal untuk mengisi <strong>Bank Soal</strong>, melihat <strong>Preview</strong>, <strong>Nilai</strong>, dan <strong>Analisis</strong>.
+      {!canManageAdmin && !initialLoading && (
+        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-xs text-sky-900 flex items-start sm:items-center gap-2">
+          <Layers className="w-4 h-4 shrink-0 text-sky-700 mt-0.5 sm:mt-0" />
+          <span className="leading-relaxed">
+            <strong>Mode Lihat Saja (Guru Mapel):</strong> Pembuatan dan pengaturan jadwal ujian
+            dikelola oleh Admin/Kurikulum. Buka jadwal untuk mengisi <strong>Bank Soal</strong>,
+            melihat <strong>Preview</strong>, <strong>Nilai</strong>, dan <strong>Analisis</strong>.
           </span>
         </div>
       )}
 
       {toast && (
         <div
-          className={`rounded-2xl border p-3.5 text-xs flex items-center gap-2 ${
+          role={toast.type === 'err' ? 'alert' : 'status'}
+          aria-live="polite"
+          className={`rounded-2xl border p-3.5 text-xs flex items-center justify-between gap-3 ${
             toast.type === 'ok'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
               : 'border-rose-200 bg-rose-50 text-rose-800'
           }`}
         >
-          {toast.type === 'ok' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
-          <span>{toast.text}</span>
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
+            {toast.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+            )}
+            <span className="break-words">{toast.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Tutup pemberitahuan"
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {/* =================================================================== */}
-      {/* LEVEL 1 VIEW: Daftar Jadwal Ujian Induk                             */}
-      {/* =================================================================== */}
-      {!selectedSchedule ? (
+      {initialLoading ? (
+        <div role="status" aria-live="polite" aria-label="Memuat jadwal ujian CBT" className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="h-44 rounded-2xl bg-slate-100 animate-pulse" />
+            ))}
+          </div>
+        </div>
+      ) : !selectedSchedule ? (
+        /* =================================================================== */
+        /* LEVEL 1 VIEW: Daftar Jadwal Ujian Induk                             */
+        /* =================================================================== */
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3.5">
             <div className="relative max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={scheduleSearch}
-                onChange={(e) => setScheduleSearch(e.target.value)}
+                onChange={(e) => {
+                  setScheduleSearch(e.target.value);
+                  setSchedulePage(1);
+                }}
                 placeholder="Cari nama jadwal ujian atau kategori..."
-                className="w-full min-h-[38px] rounded-xl border border-slate-300 pl-9 pr-3 py-1.5 text-xs"
+                aria-label="Cari jadwal ujian induk"
+                className="w-full min-h-[40px] rounded-xl border border-slate-300 pl-9 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
               />
             </div>
 
-            {loading ? (
-              <div className="py-12 flex justify-center">
-                <Loader2 className="w-5 h-5 animate-spin text-slate-400" />
-              </div>
-            ) : filteredSchedules.length === 0 ? (
-              <div className="py-12 text-center space-y-2 text-xs text-slate-500">
-                <p>Belum ada jadwal ujian induk untuk ditampilkan.</p>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={openCreateScheduleModal}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-bold"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Buat Jadwal Ujian Pertama
-                  </button>
-                )}
-              </div>
+            {filteredSchedules.length === 0 ? (
+              <NoSearchResultState
+                compact
+                query={scheduleSearch}
+                title={
+                  schedules.length === 0
+                    ? 'Belum Ada Jadwal Ujian Induk'
+                    : 'Jadwal Induk Tidak Ditemukan'
+                }
+                description={
+                  schedules.length === 0
+                    ? canManageAdmin
+                      ? 'Buat jadwal ujian induk pertama Anda untuk mulai menata ujian per mapel & tingkat.'
+                      : 'Belum ada jadwal ujian CBT yang melibatkan mata pelajaran Anda.'
+                    : 'Tidak ada jadwal induk yang cocok dengan kata kunci pencarian.'
+                }
+                onReset={
+                  scheduleSearch
+                    ? () => {
+                        setScheduleSearch('');
+                        setSchedulePage(1);
+                      }
+                    : undefined
+                }
+                resetLabel="Reset Pencarian"
+              />
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-                {filteredSchedules.map((sc) => (
-                  <div
-                    key={sc.id}
-                    className="rounded-2xl border border-slate-200 bg-white hover:border-emerald-300 transition p-4 flex flex-col justify-between gap-3 shadow-2xs"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
-                          {CBT_EXAM_CATEGORY_LABELS[sc.category]}
-                        </span>
-                        <span className="text-[10px] font-semibold text-slate-500">
-                          TA {sc.academic_year_name} · {sc.semester}
-                        </span>
-                      </div>
-                      <h2 className="text-sm font-extrabold text-slate-900 leading-snug">
-                        {sc.name}
-                      </h2>
-                      <div className="text-[11px] text-slate-600 space-y-1">
-                        <p>
-                          Pelaksanaan: <strong>{sc.start_date}</strong> s.d. <strong>{sc.end_date}</strong>
-                        </p>
-                        {sc.exam_period_name && (
-                          <p className="text-indigo-700 font-medium">
-                            Periode DB-1: {sc.exam_period_name}
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {paginatedSchedules.map((sc) => (
+                    <div
+                      key={sc.id}
+                      className="rounded-2xl border border-slate-200 bg-white hover:border-emerald-300 transition p-4 flex flex-col justify-between gap-3 shadow-2xs min-w-0"
+                    >
+                      <div className="space-y-2 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                            {CBT_EXAM_CATEGORY_LABELS[sc.category]}
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            TA {sc.academic_year_name} · {sc.semester}
+                          </span>
+                        </div>
+                        <h2 className="text-sm font-extrabold text-slate-900 leading-snug break-words">
+                          {sc.name}
+                        </h2>
+                        <div className="text-[11px] text-slate-600 space-y-1">
+                          <p>
+                            Pelaksanaan: <strong>{sc.start_date}</strong> s.d.{' '}
+                            <strong>{sc.end_date}</strong>
                           </p>
-                        )}
+                          {sc.exam_period_name && (
+                            <p className="text-indigo-700 font-medium break-words">
+                              Periode DB-1: {sc.exam_period_name}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px]">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                            {sc.exam_count ?? 0} Mapel/Tingkat
+                          </span>
+                          {(sc.active_count ?? 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                              {sc.active_count} Aktif
+                            </span>
+                          )}
+                          {(sc.draft_count ?? 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                              {sc.draft_count} Draft
+                            </span>
+                          )}
+                          {sc.grade_levels && sc.grade_levels.length > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold">
+                              Kls {sc.grade_levels.join(', ')}
+                            </span>
+                          )}
+                          {sc.parent_schedule_id && (
+                            <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-800 font-bold">
+                              Susulan/Remedial
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px]">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
-                          {sc.exam_count ?? 0} Mapel/Tingkat
-                        </span>
-                        {(sc.active_count ?? 0) > 0 && (
-                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                            {sc.active_count} Aktif
-                          </span>
-                        )}
-                        {(sc.draft_count ?? 0) > 0 && (
-                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
-                            {sc.draft_count} Draft
-                          </span>
-                        )}
-                        {sc.parent_schedule_id && (
-                          <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-800 font-bold">
-                            Susulan/Remedial
-                          </span>
+
+                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedScheduleId(sc.id);
+                            setGradeFilter('ALL');
+                            setStatusFilter('ALL');
+                            setSearch('');
+                            setExamPage(1);
+                          }}
+                          className="flex-1 min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Layers className="w-3.5 h-3.5 shrink-0" />
+                          <span>{canManageAdmin ? 'Kelola Mapel' : 'Lihat Mapel'}</span>
+                        </button>
+                        {canManageAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openEditScheduleModal(sc)}
+                              aria-label={`Edit jadwal induk ${sc.name}`}
+                              className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] inline-flex items-center justify-center p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700"
+                              title="Edit Jadwal Induk"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => requestDeleteSchedule(sc)}
+                              aria-label={`Hapus jadwal induk ${sc.name}`}
+                              className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] inline-flex items-center justify-center p-2 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-700"
+                              title="Hapus Jadwal Induk"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
+                  ))}
+                </div>
 
-                    <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                {totalSchedulePages > 1 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-600">
+                    <span className="tabular-nums">
+                      Menampilkan {(safeSchedulePage - 1) * SCHEDULES_PER_PAGE + 1}–
+                      {Math.min(safeSchedulePage * SCHEDULES_PER_PAGE, filteredSchedules.length)} dari{' '}
+                      {filteredSchedules.length} jadwal induk
+                    </span>
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setSelectedScheduleId(sc.id);
-                          setGradeFilter('ALL');
-                          setStatusFilter('ALL');
-                          setSearch('');
-                        }}
-                        className="flex-1 min-h-[34px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                        disabled={safeSchedulePage <= 1}
+                        onClick={() => setSchedulePage((p) => Math.max(1, p - 1))}
+                        aria-label="Halaman jadwal induk sebelumnya"
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold disabled:opacity-45"
                       >
-                        <Layers className="w-3.5 h-3.5" />
-                        {isAdmin ? 'Kelola Mapel' : 'Lihat Mapel'}
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>Sebelumnya</span>
                       </button>
-                      {isAdmin && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openEditScheduleModal(sc)}
-                            className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700"
-                            title="Edit Jadwal Induk"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleDeleteSchedule(sc)}
-                            className="p-2 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-700"
-                            title="Hapus Jadwal Induk"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
+                      <span className="px-2 text-[11px] font-bold tabular-nums">
+                        {safeSchedulePage}/{totalSchedulePages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeSchedulePage >= totalSchedulePages}
+                        onClick={() => setSchedulePage((p) => Math.min(totalSchedulePages, p + 1))}
+                        aria-label="Halaman jadwal induk berikutnya"
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold disabled:opacity-45"
+                      >
+                        <span>Berikutnya</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
-                ))}
-              </div>
+                )}
+              </>
             )}
           </div>
 
           {legacyExams.length > 0 && (
-            <div className="bg-white rounded-2xl border border-amber-200 p-4 space-y-2">
+            <div className="bg-white rounded-2xl border border-amber-200 p-4 space-y-2.5">
               <h3 className="text-xs font-extrabold text-amber-900">
                 Ujian Terdahulu Tanpa Jadwal Induk ({legacyExams.length})
               </h3>
@@ -951,24 +1613,26 @@ export default function CbtExamsPage() {
                 {legacyExams.map((ex) => (
                   <div
                     key={ex.id}
-                    className="rounded-xl border border-slate-200 p-3 flex items-center justify-between gap-2"
+                    className="rounded-xl border border-slate-200 p-3 flex items-center justify-between gap-2 min-w-0"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-slate-900 truncate">{ex.title}</p>
-                      <p className="text-[11px] text-slate-500">{ex.subject_name}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{ex.subject_name}</p>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <Link
-                        href={`/portal/cbt/bank-soal?exam_id=${ex.id}`}
-                        className="px-2.5 py-1 rounded-lg border border-indigo-200 text-indigo-700 font-semibold"
+                        href={`/portal/cbt/bank-soal?exam_id=${encodeURIComponent(ex.id)}`}
+                        className="min-h-[34px] inline-flex items-center px-2.5 py-1 rounded-lg border border-indigo-200 text-indigo-700 font-semibold hover:bg-indigo-50"
                       >
                         Soal
                       </Link>
-                      {isAdmin && (
+                      {canManageAdmin && (
                         <button
                           type="button"
-                          onClick={() => void handleDelete(ex)}
-                          className="p-1.5 rounded-lg border border-rose-200 text-rose-700"
+                          disabled={busy}
+                          onClick={() => requestDeleteExam(ex)}
+                          aria-label={`Hapus ujian terdahulu ${ex.title}`}
+                          className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -985,35 +1649,41 @@ export default function CbtExamsPage() {
         /* LEVEL 2 VIEW: Daftar Mapel per Tingkat Kelas dalam Jadwal Induk     */
         /* =================================================================== */
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
               <button
                 type="button"
-                onClick={() => setSelectedScheduleId(null)}
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700"
+                onClick={() => {
+                  setSelectedScheduleId(null);
+                  setExamPage(1);
+                }}
+                className="min-h-[40px] sm:min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5" /> Semua Jadwal
               </button>
-              <div>
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-extrabold text-slate-900">{selectedSchedule.name}</h2>
+                  <h2 className="text-sm font-extrabold text-slate-900 break-words">
+                    {selectedSchedule.name}
+                  </h2>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
                     {CBT_EXAM_CATEGORY_LABELS[selectedSchedule.category]}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-slate-500 mt-0.5 break-words">
                   Rentang: <strong>{selectedSchedule.start_date}</strong> s.d.{' '}
-                  <strong>{selectedSchedule.end_date}</strong> · TA {selectedSchedule.academic_year_name} (
-                  {selectedSchedule.semester})
+                  <strong>{selectedSchedule.end_date}</strong> · TA{' '}
+                  {selectedSchedule.academic_year_name} ({selectedSchedule.semester})
                   {selectedSchedule.exam_period_name ? ` · ${selectedSchedule.exam_period_name}` : ''}
                 </p>
               </div>
             </div>
-            {isAdmin && (
+            {canManageAdmin && (
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => openEditScheduleModal(selectedSchedule)}
-                className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
               >
                 <Pencil className="w-3.5 h-3.5" /> Edit Jadwal Induk
               </button>
@@ -1025,15 +1695,33 @@ export default function CbtExamsPage() {
             {(
               [
                 { key: 'ALL', label: 'Semua Mapel', count: counts.ALL, cls: 'text-slate-900' },
-                { key: 'ACTIVE', label: 'Aktif / Berlangsung', count: counts.ACTIVE, cls: 'text-emerald-700' },
-                { key: 'DRAFT', label: 'Draft / Akan Datang', count: counts.DRAFT, cls: 'text-amber-700' },
-                { key: 'CLOSED', label: 'Selesai / Ditutup', count: counts.CLOSED, cls: 'text-slate-500' },
+                {
+                  key: 'ACTIVE',
+                  label: 'Aktif / Berlangsung',
+                  count: counts.ACTIVE,
+                  cls: 'text-emerald-700',
+                },
+                {
+                  key: 'DRAFT',
+                  label: 'Draft / Akan Datang',
+                  count: counts.DRAFT,
+                  cls: 'text-amber-700',
+                },
+                {
+                  key: 'CLOSED',
+                  label: 'Selesai / Ditutup',
+                  count: counts.CLOSED,
+                  cls: 'text-slate-500',
+                },
               ] as const
             ).map((card) => (
               <button
                 key={card.key}
                 type="button"
-                onClick={() => setStatusFilter(card.key)}
+                onClick={() => {
+                  setStatusFilter(card.key);
+                  setExamPage(1);
+                }}
                 className={`text-left rounded-2xl border p-3.5 transition ${
                   statusFilter === card.key
                     ? 'border-emerald-500 bg-emerald-50/40 ring-2 ring-emerald-500/20'
@@ -1046,24 +1734,31 @@ export default function CbtExamsPage() {
             ))}
           </div>
 
-          {/* Search, Grade Filter & Table */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="relative flex-1 min-w-[220px] max-w-md">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          {/* Search, Grade Filter & Data View */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="relative flex-1 sm:max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="search"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setExamPage(1);
+                  }}
                   placeholder="Cari judul, mapel, tingkat, kelas, atau PIN..."
-                  className="w-full min-h-[38px] rounded-xl border border-slate-300 pl-9 pr-3 py-1.5 text-xs"
+                  aria-label="Cari item ujian mapel"
+                  className="w-full min-h-[40px] sm:min-h-[38px] rounded-xl border border-slate-300 pl-9 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
                 />
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => setGradeFilter('ALL')}
-                  className={`px-3 py-1.5 rounded-xl font-bold border ${
+                  onClick={() => {
+                    setGradeFilter('ALL');
+                    setExamPage(1);
+                  }}
+                  className={`min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-xl font-bold border ${
                     gradeFilter === 'ALL'
                       ? 'bg-slate-900 text-white border-slate-900'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -1075,8 +1770,11 @@ export default function CbtExamsPage() {
                   <button
                     key={gl}
                     type="button"
-                    onClick={() => setGradeFilter(gl)}
-                    className={`px-3 py-1.5 rounded-xl font-bold border ${
+                    onClick={() => {
+                      setGradeFilter(gl);
+                      setExamPage(1);
+                    }}
+                    className={`min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-xl font-bold border ${
                       gradeFilter === gl
                         ? 'bg-emerald-600 text-white border-emerald-600'
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -1088,41 +1786,51 @@ export default function CbtExamsPage() {
               </div>
             </div>
 
-            <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
-                  <tr>
-                    <th className="px-3 py-2.5">Mapel &amp; Tingkat</th>
-                    <th className="px-3 py-2.5">Rombel</th>
-                    <th className="px-3 py-2.5">Jendela Mulai &amp; Durasi</th>
-                    <th className="px-3 py-2.5">PIN Sesi</th>
-                    <th className="px-3 py-2.5">Kuota Soal</th>
-                    <th className="px-3 py-2.5">Status</th>
-                    <th className="px-3 py-2.5 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {loading ? (
-                    <tr>
-                      <td colSpan={7} className="px-3 py-12 text-center">
-                        <Loader2 className="w-5 h-5 animate-spin mx-auto text-slate-400" />
-                      </td>
-                    </tr>
-                  ) : filteredScheduleExams.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="px-3 py-12 text-center text-slate-400">
-                        Belum ada mata pelajaran pada filter ini.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredScheduleExams.map((ex) => {
-                      const qc = ex.quota_completeness;
-                      const isPerType = ex.timing_mode === 'PER_TYPE';
-                      return (
-                        <tr key={ex.id} className="hover:bg-slate-50/70">
-                          <td className="px-3 py-2.5">
-                            <div className="font-bold text-slate-900">{ex.title}</div>
-                            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+            {filteredScheduleExams.length === 0 ? (
+              <NoSearchResultState
+                compact
+                query={search}
+                title={
+                  scheduleExams.length === 0
+                    ? 'Belum Ada Mata Pelajaran di Jadwal Ini'
+                    : 'Item Ujian Tidak Ditemukan'
+                }
+                description={
+                  scheduleExams.length === 0
+                    ? 'Tambahkan mata pelajaran per tingkat kelas pada jadwal induk ini.'
+                    : 'Tidak ada item ujian yang cocok dengan filter status, tingkat kelas, atau pencarian.'
+                }
+                onReset={
+                  search || gradeFilter !== 'ALL' || statusFilter !== 'ALL'
+                    ? () => {
+                        setSearch('');
+                        setGradeFilter('ALL');
+                        setStatusFilter('ALL');
+                        setExamPage(1);
+                      }
+                    : undefined
+                }
+                resetLabel="Reset Filter Mapel"
+              />
+            ) : (
+              <>
+                {/* Mobile Cards (< md) */}
+                <div className="md:hidden space-y-2.5">
+                  {paginatedScheduleExams.map((ex) => {
+                    const qc = ex.quota_completeness;
+                    const isPerType = ex.timing_mode === 'PER_TYPE';
+                    const statusMeta = getCbtExamStatusMeta(ex.status);
+                    return (
+                      <div
+                        key={ex.id}
+                        className="rounded-xl border border-slate-200/90 bg-slate-50/40 p-3.5 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-extrabold text-slate-900 break-words">
+                              {ex.title}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-slate-500">
                               <span>{ex.subject_name}</span>
                               {ex.grade_level && (
                                 <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold text-[10px]">
@@ -1135,66 +1843,49 @@ export default function CbtExamsPage() {
                                 </span>
                               )}
                             </div>
-                          </td>
-                          <td className="px-3 py-2.5 max-w-[180px]">
-                            <div className="flex flex-wrap gap-1">
-                              {(ex.classroom_names || []).slice(0, 3).map((cn) => (
-                                <span
-                                  key={cn}
-                                  className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-medium"
-                                >
-                                  {cn}
-                                </span>
-                              ))}
-                              {(ex.classroom_names?.length || 0) > 3 && (
-                                <span className="text-[10px] text-slate-400">
-                                  +{(ex.classroom_names?.length || 0) - 3}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            <div className="text-slate-700">
-                              {new Date(ex.start_at).toLocaleString('id-ID', {
-                                day: '2-digit',
-                                month: 'short',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}{' '}
-                              –{' '}
-                              {new Date(ex.end_at).toLocaleString('id-ID', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </div>
-                            <div className="flex items-center gap-1.5 text-[10px] mt-0.5">
-                              <span
-                                className={`px-1.5 py-0.5 rounded font-bold ${
-                                  isPerType
-                                    ? 'bg-sky-50 text-sky-800 border border-sky-200'
-                                    : 'bg-slate-100 text-slate-700'
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[10px] font-bold shrink-0 ${statusMeta.badgeClass}`}
+                          >
+                            {statusMeta.label}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-[11px] bg-white rounded-xl border border-slate-200/70 p-2.5">
+                          <div className="col-span-2">
+                            <p className="text-[10px] text-slate-400">Waktu &amp; Durasi</p>
+                            <p className="text-slate-700 font-medium">
+                              {formatExamWindowWib(ex.start_at, ex.end_at)} ·{' '}
+                              {isPerType ? 'Per Tipe' : 'Global'} {ex.duration_minutes} mnt (KKM{' '}
+                              {ex.passing_grade})
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-400">Kuota Soal</p>
+                            {qc ? (
+                              <p
+                                className={`font-bold ${
+                                  qc.isComplete ? 'text-emerald-700' : 'text-amber-700'
                                 }`}
                               >
-                                {isPerType ? 'Per Tipe' : 'Global'}: {ex.duration_minutes} mnt
-                              </span>
-                              <span className="text-slate-400">KKM {ex.passing_grade}</span>
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
+                                {qc.totalActual}/{qc.totalTarget} butir ({qc.isComplete ? 'Lengkap' : 'Kurang'})
+                              </p>
+                            ) : (
+                              <p className="font-bold text-slate-700">{ex.question_count ?? 0} butir</p>
+                            )}
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-400">PIN Sesi</p>
                             {ex.require_pin && ex.exam_pin ? (
-                              <div className="inline-flex items-center gap-1">
-                                <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 font-mono font-bold text-amber-900">
+                              <div className="flex items-center gap-1">
+                                <span className="font-mono font-bold text-amber-900">
                                   {ex.exam_pin}
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    void navigator.clipboard.writeText(ex.exam_pin || '');
-                                    setCopiedPinId(ex.id);
-                                    setTimeout(() => setCopiedPinId(null), 1500);
-                                  }}
+                                  onClick={() => void handleCopyPin(ex)}
+                                  aria-label={`Salin PIN ${ex.title}`}
                                   className="p-1 rounded hover:bg-slate-100 text-slate-500"
-                                  title="Salin PIN"
                                 >
                                   {copiedPinId === ex.id ? (
                                     <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -1202,25 +1893,222 @@ export default function CbtExamsPage() {
                                     <Copy className="w-3.5 h-3.5" />
                                   )}
                                 </button>
-                                {isAdmin && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => void quickAction(ex.id, 'REGENERATE_PIN')}
-                                    className="p-1 rounded hover:bg-slate-100 text-slate-500"
-                                    title="Acak PIN Baru"
-                                  >
-                                    <KeyRound className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
                               </div>
                             ) : (
-                              <span className="text-slate-400 text-[11px]">Tanpa PIN</span>
+                              <p className="text-slate-400">Tanpa PIN</p>
                             )}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            {qc ? (
-                              <div className="space-y-0.5">
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {(ex.classroom_names || []).map((cn) => (
+                            <span
+                              key={cn}
+                              className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-medium"
+                            >
+                              {cn}
+                            </span>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <Link
+                            href={`/portal/cbt/bank-soal?exam_id=${encodeURIComponent(ex.id)}`}
+                            className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white text-indigo-700 text-[11px] font-semibold"
+                          >
+                            <BookOpenCheck className="w-3.5 h-3.5" /> Soal
+                          </Link>
+                          <Link
+                            href={`/cbt/preview/${encodeURIComponent(ex.id)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-white text-emerald-700 text-[11px] font-semibold"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> Preview
+                          </Link>
+                          <Link
+                            href={`/portal/cbt/monitoring?exam_id=${encodeURIComponent(ex.id)}`}
+                            className="min-h-[40px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white text-amber-700"
+                            aria-label={`Live Monitoring ${ex.title}`}
+                          >
+                            <Activity className="w-3.5 h-3.5" />
+                          </Link>
+                          <Link
+                            href={`/portal/cbt/nilai?exam_id=${encodeURIComponent(ex.id)}`}
+                            className="min-h-[40px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700"
+                            aria-label={`Nilai dan koreksi ${ex.title}`}
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
+                          </Link>
+                          {canManageAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => openEditModal(ex)}
+                                aria-label={`Edit ujian ${ex.title}`}
+                                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleStatusToggleClick(ex)}
+                                aria-label={
+                                  ex.status === 'ACTIVE'
+                                    ? `Tutup ujian ${ex.title}`
+                                    : `Aktifkan ujian ${ex.title}`
+                                }
+                                className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg border ${
+                                  ex.status === 'ACTIVE'
+                                    ? 'border-slate-200 bg-white text-slate-700'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {ex.status === 'ACTIVE' ? (
+                                  <Square className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              {!ex.parent_exam_id && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => openRemedialModal(ex)}
+                                  aria-label={`Buat susulan atau remedial ${ex.title}`}
+                                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg border border-violet-200 bg-white text-violet-700"
+                                >
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => requestDeleteExam(ex)}
+                                aria-label={`Hapus ujian ${ex.title}`}
+                                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white text-rose-700"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table (>= md) */}
+                <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2.5">Mapel &amp; Tingkat</th>
+                        <th className="px-3 py-2.5">Rombel</th>
+                        <th className="px-3 py-2.5">Jendela Mulai &amp; Durasi</th>
+                        <th className="px-3 py-2.5">PIN Sesi</th>
+                        <th className="px-3 py-2.5">Kuota Soal</th>
+                        <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {paginatedScheduleExams.map((ex) => {
+                        const qc = ex.quota_completeness;
+                        const isPerType = ex.timing_mode === 'PER_TYPE';
+                        const statusMeta = getCbtExamStatusMeta(ex.status);
+                        return (
+                          <tr key={ex.id} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-2.5">
+                              <div className="font-bold text-slate-900">{ex.title}</div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                                <span>{ex.subject_name}</span>
+                                {ex.grade_level && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold text-[10px]">
+                                    Kelas {ex.grade_level}
+                                  </span>
+                                )}
+                                {ex.parent_exam_id && (
+                                  <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 font-bold text-[10px]">
+                                    Susulan/Remedial
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 max-w-[180px]">
+                              <div className="flex flex-wrap gap-1">
+                                {(ex.classroom_names || []).slice(0, 3).map((cn) => (
+                                  <span
+                                    key={cn}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-medium"
+                                  >
+                                    {cn}
+                                  </span>
+                                ))}
+                                {(ex.classroom_names?.length || 0) > 3 && (
+                                  <span className="text-[10px] text-slate-400">
+                                    +{(ex.classroom_names?.length || 0) - 3}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <div className="text-slate-700">
+                                {formatExamWindowWib(ex.start_at, ex.end_at)}
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[10px] mt-0.5">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold ${
+                                    isPerType
+                                      ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                      : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {isPerType ? 'Per Tipe' : 'Global'}: {ex.duration_minutes} mnt
+                                </span>
+                                <span className="text-slate-400">KKM {ex.passing_grade}</span>
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {ex.require_pin && ex.exam_pin ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 font-mono font-bold text-amber-900">
+                                    {ex.exam_pin}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopyPin(ex)}
+                                    aria-label={`Salin PIN ${ex.title}`}
+                                    className="p-1 rounded hover:bg-slate-100 text-slate-500"
+                                    title="Salin PIN"
+                                  >
+                                    {copiedPinId === ex.id ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  {canManageAdmin && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => handleRegeneratePinClick(ex)}
+                                      aria-label={`Acak PIN baru ${ex.title}`}
+                                      className="p-1 rounded hover:bg-slate-100 text-slate-500"
+                                      title="Acak PIN Baru"
+                                    >
+                                      <KeyRound className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400 text-[11px]">Tanpa PIN</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {qc ? (
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-block ${
                                     qc.isComplete
@@ -1231,993 +2119,286 @@ export default function CbtExamsPage() {
                                   {qc.totalActual}/{qc.totalTarget} butir ·{' '}
                                   {qc.isComplete ? 'Lengkap' : 'Belum Lengkap'}
                                 </span>
-                              </div>
-                            ) : (
-                              <span className="font-bold tabular-nums text-slate-700">
-                                {ex.question_count ?? 0} butir
+                              ) : (
+                                <span className="font-bold tabular-nums text-slate-700">
+                                  {ex.question_count ?? 0} butir
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusMeta.badgeClass}`}
+                              >
+                                {statusMeta.label}
                               </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                ex.status === 'ACTIVE'
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : ex.status === 'DRAFT'
-                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {ex.status}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
-                            <Link
-                              href={`/portal/cbt/bank-soal?exam_id=${ex.id}`}
-                              className="inline-flex p-1.5 rounded-lg border border-indigo-200 hover:bg-indigo-50 text-indigo-700"
-                              title="Kelola Bank Soal"
-                            >
-                              <BookOpenCheck className="w-3.5 h-3.5" />
-                            </Link>
-                            <Link
-                              href={`/cbt/preview/${ex.id}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex p-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-emerald-700"
-                              title="Preview Soal Tampilan Siswa"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </Link>
-                            <Link
-                              href={`/portal/cbt/monitoring?exam_id=${ex.id}`}
-                              className="inline-flex p-1.5 rounded-lg border border-amber-200 hover:bg-amber-50 text-amber-700"
-                              title="Live Monitoring"
-                            >
-                              <Activity className="w-3.5 h-3.5" />
-                            </Link>
-                            <Link
-                              href={`/portal/cbt/nilai?exam_id=${ex.id}`}
-                              className="inline-flex p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700"
-                              title="Nilai & Koreksi"
-                            >
-                              <FileSpreadsheet className="w-3.5 h-3.5" />
-                            </Link>
-                            <Link
-                              href={`/portal/cbt/analisis?exam_id=${ex.id}`}
-                              className="inline-flex p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700"
-                              title="Analisis Butir Soal"
-                            >
-                              <BarChart3 className="w-3.5 h-3.5" />
-                            </Link>
-                            {isAdmin && (
-                              <>
-                                {!ex.parent_exam_id && (
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
+                              <Link
+                                href={`/portal/cbt/bank-soal?exam_id=${encodeURIComponent(ex.id)}`}
+                                aria-label={`Kelola bank soal ${ex.title}`}
+                                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-indigo-200 hover:bg-indigo-50 text-indigo-700"
+                                title="Kelola Bank Soal"
+                              >
+                                <BookOpenCheck className="w-3.5 h-3.5" />
+                              </Link>
+                              <Link
+                                href={`/cbt/preview/${encodeURIComponent(ex.id)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Preview tampilan siswa ${ex.title}`}
+                                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-emerald-700"
+                                title="Preview Soal Tampilan Siswa"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </Link>
+                              <Link
+                                href={`/portal/cbt/monitoring?exam_id=${encodeURIComponent(ex.id)}`}
+                                aria-label={`Live monitoring ${ex.title}`}
+                                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-amber-200 hover:bg-amber-50 text-amber-700"
+                                title="Live Monitoring"
+                              >
+                                <Activity className="w-3.5 h-3.5" />
+                              </Link>
+                              <Link
+                                href={`/portal/cbt/nilai?exam_id=${encodeURIComponent(ex.id)}`}
+                                aria-label={`Nilai dan koreksi ${ex.title}`}
+                                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700"
+                                title="Nilai & Koreksi"
+                              >
+                                <FileSpreadsheet className="w-3.5 h-3.5" />
+                              </Link>
+                              <Link
+                                href={`/portal/cbt/analisis?exam_id=${encodeURIComponent(ex.id)}`}
+                                aria-label={`Analisis butir soal ${ex.title}`}
+                                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700"
+                                title="Analisis Butir Soal"
+                              >
+                                <BarChart3 className="w-3.5 h-3.5" />
+                              </Link>
+                              {canManageAdmin && (
+                                <>
+                                  {!ex.parent_exam_id && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => openRemedialModal(ex)}
+                                      aria-label={`Buat sesi susulan atau remedial ${ex.title}`}
+                                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-violet-200 hover:bg-violet-50 text-violet-700"
+                                      title="Buat Sesi Susulan / Remedial"
+                                    >
+                                      <UserPlus className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     disabled={busy}
-                                    onClick={() => openRemedialModal(ex)}
-                                    className="p-1.5 rounded-lg border border-violet-200 hover:bg-violet-50 text-violet-700"
-                                    title="Buat Sesi Susulan / Remedial"
-                                  >
-                                    <UserPlus className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void quickAction(
-                                      ex.id,
-                                      'TOGGLE_STATUS',
-                                      ex.status === 'ACTIVE' ? 'CLOSED' : 'ACTIVE'
-                                    )
-                                  }
-                                  className={`p-1.5 rounded-lg border ${
-                                    ex.status === 'ACTIVE'
-                                      ? 'border-slate-200 hover:bg-slate-100 text-slate-700'
-                                      : 'border-emerald-200 hover:bg-emerald-50 text-emerald-700'
-                                  }`}
-                                  title={ex.status === 'ACTIVE' ? 'Tutup Ujian' : 'Aktifkan Ujian'}
-                                >
-                                  {ex.status === 'ACTIVE' ? (
-                                    <Square className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <Play className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openEditModal(ex)}
-                                  className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700"
-                                  title="Edit Mapel Ujian"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleDelete(ex)}
-                                  className="p-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-700"
-                                  title="Hapus Mapel Ujian"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* =================================================================== */}
-      {/* Modal Level 1: Create / Edit Jadwal Ujian Induk                     */}
-      {/* =================================================================== */}
-      {schedModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                {editingSchedId ? 'Edit Jadwal Ujian Induk' : 'Buat Jadwal Ujian Induk Baru'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSchedModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleSaveSchedule} className="p-5 space-y-3.5 text-xs">
-              {activeYear && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 font-semibold">
-                  Terikat otomatis ke Tahun Pelajaran <strong>{activeYear.name}</strong> · Semester{' '}
-                  <strong>{activeYear.semester}</strong>
-                </div>
-              )}
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Nama Jadwal Ujian <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={3}
-                  value={schedName}
-                  onChange={(e) => setSchedName(e.target.value)}
-                  placeholder="Contoh: PAS Ganjil 2026/2027"
-                  className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Kategori Ujian
-                  </label>
-                  <select
-                    value={schedCategory}
-                    onChange={(e) => setSchedCategory(e.target.value as CbtExamCategory)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                  >
-                    {Object.entries(CBT_EXAM_CATEGORY_LABELS).map(([k, lbl]) => (
-                      <option key={k} value={k}>
-                        {lbl}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Tautan Periode Resmi (Opsional, DB-1)
-                  </label>
-                  <select
-                    value={schedExamPeriodId}
-                    onChange={(e) => setSchedExamPeriodId(e.target.value)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                  >
-                    <option value="">Tidak ditautkan (Kuis / Tryout Mandiri)</option>
-                    {examPeriods.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Tanggal Mulai Pelaksanaan <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={schedStartDate}
-                    onChange={(e) => setSchedStartDate(e.target.value)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Tanggal Selesai Pelaksanaan <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    min={schedStartDate || undefined}
-                    value={schedEndDate}
-                    onChange={(e) => setSchedEndDate(e.target.value)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                </div>
-              </div>
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSchedModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {editingSchedId ? 'Simpan Perubahan' : 'Buat Jadwal Induk'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* =================================================================== */}
-      {/* Modal Level 2: Create / Edit Mapel per Tingkat Kelas                */}
-      {/* =================================================================== */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white z-10">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  {editingId ? 'Edit Mapel & Pengaturan Ujian' : 'Tambah Mata Pelajaran ke Jadwal'}
-                </h3>
-                {activeScheduleObj && (
-                  <p className="text-[11px] text-slate-500">
-                    Jadwal Induk: <strong>{activeScheduleObj.name}</strong> ({activeScheduleObj.start_date} s.d.{' '}
-                    {activeScheduleObj.end_date})
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleSave} className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Mata Pelajaran <span className="text-rose-600">*</span>
-                  </label>
-                  <select
-                    required
-                    value={subjectId}
-                    onChange={(e) => {
-                      const nextSubj = e.target.value;
-                      setSubjectId(nextSubj);
-                      if (!editingId && !titleManuallyEdited && activeScheduleObj && gradeLevel) {
-                        setTitle(buildDefaultTitle(activeScheduleObj.name, nextSubj, gradeLevel));
-                      }
-                    }}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                  >
-                    <option value="">-- Pilih Mapel --</option>
-                    {subjects.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Tingkat Kelas <span className="text-rose-600">*</span>
-                  </label>
-                  <select
-                    required
-                    value={gradeLevel}
-                    onChange={(e) =>
-                      applyGradeLevelSelection(e.target.value, activeScheduleObj?.name, subjectId)
-                    }
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                  >
-                    <option value="">-- Pilih Tingkat --</option>
-                    {gradeLevels.map((gl) => (
-                      <option key={gl} value={gl}>
-                        Kelas {gl}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Judul Item Ujian <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    minLength={3}
-                    value={title}
-                    onChange={(e) => {
-                      setTitle(e.target.value);
-                      setTitleManuallyEdited(true);
-                    }}
-                    placeholder="Otomatis: [Nama Jadwal] - [Mapel] (Kelas)"
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Status Sesi
-                  </label>
-                  <select
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value as CbtExamStatus)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                  >
-                    <option value="DRAFT">DRAFT (Belum Tampil di Siswa)</option>
-                    <option value="ACTIVE">ACTIVE (Wajib Kuota Soal Lengkap)</option>
-                    <option value="CLOSED">CLOSED (Ditutup)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    KKM (Otomatis DB Utama)
-                  </label>
-                  <div className="min-h-[38px] rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-[11px] font-semibold text-emerald-800 flex items-center">
-                    Ikuti Pengaturan KKM
-                  </div>
-                </div>
-              </div>
-
-              {/* Rombel per Tingkat Kelas */}
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1.5">
-                  Rombel Peserta Tingkat {gradeLevel || '-'} <span className="text-rose-600">*</span> (
-                  {selectedClassrooms.length} dipilih — otomatis memilih semua, hapus centang bila ada pengecualian)
-                </label>
-                <div className="flex flex-wrap gap-1.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 max-h-32 overflow-y-auto">
-                  {gradeClassrooms.map((c) => {
-                    const active = selectedClassrooms.includes(c.id);
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => toggleClassroom(c.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                          active
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-white border border-slate-200 text-slate-600 hover:border-emerald-300'
-                        }`}
-                      >
-                        {c.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Jendela Masuk, Mode Durasi, & PIN */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Jendela Mulai Masuk <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={startAt}
-                    onChange={(e) => setStartAt(e.target.value)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Batas Akhir Masuk <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={endAt}
-                    onChange={(e) => setEndAt(e.target.value)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                </div>
-              </div>
-
-              {/* Mode Pengaturan Waktu Ujian */}
-              <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5 text-sky-700" />
-                    Pengaturan Durasi Pengerjaan Ujian
-                  </span>
-                  <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-[11px] font-bold">
-                    <button
-                      type="button"
-                      onClick={() => setTimingMode('GLOBAL')}
-                      className={`px-3 py-1 rounded-lg transition ${
-                        timingMode === 'GLOBAL' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                      }`}
-                    >
-                      Durasi Global
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTimingMode('PER_TYPE')}
-                      className={`px-3 py-1 rounded-lg transition ${
-                        timingMode === 'PER_TYPE' ? 'bg-sky-600 text-white' : 'text-slate-600'
-                      }`}
-                    >
-                      Durasi Per Tipe Soal
-                    </button>
-                  </div>
-                </div>
-                {timingMode === 'GLOBAL' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Durasi Total (Menit)
-                      </label>
-                      <input
-                        type="number"
-                        min={CBT_MIN_DURATION_MINUTES}
-                        max={CBT_MAX_DURATION_MINUTES}
-                        value={durationMinutes}
-                        onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                        className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Batas Pelanggaran
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={maxViolations}
-                        onChange={(e) => setMaxViolations(Number(e.target.value))}
-                        className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        PIN Sesi (6 Digit)
-                      </label>
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="text"
-                          value={examPin}
-                          onChange={(e) => setExamPin(e.target.value)}
-                          disabled={!requirePin}
-                          placeholder="Otomatis 6 digit"
-                          className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-mono bg-white disabled:bg-slate-100"
-                        />
-                        <button
-                          type="button"
-                          disabled={!requirePin}
-                          onClick={() => setExamPin(makeRandom6Pin())}
-                          className="min-h-[38px] px-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-40"
-                          title="Generate Ulang PIN 6 Digit"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Total Durasi Otomatis
-                      </label>
-                      <div className="min-h-[38px] rounded-xl border border-sky-300 bg-white px-3 py-2 text-xs font-extrabold text-sky-900 flex items-center">
-                        {perTypeTotalDuration} menit
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Batas Pelanggaran
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={maxViolations}
-                        onChange={(e) => setMaxViolations(Number(e.target.value))}
-                        className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        PIN Sesi (6 Digit)
-                      </label>
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="text"
-                          value={examPin}
-                          onChange={(e) => setExamPin(e.target.value)}
-                          disabled={!requirePin}
-                          placeholder="Otomatis 6 digit"
-                          className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-mono bg-white disabled:bg-slate-100"
-                        />
-                        <button
-                          type="button"
-                          disabled={!requirePin}
-                          onClick={() => setExamPin(makeRandom6Pin())}
-                          className="min-h-[38px] px-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-40"
-                          title="Generate Ulang PIN 6 Digit"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="sm:col-span-3 text-[11px] text-sky-900">
-                      Bagian dikerjakan berurutan (PG → PGK → B/S → Jodoh → Isian → Esai) dan terkunci setelah pindah. Siswa boleh lanjut bagian jika sisa waktu kurang dari <strong>1 + 10% × durasi dasar</strong>, dengan sisa waktu ditambahkan ke bagian berikutnya.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Toggles */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input type="checkbox" checked={requirePin} onChange={(e) => setRequirePin(e.target.checked)} />
-                  <span>Wajib PIN Sesi</span>
-                </label>
-                <label className="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={shuffleQuestions}
-                    onChange={(e) => setShuffleQuestions(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <span className="font-medium">Acak Urutan Soal</span>
-                    <span className="block text-[10px] text-slate-400">
-                      Tetap urut per tipe: PG → PGK → B/S → Jodoh → Isian → Esai
-                    </span>
-                  </span>
-                </label>
-                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input type="checkbox" checked={shuffleOptions} onChange={(e) => setShuffleOptions(e.target.checked)} />
-                  <span>Acak Opsi PG</span>
-                </label>
-                <label className="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={shuffleTrueFalseStatements}
-                    onChange={(e) => setShuffleTrueFalseStatements(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span>Acak Pernyataan B/S</span>
-                </label>
-                <label className="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={shuffleMatchingPairs}
-                    onChange={(e) => setShuffleMatchingPairs(e.target.checked)}
-                    className="mt-0.5"
-                  />
-                  <span>Acak Pasangan Menjodohkan</span>
-                </label>
-                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input type="checkbox" checked={detectTabSwitch} onChange={(e) => setDetectTabSwitch(e.target.checked)} />
-                  <span>Deteksi Pindah Tab &amp; Fokus</span>
-                </label>
-                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={requireFullscreen}
-                    onChange={(e) => setRequireFullscreen(e.target.checked)}
-                  />
-                  <span>Wajib Layar Penuh</span>
-                </label>
-                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={blockCopyPaste}
-                    onChange={(e) => setBlockCopyPaste(e.target.checked)}
-                  />
-                  <span>Blokir Copy/Paste</span>
-                </label>
-                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input type="checkbox" checked={enablePortraitLock} onChange={(e) => setEnablePortraitLock(e.target.checked)} />
-                  <span>Kunci Landscape HP</span>
-                </label>
-                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input type="checkbox" checked={showResult} onChange={(e) => setShowResult(e.target.checked)} />
-                  <span>Tampilkan Hasil Siswa</span>
-                </label>
-                <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showReviewAfterClosed}
-                    onChange={(e) => setShowReviewAfterClosed(e.target.checked)}
-                  />
-                  <span>Pembahasan Pasca-Tutup</span>
-                </label>
-              </div>
-
-              {/* Aturan Kuota, Bobot, & Durasi Per Tipe */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3">
-                <div>
-                  <h4 className="text-xs font-extrabold text-slate-900">
-                    Aturan Tipe Soal, Bobot Poin, Kuota Wajib Lengkap {timingMode === 'PER_TYPE' && '& Durasi Per Tipe'}
-                  </h4>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Setiap tipe yang diaktifkan wajib memiliki <strong>Maks. Soal &ge; 1</strong> dan harus terpenuhi seluruhnya sebelum ujian dapat diaktifkan.
-                  </p>
-                </div>
-                <div className="space-y-2">
-                  {CBT_QUESTION_TYPE_ORDER.map((qt) => {
-                    const rule = typeQuotas[qt];
-                    return (
-                      <div
-                        key={qt}
-                        className={`rounded-xl border p-2.5 flex flex-col gap-2 transition ${
-                          rule.enabled
-                            ? 'border-slate-200 bg-white'
-                            : 'border-slate-200/70 bg-slate-100/70 opacity-65'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={rule.enabled}
-                              onChange={(e) =>
-                                updateQuotaRule(qt, {
-                                  enabled: e.target.checked,
-                                  max: e.target.checked
-                                    ? Math.max(1, rule.max || DEFAULT_CBT_TYPE_QUOTAS[qt].max)
-                                    : 0,
-                                })
-                              }
-                              className="rounded text-emerald-600"
-                            />
-                            <span className="text-xs font-bold text-slate-800">
-                              {CBT_QUESTION_TYPE_LABELS[qt]}
-                            </span>
-                            {!rule.enabled && (
-                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
-                                Dinonaktifkan
-                              </span>
-                            )}
-                          </label>
-                          <div className={`flex flex-wrap items-center gap-2 text-[11px] ${!rule.enabled ? 'pointer-events-none' : ''}`}>
-                            {timingMode === 'PER_TYPE' && (
-                              <label className="inline-flex items-center gap-1 text-sky-800 font-semibold">
-                                <span>Durasi (mnt):</span>
-                                <input
-                                  type="number"
-                                  min={CBT_MIN_DURATION_MINUTES}
-                                  max={CBT_MAX_DURATION_MINUTES}
-                                  disabled={!rule.enabled}
-                                  value={rule.durationMinutes ?? 10}
-                                  onChange={(e) =>
-                                    updateQuotaRule(qt, {
-                                      durationMinutes: Math.max(
-                                        CBT_MIN_DURATION_MINUTES,
-                                        Number(e.target.value) || CBT_MIN_DURATION_MINUTES
-                                      ),
-                                    })
-                                  }
-                                  className="w-16 rounded-lg border border-sky-300 bg-sky-50/50 px-2 py-1 text-xs text-center font-bold text-sky-900"
-                                />
-                              </label>
-                            )}
-                            <label className="inline-flex items-center gap-1 text-slate-600">
-                              <span>Bobot:</span>
-                              <input
-                                type="number"
-                                min={0.5}
-                                max={100}
-                                step={0.5}
-                                disabled={!rule.enabled}
-                                value={rule.defaultWeight}
-                                onChange={(e) =>
-                                  updateQuotaRule(qt, {
-                                    defaultWeight: Math.max(0.5, Number(e.target.value) || 1),
-                                  })
-                                }
-                                className="w-16 rounded-lg border border-emerald-300 bg-emerald-50/40 px-2 py-1 text-xs text-center font-bold text-emerald-900"
-                              />
-                            </label>
-                            <label className="inline-flex items-center gap-1 text-slate-600">
-                              <span>Target Soal:</span>
-                              <input
-                                type="number"
-                                min={1}
-                                max={200}
-                                disabled={!rule.enabled}
-                                value={rule.max}
-                                onChange={(e) =>
-                                  updateQuotaRule(qt, { max: Math.max(1, Number(e.target.value) || 1) })
-                                }
-                                className="w-16 rounded-lg border border-slate-300 px-2 py-1 text-xs text-center font-semibold"
-                              />
-                            </label>
-
-                            {(qt === 'PG' || qt === 'PG_KOMPLEKS') && (
-                              <label className="inline-flex items-center gap-1 text-slate-600">
-                                <span>Maks. Opsi:</span>
-                                <input
-                                  type="number"
-                                  min={2}
-                                  max={6}
-                                  value={rule.optionCount ?? 5}
-                                  onChange={(e) =>
-                                    updateQuotaRule(qt, {
-                                      optionCount: Math.max(2, Math.min(6, Number(e.target.value) || 4)),
-                                    })
-                                  }
-                                  className="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs text-center font-semibold"
-                                />
-                              </label>
-                            )}
-
-                            {qt === 'BENAR_SALAH' && (
-                              <>
-                                <label className="inline-flex items-center gap-1 text-slate-600">
-                                  <span>Min. Pernyataan:</span>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={15}
-                                    value={rule.minStatements ?? 2}
-                                    onChange={(e) => {
-                                      const v = Math.max(1, Math.min(15, Number(e.target.value) || 1));
-                                      updateQuotaRule(qt, {
-                                        minStatements: v,
-                                        maxStatements: Math.max(v, rule.maxStatements ?? 5),
-                                      });
-                                    }}
-                                    className="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs text-center font-semibold"
-                                  />
-                                </label>
-                                <label className="inline-flex items-center gap-1 text-slate-600">
-                                  <span>Maks. Pernyataan:</span>
-                                  <input
-                                    type="number"
-                                    min={rule.minStatements ?? 1}
-                                    max={15}
-                                    value={rule.maxStatements ?? 5}
-                                    onChange={(e) => {
-                                      const v = Math.max(
-                                        rule.minStatements ?? 1,
-                                        Math.min(15, Number(e.target.value) || 5)
-                                      );
-                                      updateQuotaRule(qt, { maxStatements: v });
-                                    }}
-                                    className="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs text-center font-semibold"
-                                  />
-                                </label>
-                              </>
-                            )}
-
-                            {qt === 'MENJODOHKAN' && (
-                              <>
-                                <label className="inline-flex items-center gap-1 text-slate-600">
-                                  <span>Min. Pasangan:</span>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={15}
-                                    value={rule.minPairs ?? 2}
-                                    onChange={(e) => {
-                                      const v = Math.max(1, Math.min(15, Number(e.target.value) || 2));
-                                      updateQuotaRule(qt, {
-                                        minPairs: v,
-                                        maxPairs: Math.max(v, rule.maxPairs ?? 6),
-                                      });
-                                    }}
-                                    className="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs text-center font-semibold"
-                                  />
-                                </label>
-                                <label className="inline-flex items-center gap-1 text-slate-600">
-                                  <span>Maks. Pasangan:</span>
-                                  <input
-                                    type="number"
-                                    min={rule.minPairs ?? 1}
-                                    max={15}
-                                    value={rule.maxPairs ?? 6}
-                                    onChange={(e) => {
-                                      const v = Math.max(
-                                        rule.minPairs ?? 1,
-                                        Math.min(15, Number(e.target.value) || 6)
-                                      );
-                                      updateQuotaRule(qt, { maxPairs: v });
-                                    }}
-                                    className="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs text-center font-semibold"
-                                  />
-                                </label>
-                                <label className="inline-flex items-center gap-1 text-slate-600">
-                                  <span>Min. Pengecoh:</span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={10}
-                                    value={rule.minDistractors ?? 0}
-                                    onChange={(e) =>
-                                      updateQuotaRule(qt, {
-                                        minDistractors: Math.max(0, Math.min(10, Number(e.target.value) || 0)),
-                                      })
+                                    onClick={() => handleStatusToggleClick(ex)}
+                                    aria-label={
+                                      ex.status === 'ACTIVE'
+                                        ? `Tutup ujian ${ex.title}`
+                                        : `Aktifkan ujian ${ex.title}`
                                     }
-                                    className="w-14 rounded-lg border border-slate-300 px-2 py-1 text-xs text-center font-semibold"
-                                  />
-                                </label>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                                    className={`min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border ${
+                                      ex.status === 'ACTIVE'
+                                        ? 'border-slate-200 hover:bg-slate-100 text-slate-700'
+                                        : 'border-emerald-200 hover:bg-emerald-50 text-emerald-700'
+                                    }`}
+                                    title={ex.status === 'ACTIVE' ? 'Tutup Ujian' : 'Aktifkan Ujian'}
+                                  >
+                                    {ex.status === 'ACTIVE' ? (
+                                      <Square className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Play className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => openEditModal(ex)}
+                                    aria-label={`Edit ujian ${ex.title}`}
+                                    className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700"
+                                    title="Edit Mapel Ujian"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => requestDeleteExam(ex)}
+                                    aria-label={`Hapus ujian ${ex.title}`}
+                                    className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center p-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-700"
+                                    title="Hapus Mapel Ujian"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-              </div>
 
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {editingId ? 'Simpan Perubahan' : 'Tambahkan ke Jadwal'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Buat Sesi Susulan / Remedial */}
-      {remedialExam && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Buat Sesi Susulan / Remedial</h3>
-                <p className="text-[11px] text-slate-500 truncate">{remedialExam.title}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setRemedialExam(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3.5 text-xs">
-              <p className="text-slate-600 leading-relaxed">
-                Sistem akan mengelompokkan ke Jadwal Induk turunan berlabel Susulan/Remedial serta menyalin soal dan pengaturan durasi ujian ini.
-              </p>
-              <div className="space-y-2">
-                {(
-                  [
-                    {
-                      val: 'BOTH',
-                      title: 'Susulan + Remedial (Gabungan)',
-                      desc: 'Siswa yang belum ikut ujian DAN siswa dengan nilai akhir di bawah KKM.',
-                    },
-                    {
-                      val: 'SUSULAN',
-                      title: 'Khusus Ujian Susulan',
-                      desc: 'Hanya siswa aktif di rombel peserta yang belum mengumpulkan ujian.',
-                    },
-                    {
-                      val: 'REMEDIAL',
-                      title: 'Khusus Remedial Nilai < KKM',
-                      desc: 'Hanya siswa yang sudah mengerjakan tetapi nilai akhirnya di bawah KKM.',
-                    },
-                  ] as const
-                ).map((opt) => (
-                  <label
-                    key={opt.val}
-                    className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${
-                      remedialMode === opt.val
-                        ? 'border-violet-500 bg-violet-50/50'
-                        : 'border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="remedialMode"
-                      checked={remedialMode === opt.val}
-                      onChange={() => setRemedialMode(opt.val)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <span className="font-bold text-slate-900 block">{opt.title}</span>
-                      <span className="text-[11px] text-slate-500">{opt.desc}</span>
+                {totalExamPages > 1 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-600">
+                    <span className="tabular-nums">
+                      Menampilkan {(safeExamPage - 1) * EXAMS_PER_PAGE + 1}–
+                      {Math.min(safeExamPage * EXAMS_PER_PAGE, filteredScheduleExams.length)} dari{' '}
+                      {filteredScheduleExams.length} mapel ujian
                     </span>
-                  </label>
-                ))}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Mulai Susulan <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="datetime-local"
-                    required
-                    min={selectedSchedule ? `${selectedSchedule.end_date}T00:00` : undefined}
-                    value={remedialStartAt}
-                    onChange={(e) => setRemedialStartAt(e.target.value)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Batas Akhir Masuk <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="datetime-local"
-                    required
-                    min={remedialStartAt || (selectedSchedule ? `${selectedSchedule.end_date}T00:00` : undefined)}
-                    value={remedialEndAt}
-                    onChange={(e) => setRemedialEndAt(e.target.value)}
-                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                </div>
-                {selectedSchedule && (
-                  <p className="sm:col-span-2 text-[10px] text-slate-500">
-                    Tanggal mulai susulan tidak boleh sebelum hari terakhir jadwal induk asal ({selectedSchedule.end_date}).
-                  </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeExamPage <= 1}
+                        onClick={() => setExamPage((p) => Math.max(1, p - 1))}
+                        aria-label="Halaman mapel sebelumnya"
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold disabled:opacity-45"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>Sebelumnya</span>
+                      </button>
+                      <span className="px-2 text-[11px] font-bold tabular-nums">
+                        {safeExamPage}/{totalExamPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeExamPage >= totalExamPages}
+                        onClick={() => setExamPage((p) => Math.min(totalExamPages, p + 1))}
+                        aria-label="Halaman mapel berikutnya"
+                        className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold disabled:opacity-45"
+                      >
+                        <span>Berikutnya</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 )}
-              </div>
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setRemedialExam(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
-                >
-                  Batal
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleCreateRemedial()}
-                  className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Buat Sesi Susulan/Remedial
-                </button>
-              </div>
-            </div>
+              </>
+            )}
           </div>
         </div>
       )}
+
+      {/* Modals */}
+      <ScheduleFormModal
+        open={schedModalOpen}
+        busy={busy}
+        editingSchedId={editingSchedId}
+        activeYear={activeYear}
+        schedName={schedName}
+        onChangeSchedName={setSchedName}
+        schedCategory={schedCategory}
+        onChangeSchedCategory={setSchedCategory}
+        schedStartDate={schedStartDate}
+        onChangeSchedStartDate={setSchedStartDate}
+        schedEndDate={schedEndDate}
+        onChangeSchedEndDate={setSchedEndDate}
+        schedExamPeriodId={schedExamPeriodId}
+        onChangeSchedExamPeriodId={setSchedExamPeriodId}
+        examPeriods={examPeriods}
+        error={schedModalError}
+        onClose={closeSchedModal}
+        onSubmit={handleSaveSchedule}
+      />
+
+      <ExamItemFormModal
+        open={modalOpen}
+        busy={busy}
+        editingId={editingId}
+        activeScheduleObj={activeScheduleObj}
+        subjects={subjects}
+        subjectId={subjectId}
+        onChangeSubjectId={(nextSubj) => {
+          setSubjectId(nextSubj);
+          if (!editingId && !titleManuallyEdited && activeScheduleObj && gradeLevel) {
+            setTitle(buildDefaultTitle(activeScheduleObj.name, nextSubj, gradeLevel));
+          }
+        }}
+        gradeLevels={gradeLevels}
+        gradeLevel={gradeLevel}
+        onChangeGradeLevel={(nextGrade) =>
+          applyGradeLevelSelection(nextGrade, activeScheduleObj?.name, subjectId)
+        }
+        title={title}
+        onChangeTitle={(v) => {
+          setTitle(v);
+          setTitleManuallyEdited(true);
+        }}
+        status={status}
+        onChangeStatus={setStatus}
+        gradeClassrooms={gradeClassrooms}
+        selectedClassrooms={selectedClassrooms}
+        onToggleClassroom={toggleClassroom}
+        startAt={startAt}
+        onChangeStartAt={setStartAt}
+        endAt={endAt}
+        onChangeEndAt={setEndAt}
+        timingMode={timingMode}
+        onChangeTimingMode={setTimingMode}
+        durationMinutes={durationMinutes}
+        onChangeDurationMinutes={setDurationMinutes}
+        perTypeTotalDuration={perTypeTotalDuration}
+        maxViolations={maxViolations}
+        onChangeMaxViolations={setMaxViolations}
+        requirePin={requirePin}
+        onChangeRequirePin={setRequirePin}
+        examPin={examPin}
+        onChangeExamPin={setExamPin}
+        onRegenerateRandomPin={() => setExamPin(makeRandom6Pin())}
+        shuffleQuestions={shuffleQuestions}
+        onChangeShuffleQuestions={setShuffleQuestions}
+        shuffleOptions={shuffleOptions}
+        onChangeShuffleOptions={setShuffleOptions}
+        shuffleTrueFalseStatements={shuffleTrueFalseStatements}
+        onChangeShuffleTrueFalseStatements={setShuffleTrueFalseStatements}
+        shuffleMatchingPairs={shuffleMatchingPairs}
+        onChangeShuffleMatchingPairs={setShuffleMatchingPairs}
+        detectTabSwitch={detectTabSwitch}
+        onChangeDetectTabSwitch={setDetectTabSwitch}
+        requireFullscreen={requireFullscreen}
+        onChangeRequireFullscreen={setRequireFullscreen}
+        blockCopyPaste={blockCopyPaste}
+        onChangeBlockCopyPaste={setBlockCopyPaste}
+        enablePortraitLock={enablePortraitLock}
+        onChangeEnablePortraitLock={setEnablePortraitLock}
+        showResult={showResult}
+        onChangeShowResult={setShowResult}
+        showReviewAfterClosed={showReviewAfterClosed}
+        onChangeShowReviewAfterClosed={setShowReviewAfterClosed}
+        typeQuotas={typeQuotas}
+        onUpdateQuotaRule={updateQuotaRule}
+        error={examModalError}
+        onClose={closeExamModal}
+        onSubmit={handleSave}
+      />
+
+      <RemedialFormModal
+        examTitle={remedialExam?.title || null}
+        busy={busy}
+        remedialMode={remedialMode}
+        onChangeRemedialMode={setRemedialMode}
+        remedialStartAt={remedialStartAt}
+        onChangeRemedialStartAt={setRemedialStartAt}
+        remedialEndAt={remedialEndAt}
+        onChangeRemedialEndAt={setRemedialEndAt}
+        parentEndDate={selectedSchedule?.end_date || null}
+        error={remedialModalError}
+        onClose={closeRemedialModal}
+        onSubmit={handleCreateRemedial}
+      />
+
+      <UjianConfirmModal
+        open={Boolean(confirmDialog)}
+        busy={busy}
+        title={confirmDialog?.title || ''}
+        description={confirmDialog?.description || ''}
+        confirmLabel={confirmDialog?.confirmLabel || 'Konfirmasi'}
+        tone={confirmDialog?.tone || 'danger'}
+        onClose={() => setConfirmDialog(null)}
+        onConfirm={() => void handleConfirmDialogAction()}
+      />
     </div>
   );
 }
