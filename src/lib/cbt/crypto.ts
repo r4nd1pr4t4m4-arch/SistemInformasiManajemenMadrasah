@@ -127,3 +127,108 @@ export function generateExamPin(digits = 6): string {
   const max = 10 ** digits - 1;
   return String(crypto.randomInt(min, max + 1));
 }
+
+export const CBT_SESSION_COOKIE = 'simms_cbt_session';
+export const CBT_SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 jam
+
+export interface CbtStudentSessionPayload {
+  accountId: string;
+  studentId: string;
+  username: string;
+  sessionToken: string;
+  exp: number;
+}
+
+export interface AuthenticatedCbtStudent {
+  accountId: string;
+  studentId: string;
+  username: string;
+  participantNumber: string | null;
+  sessionToken: string;
+  fullName: string;
+  nis: string | null;
+  nisn: string | null;
+  classroomId: string | null;
+  classroomName: string | null;
+  gradeLevel: string | null;
+  hasAvatar: boolean;
+  avatarUrl: string | null;
+}
+
+export type PublicCbtStudentProfile = Omit<AuthenticatedCbtStudent, 'sessionToken'>;
+
+export function toPublicCbtStudent(student: AuthenticatedCbtStudent): PublicCbtStudentProfile {
+  const { sessionToken: _omitted, ...publicProfile } = student;
+  void _omitted;
+  return publicProfile;
+}
+
+export function isEqualTokenTimingSafe(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getCbtSessionSecret(): string {
+  const secret = process.env.CBT_SESSION_SECRET?.trim();
+  if (!secret || secret.length < 32) {
+    throw new Error(
+      'CBT_SESSION_SECRET belum dikonfigurasi (minimal 32 karakter) di .env.local. Jalankan `npm run cbt:secrets`.'
+    );
+  }
+  return secret;
+}
+
+export function signCbtStudentSession(payload: Omit<CbtStudentSessionPayload, 'exp'>): string {
+  const fullPayload: CbtStudentSessionPayload = {
+    ...payload,
+    exp: Math.floor(Date.now() / 1000) + CBT_SESSION_TTL_SECONDS,
+  };
+  const body = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getCbtSessionSecret())
+    .update(body)
+    .digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyCbtStudentSessionToken(rawCookie: string | undefined | null): CbtStudentSessionPayload | null {
+  if (!rawCookie) return null;
+  const parts = rawCookie.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', getCbtSessionSecret())
+      .update(body)
+      .digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return null;
+    }
+    const decoded = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8')
+    ) as CbtStudentSessionPayload;
+    if (
+      typeof decoded?.accountId !== 'string' ||
+      typeof decoded?.studentId !== 'string' ||
+      typeof decoded?.username !== 'string' ||
+      typeof decoded?.sessionToken !== 'string' ||
+      !decoded.accountId ||
+      !decoded.studentId ||
+      !decoded.sessionToken
+    ) {
+      return null;
+    }
+    if (typeof decoded.exp !== 'number' || decoded.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}

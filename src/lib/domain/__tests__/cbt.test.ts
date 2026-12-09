@@ -27,7 +27,10 @@ import {
   generateCbtPassword10,
   generateExamPin,
   hashCbtPassword,
+  signCbtStudentSession,
+  toPublicCbtStudent,
   verifyCbtPassword,
+  verifyCbtStudentSessionToken,
 } from '../../cbt/crypto';
 import { canAccessPortalPath, hasRolePermission, PERMISSIONS } from '../../auth/rbac';
 import { CBT_EXAM_THEMES, getStudentExamTheme } from '../../cbt/exam-theme';
@@ -128,6 +131,20 @@ import {
   sanitizeLogsSearchQuery,
   validateCbtConfigFormInput,
 } from '../../cbt/pengaturan-helpers';
+import {
+  CBT_LAST_USERNAME_STORAGE_KEY,
+  escapeCbtLikePattern,
+  formatLockoutCountdown,
+  isValidBrandingLogoUrl,
+  looksLikeStaffEmail,
+  normalizeCbtBranding,
+  normalizeCbtLoginUsername,
+  resolveCbtLoginErrorMessage,
+  resolveSafeCbtRedirectPath,
+  safeReadLastCbtUsername,
+  safeWriteLastCbtUsername,
+  validateCbtLoginFormInput,
+} from '../../cbt/login-helpers';
 
 test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
   const input = `[PG]
@@ -2132,4 +2149,166 @@ test('pengaturan helpers validate config dates/bounds/key conflict, sanitize Pos
   assert.equal(hasRolePermission(['WAKA_KURIKULUM'], PERMISSIONS.CBT_CONFIG_MANAGE), false);
   assert.equal(hasRolePermission(['KEPALA_TU'], PERMISSIONS.CBT_CONFIG_MANAGE), false);
   assert.equal(hasRolePermission(['KEPALA_LEMBAGA'], PERMISSIONS.CBT_CONFIG_MANAGE), false);
+});
+
+test('CBT login helpers escape LIKE wildcards, validate credentials, detect staff email, guard redirects & storage, and sanitize branding', () => {
+  // PostgREST LIKE wildcard escaping
+  assert.equal(escapeCbtLikePattern('S-001_%\\admin'), 'S-001\\_\\%\\\\admin');
+
+  // Username normalization & staff email detection
+  assert.equal(normalizeCbtLoginUsername('  S-00123\u0000\n '), 'S-00123');
+  assert.equal(looksLikeStaffEmail('guru@sekolah.sch.id'), true);
+  assert.equal(looksLikeStaffEmail('S-0091234567'), false);
+
+  // Form validation
+  const okForm = validateCbtLoginFormInput({ username: ' S-0091234567 ', password: ' ABCD1234! ' });
+  assert.equal(okForm.valid, true);
+  assert.equal(okForm.normalizedUsername, 'S-0091234567');
+
+  const emptyForm = validateCbtLoginFormInput({ username: '   ', password: '' });
+  assert.equal(emptyForm.valid, false);
+  assert.ok(emptyForm.errors.username);
+  assert.ok(emptyForm.errors.password);
+
+  const shortForm = validateCbtLoginFormInput({ username: 'A', password: '1' });
+  assert.equal(shortForm.valid, false);
+  assert.ok(shortForm.errors.username);
+  assert.ok(shortForm.errors.password);
+
+  const ctrlForm = validateCbtLoginFormInput({ username: 'S-123\x07', password: 'abc\ndef' });
+  assert.equal(ctrlForm.valid, false);
+  assert.ok(ctrlForm.errors.username);
+  assert.ok(ctrlForm.errors.password);
+
+  // Safe redirect path resolution
+  assert.equal(resolveSafeCbtRedirectPath('/cbt'), '/cbt');
+  assert.equal(resolveSafeCbtRedirectPath('/cbt/nilai'), '/cbt/nilai');
+  assert.equal(resolveSafeCbtRedirectPath('/cbt/ujian/123?tab=1'), '/cbt/ujian/123?tab=1');
+  assert.equal(resolveSafeCbtRedirectPath('/cbt/login'), '/cbt');
+  assert.equal(resolveSafeCbtRedirectPath('/cbt/login?u=S-1'), '/cbt');
+  assert.equal(resolveSafeCbtRedirectPath('//evil.com/cbt'), '/cbt');
+  assert.equal(resolveSafeCbtRedirectPath('https://evil.com/cbt'), '/cbt');
+  assert.equal(resolveSafeCbtRedirectPath('/portal/cbt'), '/cbt');
+  assert.equal(resolveSafeCbtRedirectPath('/cbt\\evil'), '/cbt');
+  assert.equal(resolveSafeCbtRedirectPath('/cbt\n'), '/cbt');
+
+  // Countdown formatting
+  assert.equal(formatLockoutCountdown(0), '00:00');
+  assert.equal(formatLockoutCountdown(-5), '00:00');
+  assert.equal(formatLockoutCountdown(125), '02:05');
+
+  // Branding logo URL sanitization
+  assert.equal(isValidBrandingLogoUrl('/icons/logo.png'), true);
+  assert.equal(isValidBrandingLogoUrl('https://cdn.example.com/logo.png'), true);
+  assert.equal(isValidBrandingLogoUrl('javascript:alert(1)'), false);
+  assert.equal(isValidBrandingLogoUrl('data:text/html,<script>'), false);
+  assert.equal(isValidBrandingLogoUrl('//evil.com/logo.png'), false);
+
+  const safeBrand = normalizeCbtBranding({
+    app_title: '  CBT Sekolah  ',
+    logo_url: 'javascript:alert(1)',
+  });
+  assert.equal(safeBrand.app_title, 'CBT Sekolah');
+  assert.equal(safeBrand.logo_url, null);
+
+  // Error message fallback resolution
+  assert.equal(resolveCbtLoginErrorMessage(409, { error: 'Konflik sesi' }), 'Konflik sesi');
+  assert.ok(resolveCbtLoginErrorMessage(429, null).includes('Terlalu banyak'));
+  assert.ok(resolveCbtLoginErrorMessage(401, null).includes('tidak sesuai'));
+
+  // Safe localStorage wrapper (including throwing browser storage)
+  const memMap = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      memMap.delete(k);
+    },
+  };
+  assert.equal(safeWriteLastCbtUsername(' S-12345 ', true, mockStorage), true);
+  assert.equal(memMap.get(CBT_LAST_USERNAME_STORAGE_KEY), 'S-12345');
+  assert.equal(safeReadLastCbtUsername(mockStorage), 'S-12345');
+  assert.equal(safeWriteLastCbtUsername('S-12345', false, mockStorage), true);
+  assert.equal(safeReadLastCbtUsername(mockStorage), '');
+
+  const throwingStorage = {
+    getItem: () => {
+      throw new Error('SecurityError');
+    },
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+    removeItem: () => {
+      throw new Error('SecurityError');
+    },
+  };
+  assert.equal(safeReadLastCbtUsername(throwingStorage), '');
+  assert.equal(safeWriteLastCbtUsername('S-12345', true, throwingStorage), false);
+});
+
+test('CBT student session token verification rejects tampering/expiry and strips sessionToken from public profile', () => {
+  const prevSecret = process.env.CBT_SESSION_SECRET;
+  process.env.CBT_SESSION_SECRET = 'test-cbt-session-secret-minimum-32-chars-long';
+
+  try {
+    const signed = signCbtStudentSession({
+      accountId: 'acc-1',
+      studentId: 'stu-1',
+      username: 'S-20260001',
+      sessionToken: 'tok-secret-123',
+    });
+
+    const verified = verifyCbtStudentSessionToken(signed);
+    assert.ok(verified);
+    assert.equal(verified?.accountId, 'acc-1');
+    assert.equal(verified?.studentId, 'stu-1');
+    assert.equal(verified?.username, 'S-20260001');
+    assert.equal(verified?.sessionToken, 'tok-secret-123');
+
+    // Malformed & tampered tokens
+    assert.equal(verifyCbtStudentSessionToken(null), null);
+    assert.equal(verifyCbtStudentSessionToken('invalid-token'), null);
+    assert.equal(verifyCbtStudentSessionToken(`${signed}tamper`), null);
+
+    // Expired token
+    const expiredPayload = Buffer.from(
+      JSON.stringify({
+        accountId: 'acc-1',
+        studentId: 'stu-1',
+        username: 'S-20260001',
+        sessionToken: 'tok-secret-123',
+        exp: Math.floor(Date.now() / 1000) - 60,
+      }),
+      'utf8'
+    ).toString('base64url');
+    assert.equal(verifyCbtStudentSessionToken(`${expiredPayload}.fakesig`), null);
+
+    // Strip sessionToken from public profile
+    const publicProfile = toPublicCbtStudent({
+      accountId: 'acc-1',
+      studentId: 'stu-1',
+      username: 'S-20260001',
+      participantNumber: '001',
+      sessionToken: 'tok-secret-123',
+      fullName: 'Siswa Uji',
+      nis: '1234',
+      nisn: '20260001',
+      classroomId: 'cls-1',
+      classroomName: 'IX-A',
+      gradeLevel: '9',
+      hasAvatar: false,
+      avatarUrl: null,
+    });
+    assert.equal('sessionToken' in publicProfile, false);
+    assert.equal(publicProfile.fullName, 'Siswa Uji');
+    assert.equal(publicProfile.username, 'S-20260001');
+  } finally {
+    if (prevSecret === undefined) {
+      delete process.env.CBT_SESSION_SECRET;
+    } else {
+      process.env.CBT_SESSION_SECRET = prevSecret;
+    }
+  }
 });
