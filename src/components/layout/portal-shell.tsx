@@ -134,6 +134,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   // Pintasan keyboard global Ctrl+K / Cmd+K untuk Command Palette
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
+      if (document.documentElement.dataset.surveySessionActive === 'true') {
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandOpen((prev) => !prev);
@@ -272,6 +275,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
     const onPopState = () => {
       if (exitingPwaRef.current) return;
+      if (document.documentElement.dataset.surveySessionActive === 'true') return;
       if (sidebarOpen) {
         setSidebarOpen(false);
         window.history.pushState({ __simmsPwaExitGuard: true }, '', window.location.href);

@@ -1,16 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { PERMISSIONS, requireApiRoles } from '@/lib/auth/api-guard';
+import {
+  SURVEY_PERIOD_SLUG_REGEX,
+  validateSurveyPeriodStatusTransition,
+  type SurveyPeriodStatus,
+} from '@/lib/domain/survei';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { recordAuditLog } from '@/lib/security/audit-log';
 import {
   createSurveySupabaseAdminClient,
   diagnoseSurveySupabaseKey,
 } from '@/lib/supabase/survey-admin';
-
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+import {
+  syncSurveyPeriodSchedules,
+  UUID_REGEX,
+} from '@/lib/survei/server-service';
 
 const updatePeriodSchema = z.object({
   title: z
@@ -26,7 +31,7 @@ const updatePeriodSchema = z.object({
     .min(4, 'Slug tautan orang tua minimal 4 karakter.')
     .max(80, 'Slug tautan orang tua maksimal 80 karakter.')
     .regex(
-      SLUG_REGEX,
+      SURVEY_PERIOD_SLUG_REGEX,
       'Slug hanya boleh huruf kecil, angka, dan tanda hubung (-).'
     )
     .optional(),
@@ -82,44 +87,100 @@ export async function PATCH(
     }
 
     const surveyDb = createSurveySupabaseAdminClient();
+    await syncSurveyPeriodSchedules(surveyDb);
 
-    // Validasi rentang tanggal termasuk saat hanya satu sisi (starts_at / ends_at) yang diubah
-    if (payload.starts_at !== undefined || payload.ends_at !== undefined) {
-      const { data: currentRow } = await surveyDb
-        .from('survey_periods')
-        .select('starts_at, ends_at')
-        .eq('id', id)
-        .maybeSingle();
+    const { data: currentRow, error: currentErr } = await surveyDb
+      .from('survey_periods')
+      .select('id, title, status, starts_at, ends_at')
+      .eq('id', id)
+      .maybeSingle();
 
-      const effectiveStart =
-        payload.starts_at !== undefined
-          ? payload.starts_at
-          : currentRow?.starts_at ?? null;
-      const effectiveEnd =
-        payload.ends_at !== undefined
-          ? payload.ends_at
-          : currentRow?.ends_at ?? null;
+    if (currentErr) {
+      return apiErrorResponse(
+        currentErr,
+        'Gagal memuat data periode survei.',
+        503,
+        'PATCH /api/survei/periods/[id] (fetch)'
+      );
+    }
 
-      if (
-        effectiveStart &&
-        effectiveEnd &&
-        new Date(effectiveEnd).getTime() <= new Date(effectiveStart).getTime()
-      ) {
+    if (!currentRow) {
+      return NextResponse.json(
+        { error: 'Periode survei tidak ditemukan.' },
+        { status: 404 }
+      );
+    }
+
+    const effectiveStart =
+      payload.starts_at !== undefined
+        ? payload.starts_at
+        : (currentRow.starts_at as string | null) ?? null;
+    const effectiveEnd =
+      payload.ends_at !== undefined
+        ? payload.ends_at
+        : (currentRow.ends_at as string | null) ?? null;
+
+    if (
+      (payload.starts_at !== undefined || payload.ends_at !== undefined) &&
+      effectiveStart &&
+      effectiveEnd &&
+      new Date(effectiveEnd).getTime() <= new Date(effectiveStart).getTime()
+    ) {
+      return NextResponse.json(
+        { error: 'Tanggal selesai harus lebih besar dari tanggal mulai.' },
+        { status: 400 }
+      );
+    }
+
+    if (payload.status !== undefined) {
+      let hasResponses = false;
+      if (payload.status === 'DRAFT' && currentRow.status !== 'DRAFT') {
+        const { count, error: countErr } = await surveyDb
+          .from('survey_responses')
+          .select('id', { count: 'exact', head: true })
+          .eq('period_id', id);
+        if (countErr) {
+          return apiErrorResponse(
+            countErr,
+            'Gagal memverifikasi jawaban periode survei.',
+            503,
+            'PATCH /api/survei/periods/[id] (response count)'
+          );
+        }
+        hasResponses = (count ?? 0) > 0;
+      }
+
+      const transition = validateSurveyPeriodStatusTransition({
+        currentStatus: currentRow.status as SurveyPeriodStatus,
+        nextStatus: payload.status,
+        effectiveEndsAt: effectiveEnd,
+        hasResponses,
+      });
+      if (!transition.ok) {
         return NextResponse.json(
-          { error: 'Tanggal selesai harus lebih besar dari tanggal mulai.' },
-          { status: 400 }
+          { error: transition.error },
+          { status: transition.status }
         );
       }
     }
 
     // Cegah lebih dari 1 periode OPEN sekaligus
     if (payload.status === 'OPEN') {
-      const { data: existingOpen } = await surveyDb
+      const { data: existingOpen, error: existingOpenErr } = await surveyDb
         .from('survey_periods')
         .select('id, title')
         .eq('status', 'OPEN')
         .neq('id', id)
         .limit(1);
+
+      if (existingOpenErr) {
+        return apiErrorResponse(
+          existingOpenErr,
+          'Gagal memverifikasi periode aktif lain.',
+          503,
+          'PATCH /api/survei/periods/[id] (open check)'
+        );
+      }
 
       if (existingOpen && existingOpen.length > 0) {
         return NextResponse.json(
@@ -219,17 +280,42 @@ export async function DELETE(
       );
     }
 
-    // Lindungi data mentah: cegah hapus jika sudah ada respons masuk
-    const { count: responseCount } = await surveyDb
-      .from('survey_responses')
-      .select('id', { count: 'exact', head: true })
-      .eq('period_id', id);
-
-    if ((responseCount ?? 0) > 0) {
+    if (existing.status === 'OPEN') {
       return NextResponse.json(
         {
           error:
-            'Periode survei yang sudah memiliki jawaban masuk tidak dapat dihapus demi menjaga integritas arsip. Ubah statusnya menjadi ARCHIVED.',
+            'Periode survei yang sedang aktif (OPEN) tidak dapat dihapus. Tutup periode terlebih dahulu.',
+        },
+        { status: 409 }
+      );
+    }
+
+    // Lindungi data mentah & progres responden: cek error query terlebih dahulu (fail-closed)
+    const [respCountRes, compCountRes] = await Promise.all([
+      surveyDb
+        .from('survey_responses')
+        .select('id', { count: 'exact', head: true })
+        .eq('period_id', id),
+      surveyDb
+        .from('survey_completion_status')
+        .select('id', { count: 'exact', head: true })
+        .eq('period_id', id),
+    ]);
+
+    if (respCountRes.error || compCountRes.error) {
+      return apiErrorResponse(
+        respCountRes.error ?? compCountRes.error,
+        'Gagal memverifikasi data jawaban periode survei sebelum penghapusan.',
+        503,
+        'DELETE /api/survei/periods/[id] (guard)'
+      );
+    }
+
+    if ((respCountRes.count ?? 0) > 0 || (compCountRes.count ?? 0) > 0) {
+      return NextResponse.json(
+        {
+          error:
+            'Periode survei yang sudah memiliki progres/jawaban responden tidak dapat dihapus demi menjaga integritas arsip. Ubah statusnya menjadi ARCHIVED.',
         },
         { status: 409 }
       );

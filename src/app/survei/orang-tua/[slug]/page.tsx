@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import {
   AlertCircle,
+  ArrowLeft,
   ClipboardCheck,
   Loader2,
   RefreshCw,
@@ -13,8 +14,16 @@ import {
 } from 'lucide-react';
 import {
   SurveyModuleRunner,
+  type SurveyDraftState,
   type SurveyTaskDescriptor,
 } from '@/components/survei/survey-module-runner';
+import { SurveyIntroCard } from '@/components/survei/survey-intro-card';
+import {
+  SurveySessionWorkspace,
+  exitSurveyFullscreen,
+  requestSurveyFullscreen,
+  type SurveyFullscreenMode,
+} from '@/components/survei/survey-session-workspace';
 import type { SurveyQuestionItem } from '@/lib/domain/survei';
 
 interface VerifyPageData {
@@ -47,6 +56,8 @@ interface PublicSurveyData {
   startTokens: Record<string, string>;
 }
 
+const REQUEST_TIMEOUT_MS = 20_000;
+
 export default function PublicParentSurveyPage() {
   const params = useParams<{ slug: string }>();
   const slug = typeof params?.slug === 'string' ? params.slug.trim() : '';
@@ -64,6 +75,14 @@ export default function PublicParentSurveyPage() {
   const [verifying, setVerifying] = useState(false);
   const [switchingChild, setSwitchingChild] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [sessionStarted, setSessionStarted] = useState(false);
+  const [viewCompletedDetails, setViewCompletedDetails] = useState(false);
+  const [startingSession, setStartingSession] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [fullscreenMode, setFullscreenMode] =
+    useState<SurveyFullscreenMode>('native');
+  const [fullscreenEntered, setFullscreenEntered] = useState(true);
+  const [draftState, setDraftState] = useState<SurveyDraftState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
 
@@ -71,15 +90,30 @@ export default function PublicParentSurveyPage() {
     async (
       signal?: AbortSignal,
       expectedSeq?: number
-    ): Promise<{ ok: boolean; status?: number; error?: string }> => {
+    ): Promise<{
+      ok: boolean;
+      status?: number;
+      error?: string;
+      data?: PublicSurveyData;
+    }> => {
+      const localController = signal ? null : new AbortController();
+      const activeSignal = signal ?? localController?.signal;
+      let didTimeout = false;
+      const timeoutId = localController
+        ? window.setTimeout(() => {
+            didTimeout = true;
+            localController.abort();
+          }, REQUEST_TIMEOUT_MS)
+        : null;
+
       try {
         const res = await fetch(
           `/api/survei/public-parent/${encodeURIComponent(slug)}/submit`,
-          { cache: 'no-store', signal }
+          { cache: 'no-store', signal: activeSignal }
         );
         const json = await res.json().catch(() => ({}));
         if (
-          signal?.aborted ||
+          activeSignal?.aborted ||
           (expectedSeq !== undefined && expectedSeq !== loadSeqRef.current)
         ) {
           return { ok: false };
@@ -93,10 +127,20 @@ export default function PublicParentSurveyPage() {
               'Gagal memuat formulir survei. Pastikan cookie browser aktif lalu coba verifikasi ulang.',
           };
         }
-        setSurveyData(json as PublicSurveyData);
-        return { ok: true, status: res.status };
+        const parsed = json as PublicSurveyData;
+        setSurveyData(parsed);
+        setStartError(null);
+        return { ok: true, status: res.status, data: parsed };
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
+          if (didTimeout) {
+            return {
+              ok: false,
+              status: 408,
+              error:
+                'Permintaan ke server melebihi batas waktu. Periksa koneksi internet Anda lalu coba lagi.',
+            };
+          }
           return { ok: false };
         }
         return {
@@ -105,6 +149,8 @@ export default function PublicParentSurveyPage() {
             (err as Error)?.message ||
             'Gagal terhubung ke server. Periksa koneksi internet Anda.',
         };
+      } finally {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
       }
     },
     [slug]
@@ -112,6 +158,12 @@ export default function PublicParentSurveyPage() {
 
   const executeInitialLoad = useCallback(
     async (controller: AbortController, seq: number) => {
+      let didTimeout = false;
+      const timeoutId = window.setTimeout(() => {
+        didTimeout = true;
+        controller.abort();
+      }, REQUEST_TIMEOUT_MS);
+
       try {
         const res = await fetch(
           `/api/survei/public-parent/${encodeURIComponent(slug)}/verify`,
@@ -150,15 +202,27 @@ export default function PublicParentSurveyPage() {
           setSurveyData(null);
         }
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
-        if (!controller.signal.aborted && seq === loadSeqRef.current) {
+        if (seq !== loadSeqRef.current) return;
+        if ((err as Error)?.name === 'AbortError') {
+          if (didTimeout) {
+            setError(
+              'Permintaan ke server melebihi batas waktu. Periksa koneksi internet Anda lalu coba lagi.'
+            );
+          }
+          return;
+        }
+        if (!controller.signal.aborted) {
           setError(
             (err as Error)?.message ||
               'Gagal memuat tautan survei. Periksa koneksi internet Anda.'
           );
         }
       } finally {
-        if (!controller.signal.aborted && seq === loadSeqRef.current) {
+        window.clearTimeout(timeoutId);
+        if (
+          (!controller.signal.aborted || didTimeout) &&
+          seq === loadSeqRef.current
+        ) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -216,19 +280,30 @@ export default function PublicParentSurveyPage() {
       return;
     }
 
+    // Panggil requestFullscreen() secara sinkron sebelum await apa pun agar user gesture terjaga
+    const fsPromise = requestSurveyFullscreen();
     setVerifying(true);
     setVerifyError(null);
+    setStartError(null);
+    const verifyController = new AbortController();
+    const verifyTimeout = window.setTimeout(
+      () => verifyController.abort(),
+      REQUEST_TIMEOUT_MS
+    );
+
     try {
       const res = await fetch(
         `/api/survei/public-parent/${encodeURIComponent(slug)}/verify`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: verifyController.signal,
           body: JSON.stringify({ classroomId, nisn: cleanNisn }),
         }
       );
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
+        void exitSurveyFullscreen();
         if (res.status === 403) {
           setVerifyData((prev) =>
             prev
@@ -241,7 +316,8 @@ export default function PublicParentSurveyPage() {
 
       const seq = ++loadSeqRef.current;
       const loaded = await loadSurveyForm(undefined, seq);
-      if (!loaded.ok) {
+      if (!loaded.ok || !loaded.data) {
+        void exitSurveyFullscreen();
         throw new Error(
           loaded.error ||
             'Verifikasi berhasil, tetapi sesi tidak tersimpan. Pastikan cookie di browser Anda aktif.'
@@ -260,25 +336,114 @@ export default function PublicParentSurveyPage() {
             : prev
         );
       }
+
+      const loadedRequired = loaded.data.totalRequiredItems ?? 2;
+      const loadedDone =
+        loadedRequired > 0 &&
+        loaded.data.completedKeys.length >= loadedRequired;
+
+      if (loadedDone) {
+        void exitSurveyFullscreen();
+        setSessionStarted(false);
+        setViewCompletedDetails(true);
+      } else {
+        const fsRes = await fsPromise;
+        setFullscreenMode(fsRes.mode);
+        setFullscreenEntered(fsRes.entered);
+        setViewCompletedDetails(false);
+        setSessionStarted(true);
+      }
     } catch (err) {
-      setVerifyError(
-        (err as Error)?.message ||
-          'Verifikasi gagal. Periksa kembali kelas & NISN anak Anda.'
-      );
+      void exitSurveyFullscreen();
+      if ((err as Error)?.name === 'AbortError') {
+        setVerifyError(
+          'Permintaan verifikasi melebihi batas waktu. Periksa koneksi internet Anda lalu coba lagi.'
+        );
+      } else {
+        setVerifyError(
+          (err as Error)?.message ||
+            'Verifikasi gagal. Periksa kembali kelas & NISN anak Anda.'
+        );
+      }
     } finally {
+      window.clearTimeout(verifyTimeout);
       setVerifying(false);
+    }
+  }
+
+  async function handleStartExistingSession() {
+    if (startingSession || switchingChild) return;
+    const fsPromise = requestSurveyFullscreen();
+    setStartingSession(true);
+    setStartError(null);
+
+    try {
+      const seq = ++loadSeqRef.current;
+      const [fsRes, loaded] = await Promise.all([
+        fsPromise,
+        loadSurveyForm(undefined, seq),
+      ]);
+      if (!loaded.ok || !loaded.data) {
+        void exitSurveyFullscreen();
+        if (loaded.status === 401) {
+          setSurveyData(null);
+          setVerifyData((prev) =>
+            prev ? { ...prev, verifiedSession: null } : prev
+          );
+          setVerifyError(
+            loaded.error ||
+              'Sesi verifikasi berakhir. Silakan verifikasi Rombel & NISN anak kembali.'
+          );
+        } else {
+          setStartError(
+            loaded.error || 'Gagal memuat formulir survei. Silakan coba lagi.'
+          );
+        }
+        return;
+      }
+
+      const freshRequired = loaded.data.totalRequiredItems ?? 2;
+      const freshDone =
+        freshRequired > 0 &&
+        loaded.data.completedKeys.length >= freshRequired;
+
+      if (freshDone) {
+        void exitSurveyFullscreen();
+        setSessionStarted(false);
+        return;
+      }
+
+      setFullscreenMode(fsRes.mode);
+      setFullscreenEntered(fsRes.entered);
+      setViewCompletedDetails(false);
+      setSessionStarted(true);
+    } finally {
+      setStartingSession(false);
     }
   }
 
   async function handleSwitchChild() {
     if (switchingChild) return;
+    abortRef.current?.abort();
+    loadSeqRef.current += 1;
     setSwitchingChild(true);
+    const deleteController = new AbortController();
+    const deleteTimeout = window.setTimeout(
+      () => deleteController.abort(),
+      10_000
+    );
     try {
       await fetch(`/api/survei/public-parent/${encodeURIComponent(slug)}/verify`, {
         method: 'DELETE',
         cache: 'no-store',
+        signal: deleteController.signal,
       }).catch(() => {});
     } finally {
+      window.clearTimeout(deleteTimeout);
+      void exitSurveyFullscreen();
+      setSessionStarted(false);
+      setViewCompletedDetails(false);
+      setStartError(null);
       setSurveyData(null);
       setVerifyData((prev) => (prev ? { ...prev, verifiedSession: null } : prev));
       setVerifyError(null);
@@ -382,137 +547,257 @@ export default function PublicParentSurveyPage() {
             </div>
           </div>
         ) : surveyData ? (
-          <div className="space-y-4">
-            {/* Bar Identitas Anak & Tombol Ganti Anak (untuk Orang Tua dengan >1 Anak) */}
-            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-                  <UserRoundCheck className="h-4 w-4" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    Sesi Terverifikasi
-                  </p>
-                  <p className="truncate text-sm font-bold text-slate-900">
-                    {surveyData.child.studentName}{' '}
-                    <span className="font-normal text-slate-500">
-                      • Kelas {surveyData.child.classroomName}
-                    </span>
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={switchingChild}
-                aria-busy={switchingChild || undefined}
-                onClick={() => void handleSwitchChild()}
-                className="inline-flex min-h-[40px] w-full sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-60 transition"
-              >
-                {switchingChild ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Users className="h-3.5 w-3.5" />
-                )}
-                {switchingChild ? 'Mengakhiri Sesi...' : 'Isi untuk Anak Lain'}
-              </button>
-            </div>
-
-            <SurveyModuleRunner
-              key={`${surveyData.period.id}::${surveyData.child.studentName}::${surveyData.child.classroomName}`}
-              periodTitle={surveyData.period.title}
-              periodSubtitle={`Tahun Ajaran ${surveyData.period.academic_year_label} • Semester ${surveyData.period.semester}`}
-              respondentLabel={`Orang Tua / Wali dari: ${surveyData.child.studentName} • Kelas ${surveyData.child.classroomName}`}
-              tasks={tasks}
-              completedKeys={surveyData.completedKeys}
-              totalRequiredItems={surveyData.totalRequiredItems}
-              startTokens={surveyData.startTokens}
-              onSubmitTask={async (payload) => {
-                try {
-                  const res = await fetch(
-                    `/api/survei/public-parent/${encodeURIComponent(slug)}/submit`,
-                    {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(payload),
-                    }
-                  );
-                  const json = await res.json().catch(() => ({}));
-                  if (res.status === 401) {
-                    setSurveyData(null);
-                    setVerifyData((prev) =>
-                      prev ? { ...prev, verifiedSession: null } : prev
-                    );
-                    setVerifyError(
-                      json?.error ||
-                        'Sesi verifikasi berakhir. Silakan verifikasi Rombel & NISN anak kembali.'
-                    );
-                    return {
-                      ok: false,
-                      error:
-                        json?.error ||
-                        'Sesi verifikasi berakhir. Silakan verifikasi ulang.',
-                    };
-                  }
-                  if (res.status === 403) {
-                    void loadInitial(true);
-                    return {
-                      ok: false,
-                      error:
-                        json?.error || 'Periode survei ini saat ini sedang ditutup.',
-                    };
-                  }
-                  if (res.status === 409) {
-                    const seq = ++loadSeqRef.current;
-                    await loadSurveyForm(undefined, seq);
-                    return { ok: true };
-                  }
-                  if (res.status === 429) {
-                    return {
-                      ok: false,
-                      error:
-                        json?.error ||
-                        'Terlalu banyak pengiriman dalam waktu singkat. Tunggu sebentar lalu coba lagi.',
-                    };
-                  }
-                  if (!res.ok) {
-                    return {
-                      ok: false,
-                      error: json?.error || 'Gagal menyimpan jawaban survei.',
-                      fieldErrors: json?.fieldErrors,
-                    };
-                  }
-                  const seq = ++loadSeqRef.current;
-                  await loadSurveyForm(undefined, seq);
-                  return { ok: true };
-                } catch (err) {
-                  return {
-                    ok: false,
-                    error:
-                      (err as Error)?.message ||
-                      'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.',
-                  };
+          !sessionStarted && !viewCompletedDetails ? (
+            <div className="py-1 sm:py-2">
+              <SurveyIntroCard
+                periodSubtitle={`TA ${surveyData.period.academic_year_label} • Semester ${surveyData.period.semester}`}
+                periodTitle={surveyData.period.title}
+                description="Sesi anak terverifikasi. Lanjutkan pengisian survei orang tua/wali dalam mode layar penuh."
+                respondentName={surveyData.child.studentName}
+                respondentDetail={`Orang Tua / Wali • Kelas ${surveyData.child.classroomName}`}
+                completedCount={surveyData.completedKeys.length}
+                totalRequiredItems={surveyData.totalRequiredItems}
+                totalPartsLabel={`${tasks.length} Bagian (Evaluasi Layanan & Refleksi Orang Tua)`}
+                isAllDone={
+                  surveyData.totalRequiredItems > 0 &&
+                  surveyData.completedKeys.length >= surveyData.totalRequiredItems
                 }
-              }}
-            />
-          </div>
-        ) : verifyData ? (
-          <div className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 shadow-sm space-y-5">
-            <div className="text-center space-y-1.5">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
-                <ClipboardCheck className="h-6 w-6" />
-              </div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">
-                TA {verifyData.period.academic_year_label} • Semester{' '}
-                {verifyData.period.semester}
-              </p>
-              <h1 className="text-lg font-bold text-slate-900 break-words">
-                {verifyData.period.title}
-              </h1>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Khusus Orang Tua / Wali Murid (tanpa login — cukup pilih kelas
-                &amp; masukkan NISN putra/putri Anda).
-              </p>
+                starting={startingSession}
+                startDisabled={switchingChild}
+                errorMessage={startError}
+                onStart={() => void handleStartExistingSession()}
+                onViewCompletedDetails={
+                  surveyData.totalRequiredItems > 0 &&
+                  surveyData.completedKeys.length >= surveyData.totalRequiredItems
+                    ? () => setViewCompletedDetails(true)
+                    : undefined
+                }
+                secondaryAction={{
+                  label: switchingChild
+                    ? 'Mengakhiri Sesi...'
+                    : 'Isi untuk Anak Lain',
+                  busy: switchingChild,
+                  disabled: switchingChild,
+                  onClick: () => void handleSwitchChild(),
+                }}
+              />
             </div>
+          ) : (
+            <SurveySessionWorkspace
+              active={sessionStarted}
+              isAllDone={
+                surveyData.totalRequiredItems > 0 &&
+                surveyData.completedKeys.length >= surveyData.totalRequiredItems
+              }
+              fullscreenMode={fullscreenMode}
+              initialFullscreenEntered={fullscreenEntered}
+              onFullscreenModeChange={setFullscreenMode}
+              periodTitle={surveyData.period.title}
+              respondentLabel={`Anak: ${surveyData.child.studentName} (${surveyData.child.classroomName})`}
+              completedCount={surveyData.completedKeys.length}
+              totalRequiredItems={surveyData.totalRequiredItems}
+              draftState={draftState}
+              extraHeaderAction={{
+                label: 'Isi untuk Anak Lain',
+                shortLabel: 'Ganti Anak',
+                confirmTitle: 'Ganti Anak & Keluar dari Sesi Ini?',
+                confirmButtonLabel: 'Ya, Ganti Anak',
+                busy: switchingChild,
+                disabled: switchingChild,
+                onConfirm: handleSwitchChild,
+              }}
+              onExitSession={() => {
+                setSessionStarted(false);
+                setViewCompletedDetails(false);
+              }}
+            >
+              <div className="space-y-4">
+                {viewCompletedDetails &&
+                  surveyData.totalRequiredItems > 0 &&
+                  surveyData.completedKeys.length >=
+                    surveyData.totalRequiredItems && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+                      <span className="text-xs font-semibold text-slate-600">
+                        Rincian Survei {surveyData.child.studentName} (
+                        {surveyData.completedKeys.length}/
+                        {surveyData.totalRequiredItems} Selesai)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setViewCompletedDetails(false)}
+                        className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        <span>Kembali ke Ringkasan</span>
+                      </button>
+                    </div>
+                  )}
+
+                {/* Bar Identitas Anak & Tombol Ganti Anak (untuk Orang Tua dengan >1 Anak) */}
+                <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                      <UserRoundCheck className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        Sesi Terverifikasi
+                      </p>
+                      <p className="truncate text-sm font-bold text-slate-900">
+                        {surveyData.child.studentName}{' '}
+                        <span className="font-normal text-slate-500">
+                          • Kelas {surveyData.child.classroomName}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  {(!sessionStarted ||
+                    (surveyData.totalRequiredItems > 0 &&
+                      surveyData.completedKeys.length >=
+                        surveyData.totalRequiredItems)) && (
+                    <button
+                      type="button"
+                      disabled={switchingChild}
+                      aria-busy={switchingChild || undefined}
+                      onClick={() => void handleSwitchChild()}
+                      className="inline-flex min-h-[40px] w-full sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-60 transition"
+                    >
+                      {switchingChild ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Users className="h-3.5 w-3.5" />
+                      )}
+                      {switchingChild
+                        ? 'Mengakhiri Sesi...'
+                        : 'Isi untuk Anak Lain'}
+                    </button>
+                  )}
+                </div>
+
+                <SurveyModuleRunner
+                  key={`${surveyData.period.id}::${surveyData.child.studentName}::${surveyData.child.classroomName}`}
+                  periodTitle={surveyData.period.title}
+                  periodSubtitle={`Tahun Ajaran ${surveyData.period.academic_year_label} • Semester ${surveyData.period.semester}`}
+                  respondentLabel={`Orang Tua / Wali dari: ${surveyData.child.studentName} • Kelas ${surveyData.child.classroomName}`}
+                  tasks={tasks}
+                  completedKeys={surveyData.completedKeys}
+                  totalRequiredItems={surveyData.totalRequiredItems}
+                  startTokens={surveyData.startTokens}
+                  onDraftStateChange={setDraftState}
+                  onSubmitTask={async (payload) => {
+                    const submitController = new AbortController();
+                    const submitTimeout = window.setTimeout(
+                      () => submitController.abort(),
+                      REQUEST_TIMEOUT_MS
+                    );
+                    try {
+                      const res = await fetch(
+                        `/api/survei/public-parent/${encodeURIComponent(slug)}/submit`,
+                        {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          signal: submitController.signal,
+                          body: JSON.stringify(payload),
+                        }
+                      );
+                      const json = await res.json().catch(() => ({}));
+                      if (res.status === 401) {
+                        void exitSurveyFullscreen();
+                        setSessionStarted(false);
+                        setViewCompletedDetails(false);
+                        setSurveyData(null);
+                        setVerifyData((prev) =>
+                          prev ? { ...prev, verifiedSession: null } : prev
+                        );
+                        setVerifyError(
+                          json?.error ||
+                            'Sesi verifikasi berakhir. Silakan verifikasi Rombel & NISN anak kembali.'
+                        );
+                        return {
+                          ok: false,
+                          error:
+                            json?.error ||
+                            'Sesi verifikasi berakhir. Silakan verifikasi ulang.',
+                        };
+                      }
+                      if (res.status === 403) {
+                        void exitSurveyFullscreen();
+                        setSessionStarted(false);
+                        setViewCompletedDetails(false);
+                        void loadInitial(true);
+                        return {
+                          ok: false,
+                          error:
+                            json?.error ||
+                            'Periode survei ini saat ini sedang ditutup.',
+                        };
+                      }
+                      if (res.status === 409) {
+                        const seq = ++loadSeqRef.current;
+                        await loadSurveyForm(undefined, seq);
+                        return { ok: true };
+                      }
+                      if (res.status === 429) {
+                        return {
+                          ok: false,
+                          error:
+                            json?.error ||
+                            'Terlalu banyak pengiriman dalam waktu singkat. Tunggu sebentar lalu coba lagi.',
+                        };
+                      }
+                      if (!res.ok) {
+                        return {
+                          ok: false,
+                          error:
+                            json?.error || 'Gagal menyimpan jawaban survei.',
+                          fieldErrors: json?.fieldErrors,
+                        };
+                      }
+                      const seq = ++loadSeqRef.current;
+                      await loadSurveyForm(undefined, seq);
+                      return { ok: true };
+                    } catch (err) {
+                      if ((err as Error)?.name === 'AbortError') {
+                        return {
+                          ok: false,
+                          error:
+                            'Pengiriman jawaban melebihi batas waktu. Periksa koneksi internet Anda lalu coba kirim ulang.',
+                        };
+                      }
+                      return {
+                        ok: false,
+                        error:
+                          (err as Error)?.message ||
+                          'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.',
+                      };
+                    } finally {
+                      window.clearTimeout(submitTimeout);
+                    }
+                  }}
+                />
+              </div>
+            </SurveySessionWorkspace>
+          )
+        ) : verifyData ? (
+          <div className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+            <div className="h-1.5 w-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600" />
+            <div className="p-5 sm:p-7 space-y-5">
+              <div className="text-center space-y-1.5">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-600 shadow-xs">
+                  <ClipboardCheck className="h-6 w-6" />
+                </div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700 pt-0.5">
+                  TA {verifyData.period.academic_year_label} • Semester{' '}
+                  {verifyData.period.semester}
+                </p>
+                <h1 className="text-lg font-bold text-slate-900 break-words leading-snug">
+                  {verifyData.period.title}
+                </h1>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Khusus Orang Tua / Wali Murid (tanpa login — cukup pilih kelas
+                  &amp; masukkan NISN putra/putri Anda).
+                </p>
+              </div>
 
             {verifyError && (
               <div
@@ -590,15 +875,21 @@ export default function PublicParentSurveyPage() {
                 )}
                 {verifying ? 'Memverifikasi...' : 'Lanjut ke Formulir Survei'}
               </button>
+
+              <p className="text-center text-[11px] text-slate-500 leading-relaxed">
+                Setelah terverifikasi, survei akan dibuka dalam mode layar penuh
+                agar pengisian lebih fokus.
+              </p>
             </form>
 
-            <div className="flex items-start gap-2 rounded-xl bg-emerald-50/70 p-3 text-[11px] text-emerald-900 leading-relaxed">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-              <span>
-                NISN hanya digunakan untuk memastikan 1 siswa = 1 respons orang
-                tua serta menandai status <strong>Tuntas</strong>. Isi jawaban
-                Anda tetap tersimpan <strong>100% anonim</strong>.
-              </span>
+              <div className="flex items-start gap-2 rounded-xl bg-emerald-50/70 border border-emerald-200/60 p-3 text-[11px] text-emerald-900 leading-relaxed">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                <span>
+                  NISN hanya digunakan untuk memastikan 1 siswa = 1 respons orang
+                  tua serta menandai status <strong>Tuntas</strong>. Isi jawaban
+                  Anda tetap tersimpan <strong>100% anonim</strong>.
+                </span>
+              </div>
             </div>
           </div>
         ) : null}

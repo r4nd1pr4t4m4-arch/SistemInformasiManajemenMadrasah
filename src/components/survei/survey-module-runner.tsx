@@ -34,6 +34,23 @@ export interface SurveyTaskDescriptor {
   questions: SurveyQuestionItem[];
 }
 
+interface SurveyDraftModuleSummary {
+  taskKey: string;
+  title: string;
+  answeredCount: number;
+  totalCount: number;
+}
+
+export interface SurveyDraftState {
+  activeTaskKey: string | null;
+  activeTaskTitle: string | null;
+  activeAnsweredCount: number;
+  activeTotalCount: number;
+  draftModules: SurveyDraftModuleSummary[];
+  totalDraftAnswers: number;
+  isSubmitting: boolean;
+}
+
 interface SurveyModuleRunnerProps {
   periodTitle: string;
   periodSubtitle: string;
@@ -46,6 +63,7 @@ interface SurveyModuleRunnerProps {
     href: string;
     label: string;
   };
+  onDraftStateChange?: (state: SurveyDraftState) => void;
   onSubmitTask: (payload: {
     moduleCode: SurveyModuleCode;
     targetKey: string;
@@ -115,6 +133,23 @@ function scrollToQuestion(code: string) {
   }
 }
 
+function scrollNearestScrollContainerToTop(anchorEl: HTMLElement | null) {
+  if (typeof window === 'undefined') return;
+  let parent = anchorEl?.parentElement ?? null;
+  while (parent) {
+    const style = window.getComputedStyle(parent);
+    if (
+      (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+      parent.scrollHeight > parent.clientHeight
+    ) {
+      parent.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    parent = parent.parentElement;
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 export function SurveyModuleRunner({
   periodTitle,
   periodSubtitle,
@@ -124,6 +159,7 @@ export function SurveyModuleRunner({
   totalRequiredItems,
   startTokens,
   completedAction,
+  onDraftStateChange,
   onSubmitTask,
 }: SurveyModuleRunnerProps) {
   const completedSet = useMemo(() => new Set(completedKeys), [completedKeys]);
@@ -239,6 +275,54 @@ export function SurveyModuleRunner({
       totalQuestionsCount: activeTask.questions.length,
     };
   }, [activeTask, currentAnswers]);
+
+  const draftState = useMemo<SurveyDraftState>(() => {
+    const draftModules: SurveyDraftModuleSummary[] = [];
+    let totalDraftAnswers = 0;
+
+    for (const task of tasks) {
+      if (completedSet.has(task.key)) continue;
+      const draftAnswers = answersByTask[task.key];
+      if (!draftAnswers) continue;
+      let count = 0;
+      for (const q of task.questions) {
+        const val = draftAnswers[q.code];
+        if (q.question_type === 'LIKERT_4') {
+          if (typeof val === 'number' && val >= 1 && val <= 4) count += 1;
+        } else if (typeof val === 'string' && val.trim().length > 0) {
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        draftModules.push({
+          taskKey: task.key,
+          title: task.title,
+          answeredCount: count,
+          totalCount: task.questions.length,
+        });
+        totalDraftAnswers += count;
+      }
+    }
+
+    const activeDraft =
+      activeTask && !isCurrentCompleted
+        ? draftModules.find((m) => m.taskKey === activeTask.key)
+        : undefined;
+
+    return {
+      activeTaskKey: activeTask?.key ?? null,
+      activeTaskTitle: activeTask?.title ?? null,
+      activeAnsweredCount: activeDraft?.answeredCount ?? 0,
+      activeTotalCount: activeTask?.questions.length ?? 0,
+      draftModules,
+      totalDraftAnswers,
+      isSubmitting: submitting,
+    };
+  }, [tasks, completedSet, answersByTask, activeTask, isCurrentCompleted, submitting]);
+
+  useEffect(() => {
+    onDraftStateChange?.(draftState);
+  }, [draftState, onDraftStateChange]);
 
   // Kelompokkan pertanyaan per dimensi berurutan dengan key unik per grup
   // (penting karena butir QC Attention Check & Reverse-Coded disisipkan di tengah dimensi)
@@ -407,9 +491,7 @@ export function SurveyModuleRunner({
       if (nextPending) {
         setSelectedTaskKey(nextPending.key);
         setMobileNavOpen(false);
-        if (typeof window !== 'undefined') {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
+        scrollNearestScrollContainerToTop(formContainerRef.current);
       }
     } catch (err) {
       setConfirmSubmitOpen(false);
@@ -491,7 +573,7 @@ export function SurveyModuleRunner({
                   type="button"
                   aria-pressed={taskStatusFilter === tab.id}
                   onClick={() => setTaskStatusFilter(tab.id)}
-                  className={`min-h-[38px] sm:min-h-[34px] rounded-lg px-2 py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                  className={`min-h-[38px] sm:min-h-[34px] min-w-0 truncate rounded-lg px-1.5 sm:px-2 py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                     taskStatusFilter === tab.id
                       ? 'bg-white text-emerald-700 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -508,7 +590,7 @@ export function SurveyModuleRunner({
           className={
             isMobile
               ? 'space-y-1.5 pt-1 max-h-[55dvh] overflow-y-auto pr-0.5'
-              : 'space-y-1.5 max-h-[calc(100vh-19rem)] overflow-y-auto pr-1'
+              : 'space-y-1.5 max-h-[calc(100dvh-14rem)] overflow-y-auto pr-1'
           }
         >
           {filteredTasks.length === 0 ? (
@@ -603,14 +685,14 @@ export function SurveyModuleRunner({
               {respondentLabel}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex max-w-full flex-wrap shrink-0 items-center gap-2">
             {isAllDone ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800">
+              <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 STATUS: TUNTAS ({displayedCompletedCount}/{totalRequiredItems})
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800">
+              <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800 tabular-nums">
                 PROGRES: {displayedCompletedCount}/{totalRequiredItems} Bagian (
                 {progressPct}%)
               </span>
@@ -914,8 +996,8 @@ export function SurveyModuleRunner({
                                       : 'border-slate-200 bg-white'
                                 }`}
                               >
-                                <div className="flex items-start justify-between gap-2">
-                                  <p className="text-sm font-medium text-slate-900 leading-relaxed break-words">
+                                <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2">
+                                  <p className="min-w-0 flex-1 text-sm font-medium text-slate-900 leading-relaxed break-words">
                                     <span className="mr-2 inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
                                       {q.code}
                                     </span>
@@ -1120,9 +1202,11 @@ export function SurveyModuleRunner({
                   <div className="border-t border-slate-100 pt-4 space-y-3">
                     {errorCount > 0 && (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
-                        <span className="flex items-center gap-1.5">
+                        <span className="flex min-w-0 items-center gap-1.5 break-words">
                           <AlertCircle className="h-4 w-4 shrink-0" />
-                          {errorCount} butir belum lengkap atau perlu diperbaiki.
+                          <span className="min-w-0">
+                            {errorCount} butir belum lengkap atau perlu diperbaiki.
+                          </span>
                         </span>
                         <button
                           type="button"
@@ -1187,24 +1271,30 @@ export function SurveyModuleRunner({
             }
             confirmBackdropDownRef.current = false;
           }}
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
+          className="fixed inset-0 z-[70] bg-slate-900/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
         >
           <div
             ref={confirmModalRef}
             className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 mt-auto sm:my-auto"
           >
+            <div className="sm:hidden mx-auto mt-2.5 h-1.5 w-10 rounded-full bg-slate-200 shrink-0" />
+
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 shrink-0">
-              <div className="space-y-1 min-w-0">
-                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-900">
-                  <ShieldCheck className="h-3 w-3 shrink-0" />
-                  <span>KONFIRMASI PENGIRIMAN ANONIM</span>
+              <div className="flex items-start gap-3 min-w-0">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-50 border border-emerald-200/80 text-emerald-700">
+                  <ShieldCheck className="h-5 w-5" />
                 </span>
-                <h3
-                  id="modal-confirm-survey-title"
-                  className="text-base font-bold text-slate-900 break-words"
-                >
-                  Kirim Jawaban Bagian Ini?
-                </h3>
+                <div className="space-y-1 min-w-0">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-900">
+                    Konfirmasi Pengiriman Anonim
+                  </span>
+                  <h3
+                    id="modal-confirm-survey-title"
+                    className="text-base font-bold text-slate-900 break-words leading-snug"
+                  >
+                    Kirim Jawaban Bagian Ini?
+                  </h3>
+                </div>
               </div>
               <button
                 type="button"
@@ -1217,14 +1307,14 @@ export function SurveyModuleRunner({
               </button>
             </div>
 
-            <div className="overflow-y-auto px-5 py-4 space-y-3 text-xs sm:text-sm text-slate-600 flex-1 min-h-0">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-1">
+            <div className="overflow-y-auto px-5 py-4 space-y-3.5 text-xs sm:text-sm text-slate-600 flex-1 min-h-0">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 space-y-2">
                 {activeTask.badge && (
                   <p className="text-[11px] font-semibold text-emerald-700">
                     {activeTask.badge}
                   </p>
                 )}
-                <p className="font-bold text-slate-900 break-words">
+                <p className="font-bold text-slate-900 break-words leading-snug">
                   {activeTask.title}
                 </p>
                 {activeTask.subtitle && (
@@ -1232,25 +1322,38 @@ export function SurveyModuleRunner({
                     {activeTask.subtitle}
                   </p>
                 )}
-                <p className="pt-1 text-xs font-semibold text-slate-700">
-                  Butir terjawab: {answeredCount}/{totalQuestionsCount}
-                </p>
+                <div className="pt-1 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-700 tabular-nums">
+                    <span>Kelengkapan Butir</span>
+                    <span className="text-emerald-700">
+                      {answeredCount}/{totalQuestionsCount} ({moduleProgressPct}%)
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                      style={{ width: `${moduleProgressPct}%` }}
+                    />
+                  </div>
+                </div>
               </div>
 
-              <p className="text-xs leading-relaxed text-slate-600">
-                Setelah dikirim, jawaban akan disimpan secara{' '}
-                <strong className="text-slate-900">100% anonim</strong> dan
-                tidak dapat diubah kembali. Pastikan seluruh penilaian sudah
-                sesuai dengan kondisi sebenarnya.
-              </p>
+              <div className="flex items-start gap-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200/70 p-3 text-xs leading-relaxed text-emerald-950">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                <p className="min-w-0 break-words">
+                  Setelah dikirim, jawaban disimpan secara{' '}
+                  <strong>100% anonim</strong> terpisah dari identitas akun dan
+                  tidak dapat diubah kembali.
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] shrink-0">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 border-t border-slate-200 bg-slate-50/80 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] shrink-0">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => setConfirmSubmitOpen(false)}
-                className="min-h-[42px] rounded-xl bg-slate-200/80 hover:bg-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                className="min-h-[44px] sm:min-h-[42px] w-full sm:w-auto rounded-xl bg-slate-200/80 hover:bg-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
               >
                 Periksa Kembali
               </button>
@@ -1259,7 +1362,7 @@ export function SurveyModuleRunner({
                 disabled={submitting}
                 aria-busy={submitting || undefined}
                 onClick={() => void executeConfirmedSubmit()}
-                className="inline-flex min-h-[44px] sm:min-h-[42px] items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="inline-flex min-h-[44px] sm:min-h-[42px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               >
                 {submitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

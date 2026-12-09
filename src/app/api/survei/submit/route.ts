@@ -140,7 +140,7 @@ export async function POST(request: NextRequest) {
       if (!ctx) {
         return NextResponse.json(
           { error: 'Data siswa tidak ditemukan.' },
-          { status: 404 }
+          { status: 404, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -156,7 +156,7 @@ export async function POST(request: NextRequest) {
         if (!assigned) {
           return NextResponse.json(
             { error: 'Mata pelajaran tersebut tidak termasuk kuota evaluasi Anda.' },
-            { status: 400 }
+            { status: 400, headers: NO_STORE_HEADERS }
           );
         }
         targetSubjectId = assigned.subjectId;

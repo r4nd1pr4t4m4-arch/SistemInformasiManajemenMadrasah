@@ -37,19 +37,27 @@ export async function GET(
   if (!isSurveySupabaseConfigured()) {
     return NextResponse.json(
       { error: 'Modul survei belum dikonfigurasi.' },
-      { status: 503 }
+      { status: 503, headers: NO_STORE_HEADERS }
     );
   }
 
   try {
     const { slug } = await context.params;
+    const normalizedSlug = slug.trim();
+    if (!normalizedSlug || normalizedSlug.length > 120) {
+      return NextResponse.json(
+        { error: 'Tautan survei tidak ditemukan.' },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const surveyDb = createSurveySupabaseAdminClient();
-    const period = await getSurveyPeriodBySlug(surveyDb, slug);
+    const period = await getSurveyPeriodBySlug(surveyDb, normalizedSlug);
 
     if (!period) {
       return NextResponse.json(
         { error: 'Tautan survei tidak ditemukan.' },
-        { status: 404 }
+        { status: 404, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -116,33 +124,41 @@ export async function POST(
   if (rl.lockedUntil && rl.lockedUntil > Date.now()) {
     return NextResponse.json(
       { error: 'Terlalu banyak percobaan verifikasi. Silakan coba lagi beberapa menit lagi.' },
-      { status: 429 }
+      { status: 429, headers: NO_STORE_HEADERS }
     );
   }
 
   if (!isSurveySupabaseConfigured()) {
     return NextResponse.json(
       { error: 'Modul survei belum dikonfigurasi.' },
-      { status: 503 }
+      { status: 503, headers: NO_STORE_HEADERS }
     );
   }
 
   try {
     const { slug } = await context.params;
+    const normalizedSlug = slug.trim();
+    if (!normalizedSlug || normalizedSlug.length > 120) {
+      return NextResponse.json(
+        { error: 'Tautan survei tidak ditemukan.' },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const surveyDb = createSurveySupabaseAdminClient();
-    const period = await getSurveyPeriodBySlug(surveyDb, slug);
+    const period = await getSurveyPeriodBySlug(surveyDb, normalizedSlug);
 
     if (!period) {
       return NextResponse.json(
         { error: 'Tautan survei tidak ditemukan.' },
-        { status: 404 }
+        { status: 404, headers: NO_STORE_HEADERS }
       );
     }
 
     if (period.status !== 'OPEN') {
       return NextResponse.json(
         { error: 'Periode survei ini sedang tidak dibuka.' },
-        { status: 403 }
+        { status: 403, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -151,7 +167,7 @@ export async function POST(
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Data verifikasi tidak valid.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -248,7 +264,7 @@ export async function POST(
 export async function DELETE() {
   const response = NextResponse.json(
     { cleared: true },
-    { headers: { 'Cache-Control': 'private, no-store' } }
+    { headers: NO_STORE_HEADERS }
   );
   response.cookies.set(PUBLIC_PARENT_COOKIE_NAME, '', {
     httpOnly: true,

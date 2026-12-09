@@ -14,6 +14,7 @@ import {
 import {
   fetchAllSupabaseRows,
   syncSurveyPeriodSchedules,
+  UUID_REGEX,
 } from '@/lib/survei/server-service';
 
 function avgNumbers(values: number[]): number | null {
@@ -95,7 +96,9 @@ export async function GET(request: NextRequest) {
     }
 
     const periods = periodsData ?? [];
-    const reqPeriodId = request.nextUrl.searchParams.get('periodId');
+    const rawPeriodId = request.nextUrl.searchParams.get('periodId');
+    const reqPeriodId =
+      rawPeriodId && UUID_REGEX.test(rawPeriodId) ? rawPeriodId : null;
     const selectedPeriod =
       (reqPeriodId ? periods.find((p) => p.id === reqPeriodId) : null) ??
       periods.find((p) => p.status === 'OPEN') ??
@@ -133,7 +136,7 @@ export async function GET(request: NextRequest) {
     const [bankRes, responsesRes, completionsRes] = await Promise.all([
       surveyDb
         .from('survey_question_bank')
-        .select('code, respondent_group, module_code, dimension, sub_group, question_type, item_role')
+        .select('code, respondent_group, module_code, dimension, question_type, item_role')
         .eq('is_active', true),
       fetchAllSupabaseRows<SummaryResponseRow>((from, to) =>
         surveyDb
@@ -173,7 +176,6 @@ export async function GET(request: NextRequest) {
         | 'respondent_group'
         | 'module_code'
         | 'dimension'
-        | 'sub_group'
         | 'question_type'
         | 'item_role'
       >
@@ -186,7 +188,7 @@ export async function GET(request: NextRequest) {
     const excludedCount = allResponses.filter((r) => r.quality_status === 'EXCLUDED').length;
 
     const completionCounts = { siswaTuntas: 0, gtkTuntas: 0, ortuTuntas: 0 };
-    for (const c of completionsRes.data ?? []) {
+    for (const c of completionsRes.data) {
       if (c.status === 'TUNTAS') {
         if (c.respondent_group === 'SISWA') completionCounts.siswaTuntas++;
         else if (c.respondent_group === 'GTK') completionCounts.gtkTuntas++;

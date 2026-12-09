@@ -49,11 +49,20 @@ export async function GET(request: NextRequest) {
       request.nextUrl.searchParams.get('mode') === 'raw' ? 'raw' : 'clean';
     const surveyDb = createSurveySupabaseAdminClient();
 
-    const { data: period } = await surveyDb
+    const { data: period, error: periodErr } = await surveyDb
       .from('survey_periods')
       .select('id, min_respondents_k_anonymity')
       .eq('id', periodId)
       .single();
+
+    if (periodErr && periodErr.code !== 'PGRST116') {
+      return apiErrorResponse(
+        periodErr,
+        'Gagal memuat metadata periode survei.',
+        503,
+        'GET /api/survei/reports/peer-gtk (period)'
+      );
+    }
 
     if (!period) {
       return NextResponse.json(
@@ -66,16 +75,13 @@ export async function GET(request: NextRequest) {
       target_gtk_id: string | null;
       target_gtk_name_snapshot: string | null;
       answers: Record<string, unknown> | null;
-      quality_status: string;
     };
 
     const { data: rows, error } = await fetchAllSupabaseRows<PeerResponseRow>(
       (from, to) => {
         let query = surveyDb
           .from('survey_responses')
-          .select(
-            'target_gtk_id, target_gtk_name_snapshot, answers, quality_status'
-          )
+          .select('target_gtk_id, target_gtk_name_snapshot, answers')
           .eq('period_id', periodId)
           .eq('module_code', 'GTK_SEJAWAT')
           .order('id', { ascending: true })
@@ -106,14 +112,14 @@ export async function GET(request: NextRequest) {
       }
     >();
 
-    for (const r of rows ?? []) {
+    for (const r of rows) {
       if (!r.target_gtk_id) continue;
       const existing = grouped.get(r.target_gtk_id) ?? {
         teacherId: r.target_gtk_id,
         teacherName: r.target_gtk_name_snapshot || 'Guru',
         answersList: [] as Array<Record<string, unknown>>,
       };
-      existing.answersList.push((r.answers ?? {}) as Record<string, unknown>);
+      existing.answersList.push(r.answers ?? {});
       grouped.set(r.target_gtk_id, existing);
     }
 

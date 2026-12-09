@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   ClipboardCheck,
   Loader2,
   LogIn,
@@ -11,11 +12,24 @@ import {
   Settings2,
   ShieldAlert,
 } from 'lucide-react';
+import { PermissionDeniedState } from '@/components/ui/state-views';
+import { hasRolePermission } from '@/lib/auth/rbac';
 import {
   SurveyModuleRunner,
+  type SurveyDraftState,
   type SurveyTaskDescriptor,
 } from '@/components/survei/survey-module-runner';
-import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
+import { SurveyIntroCard } from '@/components/survei/survey-intro-card';
+import {
+  SurveySessionWorkspace,
+  exitSurveyFullscreen,
+  requestSurveyFullscreen,
+  type SurveyFullscreenMode,
+} from '@/components/survei/survey-session-workspace';
+import {
+  clearPortalSessionCache,
+  usePortalSession,
+} from '@/lib/hooks/use-portal-session';
 import type { SurveyQuestionItem } from '@/lib/domain/survei';
 
 interface StudentSurveyResponse {
@@ -46,59 +60,112 @@ interface StudentSurveyResponse {
   startTokens?: Record<string, string>;
 }
 
+const REQUEST_TIMEOUT_MS = 20_000;
+
 export function SiswaSurveiClient() {
+  const {
+    user: sessionUser,
+    roles: sessionRoles,
+    loading: sessionLoading,
+  } = usePortalSession();
+  const isClientScopeAuthorized =
+    sessionLoading ||
+    !sessionUser ||
+    hasRolePermission(sessionRoles, ['SISWA', 'SUPERADMIN']);
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<'UNAUTHENTICATED' | 'FORBIDDEN' | null>(null);
   const [data, setData] = useState<StudentSurveyResponse | null>(null);
+  const [sessionStarted, setSessionStarted] = useState(false);
+  const [viewCompletedDetails, setViewCompletedDetails] = useState(false);
+  const [startingSession, setStartingSession] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [fullscreenMode, setFullscreenMode] =
+    useState<SurveyFullscreenMode>('native');
+  const [fullscreenEntered, setFullscreenEntered] = useState(true);
+  const [draftState, setDraftState] = useState<SurveyDraftState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
 
   const executeLoad = useCallback(
-    async (controller: AbortController, reqSeq: number) => {
+    async (
+      controller: AbortController,
+      reqSeq: number
+    ): Promise<StudentSurveyResponse | null> => {
+      let didTimeout = false;
+      const timeoutId = window.setTimeout(() => {
+        didTimeout = true;
+        controller.abort();
+      }, REQUEST_TIMEOUT_MS);
+
       try {
         const res = await fetch('/api/survei/me?group=SISWA', {
           cache: 'no-store',
           signal: controller.signal,
         });
         const json = await res.json().catch(() => ({}));
-        if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
+        if (controller.signal.aborted || reqSeq !== loadSeqRef.current) {
+          return null;
+        }
 
         if (res.status === 401) {
           clearPortalSessionCache();
           setData(null);
+          setSessionStarted(false);
+          setViewCompletedDetails(false);
+          void exitSurveyFullscreen();
           setAuthError('UNAUTHENTICATED');
           setError(
             json?.error ||
               'Sesi login Anda telah berakhir. Silakan masuk kembali untuk melanjutkan survei.'
           );
-          return;
+          return null;
         }
         if (res.status === 403) {
           setData(null);
+          setSessionStarted(false);
+          setViewCompletedDetails(false);
+          void exitSurveyFullscreen();
           setAuthError('FORBIDDEN');
           setError(
             json?.error || 'Akun Anda tidak memiliki izin untuk mengakses Survei Siswa.'
           );
-          return;
+          return null;
         }
         if (!res.ok) {
           throw new Error(json?.error || 'Gagal memuat survei siswa.');
         }
 
-        setData(json as StudentSurveyResponse);
+        const parsed = json as StudentSurveyResponse;
+        setData(parsed);
         setAuthError(null);
         setError(null);
+        setStartError(null);
+        return parsed;
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
-        if (controller.signal.aborted || reqSeq !== loadSeqRef.current) return;
+        if (reqSeq !== loadSeqRef.current) return null;
+        if ((err as Error)?.name === 'AbortError') {
+          if (didTimeout) {
+            setError(
+              'Permintaan ke server melebihi batas waktu. Periksa koneksi internet Anda lalu coba lagi.'
+            );
+          }
+          return null;
+        }
+        if (controller.signal.aborted) return null;
         setError(
           (err as Error)?.message ||
             'Gagal terhubung ke server. Periksa koneksi internet Anda.'
         );
+        return null;
       } finally {
-        if (reqSeq === loadSeqRef.current) {
+        window.clearTimeout(timeoutId);
+        if (
+          (!controller.signal.aborted || didTimeout) &&
+          reqSeq === loadSeqRef.current
+        ) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -108,7 +175,7 @@ export function SiswaSurveiClient() {
   );
 
   const loadSurvey = useCallback(
-    async (isRefresh = false) => {
+    async (isRefresh = false): Promise<StudentSurveyResponse | null> => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -117,12 +184,13 @@ export function SiswaSurveiClient() {
       if (isRefresh) {
         setRefreshing(true);
       }
-      await executeLoad(controller, reqSeq);
+      return executeLoad(controller, reqSeq);
     },
     [executeLoad]
   );
 
   useEffect(() => {
+    if (sessionLoading || !sessionUser || !isClientScopeAuthorized) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -132,7 +200,7 @@ export function SiswaSurveiClient() {
     return () => {
       controller.abort();
     };
-  }, [executeLoad]);
+  }, [executeLoad, isClientScopeAuthorized, sessionLoading, sessionUser]);
 
   const tasks = useMemo<SurveyTaskDescriptor[]>(() => {
     if (!data?.questions) return [];
@@ -181,7 +249,46 @@ export function SiswaSurveiClient() {
     return list;
   }, [data]);
 
-  if (loading) {
+  if (!sessionLoading && !isClientScopeAuthorized) {
+    return (
+      <div className="min-w-0 max-w-full overflow-x-clip py-2">
+        <PermissionDeniedState currentRoles={sessionRoles} />
+      </div>
+    );
+  }
+
+  if (!sessionLoading && !sessionUser) {
+    return (
+      <div className="min-w-0 max-w-full overflow-x-clip">
+        <div
+          role="alert"
+          className="mx-auto max-w-xl rounded-2xl border border-amber-200 bg-amber-50/80 p-7 sm:p-9 text-center space-y-4 shadow-sm"
+        >
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-200 bg-white text-amber-700">
+            <ShieldAlert className="h-6 w-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-base font-bold text-slate-900">
+              Sesi Login Anda Telah Berakhir
+            </h1>
+            <p className="text-sm text-slate-600 break-words leading-relaxed">
+              Silakan masuk kembali untuk melanjutkan pengisian Survei Evaluasi
+              Siswa.
+            </p>
+          </div>
+          <Link
+            href="/login?next=/portal/siswa/survei"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+          >
+            <LogIn className="h-4 w-4 shrink-0" />
+            <span>Masuk Kembali</span>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (loading || sessionLoading) {
     return (
       <div className="min-w-0 max-w-full overflow-x-clip">
         <div
@@ -351,70 +458,195 @@ export function SiswaSurveiClient() {
     );
   }
 
+  const totalRequired = data.totalRequiredItems ?? tasks.length;
+  const completedCount = data.completedKeys?.length ?? 0;
+  const isAllDone = totalRequired > 0 && completedCount >= totalRequired;
+
+  async function handleStartSurvey() {
+    if (startingSession) return;
+    // Panggil requestFullscreen() secara sinkron sebelum await apa pun agar user gesture terjaga
+    const fsPromise = requestSurveyFullscreen();
+    setStartingSession(true);
+    setStartError(null);
+
+    try {
+      const [fsRes, fresh] = await Promise.all([fsPromise, loadSurvey(true)]);
+      if (!fresh) {
+        void exitSurveyFullscreen();
+        return;
+      }
+      if (fresh.configured === false || !fresh.activePeriod) {
+        void exitSurveyFullscreen();
+        setStartError(
+          'Periode survei belum aktif atau sudah ditutup. Silakan periksa kembali.'
+        );
+        return;
+      }
+
+      const freshRequired =
+        fresh.totalRequiredItems ??
+        3 + (fresh.assignedSubjects?.length ?? 0);
+      const freshDone =
+        freshRequired > 0 && (fresh.completedKeys?.length ?? 0) >= freshRequired;
+
+      if (freshDone) {
+        void exitSurveyFullscreen();
+        setSessionStarted(false);
+        return;
+      }
+
+      setFullscreenMode(fsRes.mode);
+      setFullscreenEntered(fsRes.entered);
+      setSessionStarted(true);
+    } finally {
+      setStartingSession(false);
+    }
+  }
+
   return (
     <div className="min-w-0 max-w-full overflow-x-clip">
-      <SurveyModuleRunner
-        key={data.activePeriod.id}
-        periodTitle={data.activePeriod.title}
-        periodSubtitle={`Tahun Ajaran ${data.activePeriod.academic_year_label} • Semester ${data.activePeriod.semester}`}
-        respondentLabel={`Responden Siswa: ${data.profile?.fullName ?? '-'} • Kelas ${data.profile?.classroomName ?? '-'}`}
-        tasks={tasks}
-        completedKeys={data.completedKeys ?? []}
-        totalRequiredItems={data.totalRequiredItems ?? tasks.length}
-        startTokens={data.startTokens ?? {}}
-        completedAction={{
-          href: '/portal/siswa/nilai',
-          label: 'Buka Halaman Nilai & Rapor',
-        }}
-        onSubmitTask={async (payload) => {
-          try {
-            const res = await fetch('/api/survei/submit', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                respondentGroup: 'SISWA',
-                ...payload,
-              }),
-            });
-            const json = await res.json().catch(() => ({}));
-            if (res.status === 401) {
-              clearPortalSessionCache();
-              setData(null);
-              setAuthError('UNAUTHENTICATED');
-              setError(
-                json?.error ||
-                  'Sesi login Anda telah berakhir. Silakan masuk kembali.'
-              );
-              return {
-                ok: false,
-                error:
-                  json?.error ||
-                  'Sesi login Anda telah berakhir. Silakan masuk kembali.',
-              };
+      {!sessionStarted && !viewCompletedDetails ? (
+        <div className="py-2 sm:py-4">
+          <SurveyIntroCard
+            periodSubtitle={`TA ${data.activePeriod.academic_year_label} • Semester ${data.activePeriod.semester}`}
+            periodTitle={data.activePeriod.title}
+            description="Survei Evaluasi Siswa mencakup evaluasi layanan madrasah/sekolah, penilaian mata pelajaran sampling, kegiatan rutin mingguan, serta refleksi diri."
+            respondentName={data.profile?.fullName ?? '-'}
+            respondentDetail={`Siswa • Kelas ${data.profile?.classroomName ?? '-'}`}
+            completedCount={completedCount}
+            totalRequiredItems={totalRequired}
+            totalPartsLabel={`${tasks.length} Bagian (${data.assignedSubjects?.length ?? 0} Mapel Sampling + Umum, Rutin & Refleksi)`}
+            isAllDone={isAllDone}
+            starting={startingSession}
+            errorMessage={startError}
+            completedAction={{
+              href: '/portal/siswa/nilai',
+              label: 'Buka Halaman Nilai & Rapor',
+            }}
+            onStart={() => void handleStartSurvey()}
+            onViewCompletedDetails={
+              isAllDone ? () => setViewCompletedDetails(true) : undefined
             }
-            if (res.status === 409) {
-              await loadSurvey(true);
-              return { ok: true };
-            }
-            if (!res.ok) {
-              return {
-                ok: false,
-                error: json?.error || 'Gagal menyimpan jawaban survei.',
-                fieldErrors: json?.fieldErrors,
-              };
-            }
-            await loadSurvey(true);
-            return { ok: true };
-          } catch (err) {
-            return {
-              ok: false,
-              error:
-                (err as Error)?.message ||
-                'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.',
-            };
-          }
-        }}
-      />
+          />
+        </div>
+      ) : (
+        <SurveySessionWorkspace
+          active={sessionStarted}
+          isAllDone={isAllDone}
+          fullscreenMode={fullscreenMode}
+          initialFullscreenEntered={fullscreenEntered}
+          onFullscreenModeChange={setFullscreenMode}
+          periodTitle={data.activePeriod.title}
+          respondentLabel={`${data.profile?.fullName ?? '-'} • Kelas ${data.profile?.classroomName ?? '-'}`}
+          completedCount={completedCount}
+          totalRequiredItems={totalRequired}
+          draftState={draftState}
+          onExitSession={() => {
+            setSessionStarted(false);
+            setViewCompletedDetails(false);
+          }}
+        >
+          <div className="space-y-4">
+            {viewCompletedDetails && isAllDone && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+                <span className="text-xs font-semibold text-slate-600">
+                  Rincian Bagian Survei Siswa ({completedCount}/{totalRequired} Selesai)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setViewCompletedDetails(false)}
+                  className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Kembali ke Ringkasan</span>
+                </button>
+              </div>
+            )}
+
+            <SurveyModuleRunner
+              key={data.activePeriod.id}
+              periodTitle={data.activePeriod.title}
+              periodSubtitle={`Tahun Ajaran ${data.activePeriod.academic_year_label} • Semester ${data.activePeriod.semester}`}
+              respondentLabel={`Responden Siswa: ${data.profile?.fullName ?? '-'} • Kelas ${data.profile?.classroomName ?? '-'}`}
+              tasks={tasks}
+              completedKeys={data.completedKeys ?? []}
+              totalRequiredItems={totalRequired}
+              startTokens={data.startTokens ?? {}}
+              completedAction={{
+                href: '/portal/siswa/nilai',
+                label: 'Buka Halaman Nilai & Rapor',
+              }}
+              onDraftStateChange={setDraftState}
+              onSubmitTask={async (payload) => {
+                const submitController = new AbortController();
+                const submitTimeout = window.setTimeout(
+                  () => submitController.abort(),
+                  REQUEST_TIMEOUT_MS
+                );
+                try {
+                  const res = await fetch('/api/survei/submit', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: submitController.signal,
+                    body: JSON.stringify({
+                      respondentGroup: 'SISWA',
+                      ...payload,
+                    }),
+                  });
+                  const json = await res.json().catch(() => ({}));
+                  if (res.status === 401) {
+                    clearPortalSessionCache();
+                    setData(null);
+                    setSessionStarted(false);
+                    setViewCompletedDetails(false);
+                    void exitSurveyFullscreen();
+                    setAuthError('UNAUTHENTICATED');
+                    setError(
+                      json?.error ||
+                        'Sesi login Anda telah berakhir. Silakan masuk kembali.'
+                    );
+                    return {
+                      ok: false,
+                      error:
+                        json?.error ||
+                        'Sesi login Anda telah berakhir. Silakan masuk kembali.',
+                    };
+                  }
+                  if (res.status === 409) {
+                    await loadSurvey(true);
+                    return { ok: true };
+                  }
+                  if (!res.ok) {
+                    return {
+                      ok: false,
+                      error: json?.error || 'Gagal menyimpan jawaban survei.',
+                      fieldErrors: json?.fieldErrors,
+                    };
+                  }
+                  await loadSurvey(true);
+                  return { ok: true };
+                } catch (err) {
+                  if ((err as Error)?.name === 'AbortError') {
+                    return {
+                      ok: false,
+                      error:
+                        'Pengiriman jawaban melebihi batas waktu. Periksa koneksi internet Anda lalu coba kirim ulang.',
+                    };
+                  }
+                  return {
+                    ok: false,
+                    error:
+                      (err as Error)?.message ||
+                      'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.',
+                  };
+                } finally {
+                  window.clearTimeout(submitTimeout);
+                }
+              }}
+            />
+          </div>
+        </SurveySessionWorkspace>
+      )}
     </div>
   );
 }

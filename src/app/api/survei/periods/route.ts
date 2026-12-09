@@ -12,11 +12,13 @@ import {
   diagnoseSurveySupabaseKey,
 } from '@/lib/supabase/survey-admin';
 import {
+  SURVEY_EXPECTED_QUESTION_BANK_COUNT,
+  SURVEY_PERIOD_SLUG_REGEX,
+} from '@/lib/domain/survei';
+import {
   fetchAllSupabaseRows,
   syncSurveyPeriodSchedules,
 } from '@/lib/survei/server-service';
-
-const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const createPeriodSchema = z.object({
   academic_year_id: z.string().uuid('Tahun ajaran tidak valid.'),
@@ -33,7 +35,7 @@ const createPeriodSchema = z.object({
     .min(4, 'Slug tautan orang tua minimal 4 karakter.')
     .max(80, 'Slug tautan orang tua maksimal 80 karakter.')
     .regex(
-      SLUG_REGEX,
+      SURVEY_PERIOD_SLUG_REGEX,
       'Slug hanya boleh huruf kecil, angka, dan tanda hubung (-).'
     ),
   status: z.enum(['DRAFT', 'OPEN', 'CLOSED', 'ARCHIVED']).default('DRAFT'),
@@ -50,9 +52,7 @@ const createPeriodSchema = z.object({
 });
 
 export async function GET() {
-  const { errorResponse } = await requireApiRoles(
-    PERMISSIONS.SURVEI_MONITOR_PARTICIPATION
-  );
+  const { errorResponse } = await requireApiRoles(PERMISSIONS.SURVEI_MANAGE);
   if (errorResponse) return errorResponse;
 
   try {
@@ -66,12 +66,16 @@ export async function GET() {
 
     if (isSupabaseAdminConfigured()) {
       const mainDb = createSupabaseAdminClient();
-      const { data: yearsData } = await mainDb
+      const { data: yearsData, error: yearsErr } = await mainDb
         .from('academic_years')
         .select('id, name, semester, is_active')
         .order('is_active', { ascending: false })
         .order('name', { ascending: false });
-      academicYears = yearsData ?? [];
+      if (yearsErr) {
+        console.error('[GET /api/survei/periods] academic_years error:', yearsErr);
+      } else {
+        academicYears = yearsData ?? [];
+      }
     }
 
     const keyDiag = diagnoseSurveySupabaseKey();
@@ -84,7 +88,7 @@ export async function GET() {
         configError: keyDiag.message,
         pepperConfigured,
         questionBankCount: 0,
-        expectedQuestionBankCount: 108,
+        expectedQuestionBankCount: SURVEY_EXPECTED_QUESTION_BANK_COUNT,
         academicYears,
         periods: [],
       });
@@ -204,7 +208,7 @@ export async function GET() {
       configured: true,
       pepperConfigured,
       questionBankCount: bankCountRes.count ?? 0,
-      expectedQuestionBankCount: 108,
+      expectedQuestionBankCount: SURVEY_EXPECTED_QUESTION_BANK_COUNT,
       academicYears,
       periods: enrichedPeriods,
     });
@@ -252,6 +256,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (!isSupabaseAdminConfigured()) {
+      return NextResponse.json(
+        { error: 'Konfigurasi database utama (DB-1) belum lengkap.' },
+        { status: 503 }
+      );
+    }
+
     // Verifikasi Tahun Ajaran dari DB Utama untuk snapshot label yang akurat
     const mainDb = createSupabaseAdminClient();
     const { data: yearRow, error: yearErr } = await mainDb
@@ -270,13 +281,35 @@ export async function POST(request: NextRequest) {
     const surveyDb = createSurveySupabaseAdminClient();
     await syncSurveyPeriodSchedules(surveyDb);
 
-    // Cegah lebih dari 1 periode OPEN secara bersamaan
+    // Cegah membuka periode yang jadwal selesainya sudah lewat & cegah > 1 periode OPEN
     if (payload.status === 'OPEN') {
-      const { data: existingOpen } = await surveyDb
+      if (
+        payload.ends_at &&
+        new Date(payload.ends_at).getTime() <= Date.now()
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              'Jadwal selesai periode sudah terlewati. Perbarui atau kosongkan Jadwal Selesai sebelum membuka survei.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const { data: existingOpen, error: existingOpenErr } = await surveyDb
         .from('survey_periods')
         .select('id, title')
         .eq('status', 'OPEN')
         .limit(1);
+
+      if (existingOpenErr) {
+        return apiErrorResponse(
+          existingOpenErr,
+          'Gagal memverifikasi status periode aktif.',
+          503,
+          'POST /api/survei/periods (open check)'
+        );
+      }
 
       if (existingOpen && existingOpen.length > 0) {
         return NextResponse.json(

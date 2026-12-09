@@ -90,6 +90,10 @@ export const SURVEY_DEFAULT_QUALITATIVE_THEMES: readonly string[] = [
   'Dukungan Manajemen',
 ];
 
+export const SURVEY_PERIOD_SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export const SURVEY_EXPECTED_QUESTION_BANK_COUNT = 108;
+
 export const SURVEY_SPEEDING_THRESHOLDS_SECONDS: Readonly<
   Record<SurveyModuleCode, number>
 > = {
@@ -1026,4 +1030,64 @@ export function evaluateSurveyPeriodScheduleTransition(params: {
   }
 
   return null;
+}
+
+/**
+ * Memvalidasi aturan transisi status periode survei:
+ * - ARCHIVED bersifat permanen (tidak dapat diubah kembali).
+ * - OPEN tidak boleh langsung diarsipkan sebelum ditutup (CLOSED).
+ * - Periode yang sudah memiliki jawaban tidak dapat dikembalikan ke DRAFT.
+ * - Transisi ke OPEN ditolak jika Jadwal Selesai (ends_at) sudah terlewati.
+ */
+export function validateSurveyPeriodStatusTransition(params: {
+  currentStatus: SurveyPeriodStatus;
+  nextStatus: SurveyPeriodStatus;
+  effectiveEndsAt: string | null;
+  hasResponses?: boolean;
+  nowMs?: number;
+}): { ok: true } | { ok: false; status: number; error: string } {
+  if (params.nextStatus === params.currentStatus) {
+    return { ok: true };
+  }
+
+  if (params.currentStatus === 'ARCHIVED') {
+    return {
+      ok: false,
+      status: 409,
+      error:
+        'Periode yang sudah diarsipkan bersifat permanen dan tidak dapat diubah statusnya kembali.',
+    };
+  }
+
+  if (params.nextStatus === 'ARCHIVED' && params.currentStatus === 'OPEN') {
+    return {
+      ok: false,
+      status: 409,
+      error:
+        'Tutup periode survei terlebih dahulu sebelum mengarsipkannya.',
+    };
+  }
+
+  if (params.nextStatus === 'DRAFT' && params.hasResponses) {
+    return {
+      ok: false,
+      status: 409,
+      error:
+        'Periode yang sudah memiliki jawaban masuk tidak dapat dikembalikan ke status DRAFT.',
+    };
+  }
+
+  if (params.nextStatus === 'OPEN' && params.effectiveEndsAt) {
+    const endMs = Date.parse(params.effectiveEndsAt);
+    if (Number.isFinite(endMs) && endMs <= (params.nowMs ?? Date.now())) {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          'Jadwal selesai periode sudah terlewati. Perbarui atau kosongkan Jadwal Selesai sebelum membuka survei.',
+      };
+    }
+  }
+
+  return { ok: true };
 }

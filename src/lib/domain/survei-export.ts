@@ -40,16 +40,39 @@ export interface SurveyExportPayload {
   }>;
 }
 
+export function sanitizeExcelCell(value: string | number): string | number {
+  if (typeof value === 'string' && /^[\t\r\n]*[=+\-@]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+export function buildSafeExportFilename(
+  periodTitle: string,
+  mode: 'clean' | 'raw',
+  ext: 'xlsx' | 'pdf'
+): string {
+  const slug =
+    periodTitle
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 50) || 'periode';
+  return `laporan-survei-${slug}-${mode}.${ext}`;
+}
+
 export function exportSurveyReportToExcel(payload: SurveyExportPayload): void {
   const wb = XLSX.utils.book_new();
+  const overallAvgFormatted =
+    payload.overallAvg !== null ? Number(payload.overallAvg.toFixed(2)) : '-';
 
   // Sheet 1: Ringkasan & Kesehatan Data
-  const summaryRows = [
+  const summaryRows: Array<Array<string | number>> = [
     ['Laporan Evaluasi Akhir Semester 360° (Anonim)'],
     ['Periode', payload.periodTitle],
     ['Tahun Ajaran / Semester', `${payload.academicYearLabel} / ${payload.semester}`],
     ['Mode Filter', payload.mode === 'clean' ? 'Data Bersih (VALID)' : 'Seluruh Data Masuk (Mentah)'],
-    ['Indeks Mutu Keseluruhan', payload.overallAvg ?? '-', payload.overallLabel],
+    ['Indeks Mutu Keseluruhan', overallAvgFormatted, payload.overallLabel],
     [],
     ['Kesehatan Data (Quality Control)', 'Jumlah', 'Persentase'],
     ['Total Respons Modul Masuk', payload.dataHealth.totalResponses, '100%'],
@@ -62,11 +85,13 @@ export function exportSurveyReportToExcel(payload: SurveyExportPayload): void {
     ['Rohis Hari Jumat (S-K05..S-K08)', payload.weeklyActivities.rohisAvg ?? '-'],
     ['Senam Pagi Bersama Hari Sabtu (S-K09..S-K12)', payload.weeklyActivities.senamAvg ?? '-'],
   ];
-  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  const wsSummary = XLSX.utils.aoa_to_sheet(
+    summaryRows.map((row) => row.map(sanitizeExcelCell))
+  );
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Ringkasan Mutu');
 
   // Sheet 2: Skor per Dimensi
-  const dimRows = [
+  const dimRows: Array<Array<string | number>> = [
     ['Kelompok Responden', 'Dimensi', 'Jumlah Respons', 'Skor Rata-Rata (1-4)', 'Kategori Mutu'],
     ...payload.dimensionScores.map((d) => [
       d.respondentGroup,
@@ -76,11 +101,13 @@ export function exportSurveyReportToExcel(payload: SurveyExportPayload): void {
       d.qualityLabel,
     ]),
   ];
-  const wsDim = XLSX.utils.aoa_to_sheet(dimRows);
+  const wsDim = XLSX.utils.aoa_to_sheet(
+    dimRows.map((row) => row.map(sanitizeExcelCell))
+  );
   XLSX.utils.book_append_sheet(wb, wsDim, 'Skor Dimensi');
 
   // Sheet 3: Evaluasi Mapel (K-Anonymity)
-  const mapelRows = [
+  const mapelRows: Array<Array<string | number>> = [
     ['Mata Pelajaran', 'Guru Pengampu', 'Jumlah Penilai', 'Skor Rata-Rata (1-4)', 'Kategori Mutu'],
     ...payload.subjectEvaluations.map((s) => [
       s.subjectName,
@@ -90,14 +117,15 @@ export function exportSurveyReportToExcel(payload: SurveyExportPayload): void {
       s.kAnonymityHidden ? 'Sampel < Ambang' : s.qualityLabel,
     ]),
   ];
-  const wsMapel = XLSX.utils.aoa_to_sheet(mapelRows);
+  const wsMapel = XLSX.utils.aoa_to_sheet(
+    mapelRows.map((row) => row.map(sanitizeExcelCell))
+  );
   XLSX.utils.book_append_sheet(wb, wsMapel, 'Evaluasi Mapel');
 
-  const safeName = payload.periodTitle
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .slice(0, 50);
-  XLSX.writeFile(wb, `laporan-survei-${safeName}-${payload.mode}.xlsx`);
+  XLSX.writeFile(
+    wb,
+    buildSafeExportFilename(payload.periodTitle, payload.mode, 'xlsx')
+  );
 }
 
 export function exportSurveyReportToPdf(payload: SurveyExportPayload): void {
@@ -114,8 +142,10 @@ export function exportSurveyReportToPdf(payload: SurveyExportPayload): void {
     14,
     22
   );
+  const overallAvgText =
+    payload.overallAvg !== null ? payload.overallAvg.toFixed(2) : '-';
   doc.text(
-    `Mode: ${payload.mode === 'clean' ? 'Data Bersih (VALID)' : 'Seluruh Data (Mentah)'} • Indeks Mutu: ${payload.overallAvg ?? '-'} (${payload.overallLabel})`,
+    `Mode: ${payload.mode === 'clean' ? 'Data Bersih (VALID)' : 'Seluruh Data (Mentah)'} • Indeks Mutu: ${overallAvgText} (${payload.overallLabel})`,
     14,
     27
   );
@@ -196,9 +226,5 @@ export function exportSurveyReportToPdf(payload: SurveyExportPayload): void {
     });
   }
 
-  const safeName = payload.periodTitle
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .slice(0, 50);
-  doc.save(`laporan-survei-${safeName}-${payload.mode}.pdf`);
+  doc.save(buildSafeExportFilename(payload.periodTitle, payload.mode, 'pdf'));
 }

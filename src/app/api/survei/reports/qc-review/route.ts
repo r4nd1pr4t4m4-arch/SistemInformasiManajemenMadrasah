@@ -114,6 +114,28 @@ export async function PATCH(request: NextRequest) {
     const { responseId, nextStatus, reason } = parsed.data;
     const surveyDb = createSurveySupabaseAdminClient();
 
+    const { data: existing, error: fetchErr } = await surveyDb
+      .from('survey_responses')
+      .select('id, module_code, quality_status')
+      .eq('id', responseId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      return apiErrorResponse(
+        fetchErr,
+        'Gagal memverifikasi status Quality Control respons.',
+        503,
+        'PATCH /api/survei/reports/qc-review (fetch)'
+      );
+    }
+
+    if (!existing) {
+      return NextResponse.json(
+        { error: 'Respons survei tidak ditemukan.' },
+        { status: 404 }
+      );
+    }
+
     const { data: updated, error } = await surveyDb
       .from('survey_responses')
       .update({
@@ -149,8 +171,12 @@ export async function PATCH(request: NextRequest) {
       action: 'QC_OVERRIDE_STATUS',
       entityType: 'survey_responses',
       entityId: updated.id,
-      summary: `Override QC respons anonim (${updated.module_code}) menjadi ${nextStatus}`,
-      metadata: { nextStatus, reason },
+      summary: `Override QC respons anonim (${updated.module_code}) dari ${existing.quality_status} menjadi ${nextStatus}`,
+      metadata: {
+        previousStatus: existing.quality_status,
+        nextStatus,
+        reason,
+      },
     });
 
     return NextResponse.json({ updated });

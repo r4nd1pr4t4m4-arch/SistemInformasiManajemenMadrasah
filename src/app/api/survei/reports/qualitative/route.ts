@@ -2,12 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { PERMISSIONS, requireApiRoles } from '@/lib/auth/api-guard';
 import { apiErrorResponse } from '@/lib/security/api-error';
+import { recordAuditLog } from '@/lib/security/audit-log';
 import { SURVEY_DEFAULT_QUALITATIVE_THEMES } from '@/lib/domain/survei';
 import {
   createSurveySupabaseAdminClient,
   isSurveySupabaseConfigured,
 } from '@/lib/supabase/survey-admin';
-import { UUID_REGEX } from '@/lib/survei/server-service';
+import {
+  fetchAllSupabaseRows,
+  UUID_REGEX,
+} from '@/lib/survei/server-service';
 
 const tagSchema = z.object({
   periodId: z.string().uuid(),
@@ -15,6 +19,16 @@ const tagSchema = z.object({
   questionCode: z.string().trim().min(2).max(20),
   themeLabel: z.string().trim().min(2).max(60),
 });
+
+const deleteTagSchema = tagSchema.extend({
+  periodId: z.string().uuid().optional(),
+});
+
+function formatSegmentClassroom(classroomName: string): string {
+  const trimmed = classroomName.trim();
+  if (!trimmed) return 'Kelas -';
+  return /^kelas\b/i.test(trimmed) ? trimmed : `Kelas ${trimmed}`;
+}
 
 const QUALITATIVE_MODULES = [
   'SISWA_REFLEKSI',
@@ -80,16 +94,26 @@ export async function GET(request: NextRequest) {
       respQuery = respQuery.eq('respondent_group', groupFilter);
     }
 
+    type TagRow = {
+      response_id: string;
+      question_code: string;
+      theme_label: string;
+    };
+
     const [respRes, bankRes, tagsRes] = await Promise.all([
       respQuery,
       surveyDb
         .from('survey_question_bank')
-        .select('code, dimension, prompt, question_type')
+        .select('code, dimension, question_type')
         .eq('question_type', 'TEXT'),
-      surveyDb
-        .from('survey_qualitative_tags')
-        .select('response_id, question_code, theme_label')
-        .eq('period_id', periodId),
+      fetchAllSupabaseRows<TagRow>((from, to) =>
+        surveyDb
+          .from('survey_qualitative_tags')
+          .select('response_id, question_code, theme_label')
+          .eq('period_id', periodId)
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
     ]);
 
     if (respRes.error || bankRes.error || tagsRes.error) {
@@ -102,10 +126,7 @@ export async function GET(request: NextRequest) {
     }
 
     const questionMeta = new Map(
-      (bankRes.data ?? []).map((q) => [
-        q.code as string,
-        { dimension: q.dimension as string, prompt: q.prompt as string },
-      ])
+      (bankRes.data ?? []).map((q) => [q.code as string, q.dimension as string])
     );
 
     const tagsMap = new Map<string, string[]>();
@@ -114,10 +135,10 @@ export async function GET(request: NextRequest) {
       themeCounts[theme] = 0;
     }
 
-    for (const t of tagsRes.data ?? []) {
+    for (const t of tagsRes.data) {
       const key = `${t.response_id}::${t.question_code}`;
       const list = tagsMap.get(key) ?? [];
-      list.push(t.theme_label as string);
+      list.push(t.theme_label);
       tagsMap.set(key, list);
     }
 
@@ -137,14 +158,14 @@ export async function GET(request: NextRequest) {
       const ans = (row.answers ?? {}) as Record<string, unknown>;
       for (const [code, val] of Object.entries(ans)) {
         if (typeof val !== 'string' || !val.trim()) continue;
-        const meta = questionMeta.get(code);
-        if (!meta) continue;
+        const dimension = questionMeta.get(code);
+        if (!dimension) continue;
         const seg =
           row.respondent_group === 'GTK'
             ? row.gtk_category_snapshot || 'GTK'
             : row.classroom_name_snapshot
-            ? `Kelas ${row.classroom_name_snapshot}`
-            : row.respondent_group;
+              ? formatSegmentClassroom(row.classroom_name_snapshot)
+              : row.respondent_group;
 
         const itemTags = tagsMap.get(`${row.id}::${code}`) ?? [];
         for (const lbl of itemTags) {
@@ -157,7 +178,7 @@ export async function GET(request: NextRequest) {
           moduleCode: row.module_code as string,
           segmentLabel: seg,
           questionCode: code,
-          dimension: meta.dimension,
+          dimension,
           text: val.trim(),
           qualityStatus: row.quality_status as string,
           tags: itemTags,
@@ -182,7 +203,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const { errorResponse } = await requireApiRoles(
+  const { session, errorResponse } = await requireApiRoles(
     PERMISSIONS.SURVEI_REPORT_VIEW
   );
   if (errorResponse) return errorResponse;
@@ -205,6 +226,36 @@ export async function POST(request: NextRequest) {
     }
 
     const surveyDb = createSurveySupabaseAdminClient();
+
+    const { data: respRow, error: respLookupErr } = await surveyDb
+      .from('survey_responses')
+      .select('id, period_id')
+      .eq('id', parsed.data.responseId)
+      .maybeSingle();
+
+    if (respLookupErr) {
+      return apiErrorResponse(
+        respLookupErr,
+        'Gagal memverifikasi respons survei.',
+        503,
+        'POST /api/survei/reports/qualitative (lookup)'
+      );
+    }
+
+    if (!respRow) {
+      return NextResponse.json(
+        { error: 'Respons survei tidak ditemukan.' },
+        { status: 404 }
+      );
+    }
+
+    if (respRow.period_id !== parsed.data.periodId) {
+      return NextResponse.json(
+        { error: 'Respons survei tidak cocok dengan periode yang dipilih.' },
+        { status: 400 }
+      );
+    }
+
     const { error } = await surveyDb.from('survey_qualitative_tags').upsert(
       {
         period_id: parsed.data.periodId,
@@ -227,6 +278,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    await recordAuditLog({
+      session,
+      request,
+      module: 'SURVEI_EVALUASI',
+      action: 'ADD_QUALITATIVE_TAG',
+      entityType: 'survey_qualitative_tags',
+      entityId: parsed.data.responseId,
+      summary: `Menambahkan tag tema "${parsed.data.themeLabel}" pada butir ${parsed.data.questionCode}`,
+      metadata: {
+        periodId: parsed.data.periodId,
+        questionCode: parsed.data.questionCode,
+        themeLabel: parsed.data.themeLabel,
+      },
+    });
+
     return NextResponse.json({ ok: true });
   } catch (err) {
     return apiErrorResponse(
@@ -239,7 +305,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const { errorResponse } = await requireApiRoles(
+  const { session, errorResponse } = await requireApiRoles(
     PERMISSIONS.SURVEI_REPORT_VIEW
   );
   if (errorResponse) return errorResponse;
@@ -253,7 +319,7 @@ export async function DELETE(request: NextRequest) {
 
   try {
     const body = await request.json().catch(() => null);
-    const parsed = tagSchema.omit({ periodId: true }).safeParse(body);
+    const parsed = deleteTagSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Data penghapusan tag tidak valid.' },
@@ -262,12 +328,18 @@ export async function DELETE(request: NextRequest) {
     }
 
     const surveyDb = createSurveySupabaseAdminClient();
-    const { error } = await surveyDb
+    let deleteQuery = surveyDb
       .from('survey_qualitative_tags')
       .delete()
       .eq('response_id', parsed.data.responseId)
       .eq('question_code', parsed.data.questionCode)
       .eq('theme_label', parsed.data.themeLabel);
+
+    if (parsed.data.periodId) {
+      deleteQuery = deleteQuery.eq('period_id', parsed.data.periodId);
+    }
+
+    const { error } = await deleteQuery;
 
     if (error) {
       return apiErrorResponse(
@@ -277,6 +349,21 @@ export async function DELETE(request: NextRequest) {
         'DELETE /api/survei/reports/qualitative'
       );
     }
+
+    await recordAuditLog({
+      session,
+      request,
+      module: 'SURVEI_EVALUASI',
+      action: 'REMOVE_QUALITATIVE_TAG',
+      entityType: 'survey_qualitative_tags',
+      entityId: parsed.data.responseId,
+      summary: `Menghapus tag tema "${parsed.data.themeLabel}" pada butir ${parsed.data.questionCode}`,
+      metadata: {
+        periodId: parsed.data.periodId ?? null,
+        questionCode: parsed.data.questionCode,
+        themeLabel: parsed.data.themeLabel,
+      },
+    });
 
     return NextResponse.json({ ok: true });
   } catch (err) {

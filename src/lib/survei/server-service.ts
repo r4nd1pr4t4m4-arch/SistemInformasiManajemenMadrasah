@@ -5,7 +5,6 @@ import {
   buildSurveyAnonymousGroupId,
   buildSurveyRespondentToken,
   buildSurveySubjectTargetKey,
-  calculateRequiredSurveyItemCount,
   classifySurveyGtkCategory,
   classifySurveyQualityStatus,
   createSurveyQcStartToken,
@@ -1037,6 +1036,4 @@ export async function processSurveyModuleSubmission(
     completionStatus,
   };
 }
-
-export { calculateRequiredSurveyItemCount };
 

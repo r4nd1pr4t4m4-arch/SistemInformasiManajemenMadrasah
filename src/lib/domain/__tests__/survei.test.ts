@@ -7,6 +7,11 @@ import {
   hasRolePermission,
 } from '../../auth/rbac';
 import {
+  buildSafeExportFilename,
+  sanitizeExcelCell,
+} from '../survei-export';
+import {
+  SURVEY_PERIOD_SLUG_REGEX,
   buildSurveyAnonymousGroupId,
   buildSurveyRespondentToken,
   buildSurveySubjectTargetKey,
@@ -32,6 +37,7 @@ import {
   selectBalancedSubjectsForStudent,
   shouldTriggerGlobalExclusion,
   validateSurveyModuleAnswers,
+  validateSurveyPeriodStatusTransition,
   verifySurveyQcStartToken,
   type SurveySubjectCandidate,
 } from '../survei';
@@ -491,11 +497,23 @@ describe('RBAC: Hak Akses Modul Survei Evaluasi 360° (rbac.ts)', () => {
     assert.equal(canAccessPortalPath('/portal/survei/laporan', ['GURU']), false);
 
     assert.equal(canAccessPortalPath('/portal/siswa/survei', ['SISWA']), true);
+    assert.equal(canAccessPortalPath('/portal/siswa/survei', ['SUPERADMIN']), true);
     assert.equal(canAccessPortalPath('/portal/siswa/survei', ['GURU']), false);
     assert.equal(canAccessPortalPath('/portal/orang-tua/survei', ['ORANG_TUA']), true);
+    assert.equal(canAccessPortalPath('/portal/orang-tua/survei', ['SUPERADMIN']), true);
+    assert.equal(canAccessPortalPath('/portal/orang-tua/survei', ['ALUMNI']), false);
     assert.equal(canAccessPortalPath('/portal/gtk/survei', ['GURU']), true);
     assert.equal(canAccessPortalPath('/portal/gtk/survei', ['STAF_TU']), true);
+    assert.equal(canAccessPortalPath('/portal/gtk/survei', ['SUPERADMIN']), true);
     assert.equal(canAccessPortalPath('/portal/gtk/survei', ['SISWA']), false);
+  });
+
+  it('memisahkan cakupan penuh monitoring dari akses terbatas Wali Kelas (SURVEI_MONITOR_FULL_SCOPE)', () => {
+    assert.equal(hasRolePermission(['STAF_TU'], PERMISSIONS.SURVEI_MONITOR_FULL_SCOPE), true);
+    assert.equal(hasRolePermission(['WAKA_HUMAS'], PERMISSIONS.SURVEI_MONITOR_FULL_SCOPE), true);
+    assert.equal(hasRolePermission(['WALI_KELAS'], PERMISSIONS.SURVEI_MONITOR_FULL_SCOPE), false);
+    assert.equal(hasRolePermission(['WALI_KELAS'], PERMISSIONS.SURVEI_MONITOR_PARTICIPATION), true);
+    assert.equal(hasRolePermission(['GURU'], PERMISSIONS.SURVEI_MONITOR_PARTICIPATION), false);
   });
 });
 
@@ -589,6 +607,141 @@ describe('Domain: Otomatisasi Jadwal Periode Survei (survei.ts)', () => {
         nowMs: Date.parse('2026-12-05T10:00:00.000Z'),
       }),
       null
+    );
+  });
+
+  it('memvalidasi format slug periode dan aturan transisi status manajemen periode', () => {
+    assert.equal(SURVEY_PERIOD_SLUG_REGEX.test('evaluasi-2026-2027-ganjil'), true);
+    assert.equal(SURVEY_PERIOD_SLUG_REGEX.test('evaluasi--ganjil'), false);
+    assert.equal(SURVEY_PERIOD_SLUG_REGEX.test('-abc'), false);
+    assert.equal(SURVEY_PERIOD_SLUG_REGEX.test('ABC'), false);
+    assert.equal(SURVEY_PERIOD_SLUG_REGEX.test('a b'), false);
+
+    const nowMs = Date.parse('2026-12-05T10:00:00.000Z');
+    const futureEnd = '2026-12-10T16:00:00.000Z';
+    const pastEnd = '2026-12-01T16:00:00.000Z';
+
+    assert.deepEqual(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'DRAFT',
+        nextStatus: 'OPEN',
+        effectiveEndsAt: futureEnd,
+        nowMs,
+      }),
+      { ok: true }
+    );
+    assert.deepEqual(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'OPEN',
+        nextStatus: 'CLOSED',
+        effectiveEndsAt: futureEnd,
+        nowMs,
+      }),
+      { ok: true }
+    );
+    assert.deepEqual(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'CLOSED',
+        nextStatus: 'ARCHIVED',
+        effectiveEndsAt: futureEnd,
+        nowMs,
+      }),
+      { ok: true }
+    );
+    assert.deepEqual(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'CLOSED',
+        nextStatus: 'OPEN',
+        effectiveEndsAt: futureEnd,
+        nowMs,
+      }),
+      { ok: true }
+    );
+    assert.deepEqual(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'ARCHIVED',
+        nextStatus: 'ARCHIVED',
+        effectiveEndsAt: pastEnd,
+        nowMs,
+      }),
+      { ok: true }
+    );
+
+    // ARCHIVED bersifat permanen
+    assert.equal(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'ARCHIVED',
+        nextStatus: 'OPEN',
+        effectiveEndsAt: futureEnd,
+        nowMs,
+      }).ok,
+      false
+    );
+
+    // OPEN tidak boleh langsung diarsipkan sebelum CLOSED
+    assert.equal(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'OPEN',
+        nextStatus: 'ARCHIVED',
+        effectiveEndsAt: futureEnd,
+        nowMs,
+      }).ok,
+      false
+    );
+
+    // Tidak bisa kembali ke DRAFT jika sudah ada jawaban masuk
+    assert.equal(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'CLOSED',
+        nextStatus: 'DRAFT',
+        effectiveEndsAt: futureEnd,
+        hasResponses: true,
+        nowMs,
+      }).ok,
+      false
+    );
+    assert.equal(
+      validateSurveyPeriodStatusTransition({
+        currentStatus: 'CLOSED',
+        nextStatus: 'DRAFT',
+        effectiveEndsAt: futureEnd,
+        hasResponses: false,
+        nowMs,
+      }).ok,
+      true
+    );
+
+    // Tidak bisa membuka periode jika ends_at sudah terlewati
+    const expiredOpen = validateSurveyPeriodStatusTransition({
+      currentStatus: 'DRAFT',
+      nextStatus: 'OPEN',
+      effectiveEndsAt: pastEnd,
+      nowMs,
+    });
+    assert.equal(expiredOpen.ok, false);
+    if (!expiredOpen.ok) {
+      assert.equal(expiredOpen.status, 400);
+    }
+  });
+});
+
+describe('Domain: Ekspor Laporan Survei Aman (survei-export.ts)', () => {
+  it('menetralkan sel formula injection pada ekspor Excel dan membentuk nama file aman', () => {
+    assert.equal(sanitizeExcelCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+    assert.equal(sanitizeExcelCell('+1+1'), "'+1+1");
+    assert.equal(sanitizeExcelCell('-cmd'), "'-cmd");
+    assert.equal(sanitizeExcelCell('@SUM(1,1)'), "'@SUM(1,1)");
+    assert.equal(sanitizeExcelCell('\t=HYPERLINK("x")'), "'\t=HYPERLINK(\"x\")");
+    assert.equal(sanitizeExcelCell('Normal text'), 'Normal text');
+    assert.equal(sanitizeExcelCell(3.75), 3.75);
+
+    assert.equal(
+      buildSafeExportFilename('Survei Evaluasi Ganjil 2026/2027!', 'clean', 'xlsx'),
+      'laporan-survei-survei-evaluasi-ganjil-2026-2027-clean.xlsx'
+    );
+    assert.equal(
+      buildSafeExportFilename('---', 'raw', 'pdf'),
+      'laporan-survei-periode-raw.pdf'
     );
   });
 });

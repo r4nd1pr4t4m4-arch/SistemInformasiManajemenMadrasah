@@ -7,7 +7,10 @@ import {
   type SurveyRespondentGroup,
 } from '@/lib/domain/survei';
 import type { AppRole } from '@/types/database';
-import { createSupabaseAdminClient } from '@/lib/supabase/admin';
+import {
+  createSupabaseAdminClient,
+  isSupabaseAdminConfigured,
+} from '@/lib/supabase/admin';
 import {
   createSurveySupabaseAdminClient,
   diagnoseSurveySupabaseKey,
@@ -15,6 +18,7 @@ import {
 import {
   fetchAllSupabaseRows,
   syncSurveyPeriodSchedules,
+  UUID_REGEX,
 } from '@/lib/survei/server-service';
 
 interface MonitoringRow {
@@ -29,11 +33,6 @@ interface MonitoringRow {
   totalRequiredItems: number | null;
   completedAt: string | null;
 }
-
-const FULL_MONITORING_ROLES: readonly AppRole[] = [
-  ...PERMISSIONS.SURVEI_REPORT_VIEW,
-  'STAF_TU',
-];
 
 /**
  * GET /api/survei/monitoring?periodId=<uuid>&group=SISWA|GTK|ORANG_TUA&classroomId=<optional>
@@ -53,6 +52,7 @@ export async function GET(request: NextRequest) {
       configError: keyDiag.message,
       periods: [],
       selectedPeriod: null,
+      effectiveClassroomId: '',
       classrooms: [],
       rows: [],
       summary: { total: 0, tuntas: 0, progres: 0, belum: 0, ratePct: 0 },
@@ -61,12 +61,19 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  if (!isSupabaseAdminConfigured()) {
+    return NextResponse.json(
+      { error: 'Konfigurasi database utama (DB-1) belum lengkap.' },
+      { status: 503 }
+    );
+  }
+
   try {
     const mainDb = createSupabaseAdminClient();
     const surveyDb = createSurveySupabaseAdminClient();
     await syncSurveyPeriodSchedules(surveyDb);
 
-    const isFullScope = hasAnyRole(session, FULL_MONITORING_ROLES);
+    const isFullScope = hasAnyRole(session, PERMISSIONS.SURVEI_MONITOR_FULL_SCOPE);
     const rawGroup = (
       request.nextUrl.searchParams.get('group') || 'SISWA'
     ).toUpperCase() as SurveyRespondentGroup;
@@ -92,7 +99,9 @@ export async function GET(request: NextRequest) {
     }
 
     const periods = periodsData ?? [];
-    const requestedPeriodId = request.nextUrl.searchParams.get('periodId');
+    const rawPeriodId = request.nextUrl.searchParams.get('periodId');
+    const requestedPeriodId =
+      rawPeriodId && UUID_REGEX.test(rawPeriodId) ? rawPeriodId : null;
     const selectedPeriod =
       (requestedPeriodId
         ? periods.find((p) => p.id === requestedPeriodId)
@@ -106,6 +115,7 @@ export async function GET(request: NextRequest) {
         configured: true,
         periods: [],
         selectedPeriod: null,
+        effectiveClassroomId: '',
         classrooms: [],
         rows: [],
         summary: { total: 0, tuntas: 0, progres: 0, belum: 0, ratePct: 0 },
@@ -114,24 +124,44 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Jika Wali Kelas murni, cari rombel binaan berdasarkan homeroom_teacher_id
+    // Jika Wali Kelas murni, cari rombel binaan berdasarkan homeroom_teacher_id (fail-closed)
     let allowedClassroomIds: Set<string> | null = null;
     if (!isFullScope) {
-      const { data: myGtk } = await mainDb
+      const { data: myGtk, error: myGtkErr } = await mainDb
         .from('teachers_staff')
         .select('id')
         .eq('profile_id', session.userId)
         .maybeSingle();
 
-      const { data: myRooms } = myGtk
-        ? await mainDb
-            .from('classrooms')
-            .select('id')
-            .eq('academic_year_id', selectedPeriod.academic_year_id)
-            .eq('homeroom_teacher_id', myGtk.id)
-        : { data: [] };
+      if (myGtkErr) {
+        return apiErrorResponse(
+          myGtkErr,
+          'Gagal memverifikasi data GTK wali kelas.',
+          503,
+          'GET /api/survei/monitoring (homeroom gtk)'
+        );
+      }
 
-      allowedClassroomIds = new Set((myRooms ?? []).map((r) => r.id as string));
+      let myRooms: Array<{ id: string }> = [];
+      if (myGtk) {
+        const { data: roomsData, error: myRoomsErr } = await mainDb
+          .from('classrooms')
+          .select('id')
+          .eq('academic_year_id', selectedPeriod.academic_year_id)
+          .eq('homeroom_teacher_id', myGtk.id);
+
+        if (myRoomsErr) {
+          return apiErrorResponse(
+            myRoomsErr,
+            'Gagal memuat daftar rombel binaan wali kelas.',
+            503,
+            'GET /api/survei/monitoring (homeroom rooms)'
+          );
+        }
+        myRooms = roomsData ?? [];
+      }
+
+      allowedClassroomIds = new Set(myRooms.map((r) => r.id as string));
     }
 
     type CompletionRow = {
@@ -169,11 +199,14 @@ export async function GET(request: NextRequest) {
       completionRows.map((row) => [row.entity_id, row])
     );
 
-    const requestedClassroomId =
+    const rawClassroomId =
       request.nextUrl.searchParams.get('classroomId') || '';
+    const requestedClassroomId =
+      rawClassroomId && UUID_REGEX.test(rawClassroomId) ? rawClassroomId : '';
 
     let classrooms: Array<{ id: string; name: string; grade_level: string }> =
       [];
+    let effectiveClassroomId = '';
     let rows: MonitoringRow[] = [];
     let classroomSummaries: Array<{
       classroomId: string;
@@ -211,6 +244,7 @@ export async function GET(request: NextRequest) {
               'student_id, classroom_id, students(id, full_name, nis, status), classrooms(id, name)'
             )
             .eq('academic_year_id', selectedPeriod.academic_year_id)
+            .order('created_at', { ascending: false })
             .order('id', { ascending: true })
             .range(from, to)
         ),
@@ -229,22 +263,28 @@ export async function GET(request: NextRequest) {
         allowedClassroomIds ? allowedClassroomIds.has(r.id) : true
       );
 
+      effectiveClassroomId =
+        requestedClassroomId &&
+        classrooms.some((c) => c.id === requestedClassroomId)
+          ? requestedClassroomId
+          : '';
+
+      const seenStudentIds = new Set<string>();
       const allEnrolled: MonitoringRow[] = [];
       for (const enr of enrollmentsRes.data) {
+        const st = Array.isArray(enr.students) ? enr.students[0] : enr.students;
+        if (!st || st.status !== 'AKTIF' || seenStudentIds.has(st.id)) {
+          continue;
+        }
+        seenStudentIds.add(st.id);
+
         if (allowedClassroomIds && !allowedClassroomIds.has(enr.classroom_id)) {
           continue;
         }
-        const stRaw = enr.students as
-          | { id: string; full_name: string; nis: string | null; status: string }
-          | Array<{ id: string; full_name: string; nis: string | null; status: string }>
-          | null;
-        const clsRaw = enr.classrooms as
-          | { id: string; name: string }
-          | Array<{ id: string; name: string }>
-          | null;
-        const st = Array.isArray(stRaw) ? stRaw[0] : stRaw;
-        const cls = Array.isArray(clsRaw) ? clsRaw[0] : clsRaw;
-        if (!st || st.status !== 'AKTIF') continue;
+
+        const cls = Array.isArray(enr.classrooms)
+          ? enr.classrooms[0]
+          : enr.classrooms;
 
         const comp = statusByEntity.get(st.id);
         allEnrolled.push({
@@ -297,7 +337,7 @@ export async function GET(request: NextRequest) {
 
       rows = allEnrolled
         .filter((item) =>
-          requestedClassroomId ? item.classroomId === requestedClassroomId : true
+          effectiveClassroomId ? item.classroomId === effectiveClassroomId : true
         )
         .sort(
           (a, b) =>
@@ -306,7 +346,7 @@ export async function GET(request: NextRequest) {
         );
     } else {
       // GTK
-      const [gtkRes, schedRes, headRes] = await Promise.all([
+      const [gtkRes, schedRes, headRoleRes, headProfileRes] = await Promise.all([
         mainDb
           .from('teachers_staff')
           .select('id, profile_id, staff_type, full_name, nip, is_active')
@@ -320,14 +360,36 @@ export async function GET(request: NextRequest) {
           .from('user_roles')
           .select('user_id')
           .eq('role', 'KEPALA_LEMBAGA'),
+        mainDb
+          .from('profiles')
+          .select('id')
+          .eq('primary_role', 'KEPALA_LEMBAGA'),
       ]);
+
+      if (
+        gtkRes.error ||
+        schedRes.error ||
+        headRoleRes.error ||
+        headProfileRes.error
+      ) {
+        return apiErrorResponse(
+          gtkRes.error ??
+            schedRes.error ??
+            headRoleRes.error ??
+            headProfileRes.error,
+          'Gagal memuat data GTK dari database utama.',
+          503,
+          'GET /api/survei/monitoring (gtk)'
+        );
+      }
 
       const teachingIds = new Set(
         (schedRes.data ?? []).map((s) => s.teacher_id as string)
       );
-      const headUserIds = new Set(
-        (headRes.data ?? []).map((r) => r.user_id as string)
-      );
+      const headUserIds = new Set<string>([
+        ...(headRoleRes.data ?? []).map((r) => r.user_id as string),
+        ...(headProfileRes.data ?? []).map((p) => p.id as string),
+      ]);
 
       rows = (gtkRes.data ?? []).map((g) => {
         const roles: AppRole[] =
@@ -370,6 +432,7 @@ export async function GET(request: NextRequest) {
       periods,
       selectedPeriod,
       effectiveGroup,
+      effectiveClassroomId,
       classrooms,
       rows,
       summary: {
