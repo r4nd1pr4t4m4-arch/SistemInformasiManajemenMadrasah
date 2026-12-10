@@ -164,6 +164,7 @@ export default function PembelajaranLmsPage() {
   const [isTeacher, setIsTeacher] = useState(false);
   const [hasTeachingSchedule, setHasTeachingSchedule] = useState(false);
   const [studentId, setStudentId] = useState<string | null>(null);
+  const [studentClassroom, setStudentClassroom] = useState<{ id: string; name: string } | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -252,6 +253,14 @@ export default function PembelajaranLmsPage() {
         setIsTeacher(Boolean(data.isTeacher));
         setHasTeachingSchedule(Boolean(data.hasTeachingSchedule));
         setStudentId(typeof data.studentId === 'string' ? data.studentId : null);
+        setStudentClassroom(
+          data.studentClassroom && typeof data.studentClassroom === 'object'
+            ? (data.studentClassroom as { id: string; name: string })
+            : null
+        );
+        if (!data.isTeacher && data.studentId) {
+          setClassroomFilter('ALL');
+        }
         setMaterials(Array.isArray(data.materials) ? data.materials : []);
         setAssignments(Array.isArray(data.assignments) ? data.assignments : []);
         setSubmissions(Array.isArray(data.submissions) ? data.submissions : []);
@@ -531,7 +540,7 @@ export default function PembelajaranLmsPage() {
       const mSubjId = m.subject?.id || m.subject_id || '';
       const mClsId = m.classroom?.id || m.classroom_id || '';
       if (subjectFilter !== 'ALL' && mSubjId !== subjectFilter) return false;
-      if (classroomFilter !== 'ALL' && mClsId && mClsId !== classroomFilter) return false;
+      if (classroomFilter !== 'ALL' && mClsId !== classroomFilter) return false;
       if (!q) return true;
       return (
         (m.title || '').toLowerCase().includes(q) ||
@@ -569,8 +578,11 @@ export default function PembelajaranLmsPage() {
   const paginatedMaterials = filteredMaterials.slice(pageStart, pageStart + ITEMS_PER_PAGE);
   const paginatedAssignments = filteredAssignments.slice(pageStart, pageStart + ITEMS_PER_PAGE);
 
+  const isStudentView = !isTeacher && Boolean(studentId);
   const hasActiveFilter =
-    searchQuery.trim().length > 0 || subjectFilter !== 'ALL' || classroomFilter !== 'ALL';
+    searchQuery.trim().length > 0 ||
+    subjectFilter !== 'ALL' ||
+    (!isStudentView && classroomFilter !== 'ALL');
 
   const filterClassroomOptions = useMemo(() => {
     if (isTeacher && subjectFilter !== 'ALL') {
@@ -678,7 +690,12 @@ export default function PembelajaranLmsPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto sm:justify-end">
+            {isStudentView && studentClassroom && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold max-w-full truncate">
+                Rombel Anda: Kelas {studentClassroom.name}
+              </span>
+            )}
             {isTeacher && (
               <button
                 type="button"
@@ -727,7 +744,7 @@ export default function PembelajaranLmsPage() {
         <div
           role="tablist"
           aria-label="Menu Ruang Belajar Digital"
-          className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-slate-200/80 no-scrollbar"
+          className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-slate-200/80 no-scrollbar min-w-0 max-w-full"
         >
           {(
             [
@@ -777,9 +794,21 @@ export default function PembelajaranLmsPage() {
           </div>
         )}
 
+        {/* Info cakupan rombel siswa */}
+        {isStudentView && !loading && !studentClassroom && (
+          <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              Akun Anda belum terdaftar pada rombel / kelas di tahun ajaran aktif. Hubungi Wali
+              Kelas atau Tata Usaha untuk penempatan rombel agar dapat mengakses materi dan tugas
+              kelas Anda.
+            </p>
+          </div>
+        )}
+
         {/* Toolbar Pencarian & Filter */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-          <div className="relative sm:col-span-6 min-w-0">
+          <div className={`${isStudentView ? 'sm:col-span-7' : 'sm:col-span-6'} relative min-w-0`}>
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
@@ -811,7 +840,7 @@ export default function PembelajaranLmsPage() {
             )}
           </div>
 
-            <div className="sm:col-span-3 min-w-0">
+            <div className={`${isStudentView ? 'sm:col-span-5 flex gap-2' : 'sm:col-span-3'} min-w-0`}>
               <select
                 value={subjectFilter}
                 onChange={(e) => {
@@ -826,7 +855,7 @@ export default function PembelajaranLmsPage() {
                   setCurrentPage(1);
                 }}
                 aria-label="Filter mata pelajaran"
-                className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+                className="w-full min-w-0 max-w-full truncate min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
               >
                 <option value="ALL">Semua Mapel</option>
                 {subjects.map((s) => (
@@ -835,26 +864,7 @@ export default function PembelajaranLmsPage() {
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div className="sm:col-span-3 min-w-0 flex gap-2">
-              <select
-                value={classroomFilter}
-                onChange={(e) => {
-                  setClassroomFilter(e.target.value);
-                  setCurrentPage(1);
-                }}
-                aria-label="Filter rombel"
-                className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
-              >
-                <option value="ALL">Semua Rombel</option>
-                {filterClassroomOptions.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    Kelas {c.name}
-                  </option>
-                ))}
-              </select>
-              {hasActiveFilter && (
+              {isStudentView && hasActiveFilter && (
                 <button
                   type="button"
                   title="Reset filter"
@@ -871,6 +881,43 @@ export default function PembelajaranLmsPage() {
                 </button>
               )}
             </div>
+
+            {!isStudentView && (
+              <div className="sm:col-span-3 min-w-0 flex gap-2">
+                <select
+                  value={classroomFilter}
+                  onChange={(e) => {
+                    setClassroomFilter(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="Filter rombel"
+                  className="w-full min-w-0 max-w-full truncate min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+                >
+                  <option value="ALL">Semua Rombel</option>
+                  {filterClassroomOptions.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Kelas {c.name}
+                    </option>
+                  ))}
+                </select>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    title="Reset filter"
+                    aria-label="Reset filter"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSubjectFilter('ALL');
+                      setClassroomFilter('ALL');
+                      setCurrentPage(1);
+                    }}
+                    className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 shrink-0 transition"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
         {/* ==================== TAB MATERI ==================== */}
@@ -900,8 +947,8 @@ export default function PembelajaranLmsPage() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 min-w-0">
+                  <div className="min-w-0">
                     <label htmlFor="mat-subject-id" className={LABEL_CLASS}>
                       Mata Pelajaran <span className="text-rose-600">*</span>
                     </label>
@@ -929,7 +976,7 @@ export default function PembelajaranLmsPage() {
                     </select>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="mat-classroom-id" className={LABEL_CLASS}>
                       Rombel / Kelas <span className="text-rose-600">*</span>
                     </label>
@@ -954,7 +1001,7 @@ export default function PembelajaranLmsPage() {
                     </select>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="mat-title" className={LABEL_CLASS}>
                       Judul Materi <span className="text-rose-600">*</span>
                     </label>
@@ -969,7 +1016,7 @@ export default function PembelajaranLmsPage() {
                     />
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="mat-type" className={LABEL_CLASS}>
                       Jenis Materi <span className="text-rose-600">*</span>
                     </label>
@@ -987,7 +1034,7 @@ export default function PembelajaranLmsPage() {
                     </select>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="mat-chapter" className={LABEL_CLASS}>
                       BAB / Topik (Opsional)
                     </label>
@@ -1001,7 +1048,7 @@ export default function PembelajaranLmsPage() {
                     />
                   </div>
 
-                  <div className="sm:col-span-2 lg:col-span-3">
+                  <div className="sm:col-span-2 lg:col-span-3 min-w-0">
                     <label htmlFor="mat-file-url" className={LABEL_CLASS}>
                       URL File / Video / Tautan (Opsional)
                     </label>
@@ -1202,8 +1249,8 @@ export default function PembelajaranLmsPage() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 min-w-0">
+                  <div className="min-w-0">
                     <label htmlFor="asg-subject-id" className={LABEL_CLASS}>
                       Mata Pelajaran <span className="text-rose-600">*</span>
                     </label>
@@ -1231,7 +1278,7 @@ export default function PembelajaranLmsPage() {
                     </select>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="asg-classroom-id" className={LABEL_CLASS}>
                       Rombel / Kelas <span className="text-rose-600">*</span>
                     </label>
@@ -1256,7 +1303,7 @@ export default function PembelajaranLmsPage() {
                     </select>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="asg-title" className={LABEL_CLASS}>
                       Judul Tugas / PR <span className="text-rose-600">*</span>
                     </label>
@@ -1271,7 +1318,7 @@ export default function PembelajaranLmsPage() {
                     />
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label htmlFor="asg-due-at" className={LABEL_CLASS}>
                       Tenggat Waktu Pengumpulan (Opsional)
                     </label>
@@ -1372,7 +1419,7 @@ export default function PembelajaranLmsPage() {
                             )}
                             {dueInfo && (
                               <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold max-w-full [overflow-wrap:anywhere] ${
                                   dueInfo.isPast
                                     ? 'bg-rose-50 text-rose-700 border border-rose-200/70'
                                     : 'bg-amber-50 text-amber-800 border border-amber-200/70'
@@ -1404,7 +1451,7 @@ export default function PembelajaranLmsPage() {
                         </div>
 
                         {isTeacher ? (
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                             <button
                               type="button"
                               disabled={busy}
@@ -1426,7 +1473,7 @@ export default function PembelajaranLmsPage() {
                               <span>Hapus</span>
                             </button>
                           </div>
-                        ) : (
+                        ) : isStudentView && studentClassroom ? (
                           <button
                             type="button"
                             disabled={busy}
@@ -1445,7 +1492,7 @@ export default function PembelajaranLmsPage() {
                           >
                             {mySub ? 'Perbarui Jawaban' : 'Kumpulkan Tugas'}
                           </button>
-                        )}
+                        ) : null}
                       </div>
 
                       {asgSubs.length > 0 && (
@@ -1485,7 +1532,7 @@ export default function PembelajaranLmsPage() {
                                     </p>
                                   )}
                                 </div>
-                                <div className="flex items-center justify-end gap-2 shrink-0">
+                                <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
                                   {sub.score !== null ? (
                                     <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold tabular-nums">
                                       Nilai: {sub.score}
@@ -1528,7 +1575,7 @@ export default function PembelajaranLmsPage() {
 
         {/* Pagination untuk semua tab */}
         {totalPages > 1 && (
-          <div className="pt-3 border-t border-slate-200/70 flex items-center justify-between gap-3">
+          <div className="pt-3 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               disabled={safePage <= 1}

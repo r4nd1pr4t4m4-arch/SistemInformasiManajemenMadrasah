@@ -19,6 +19,85 @@ interface TeacherLmsScope {
   classroomsBySubject: Record<string, ScopedOption[]>;
 }
 
+interface StudentLmsScope {
+  studentId: string | null;
+  classroom: ScopedOption | null;
+  subjects: ScopedOption[];
+}
+
+const sortOptionsByName = (a: ScopedOption, b: ScopedOption) => a.name.localeCompare(b.name, 'id');
+
+async function getStudentLmsScope(
+  supabase: ReturnType<typeof createSupabaseAdminClient>,
+  userId: string
+): Promise<StudentLmsScope> {
+  const { data: st } = await supabase
+    .from('students')
+    .select('id')
+    .eq('profile_id', userId)
+    .maybeSingle();
+
+  if (!st?.id) {
+    return { studentId: null, classroom: null, subjects: [] };
+  }
+
+  const [{ data: activeYearRow }, { data: enrollmentRows }] = await Promise.all([
+    supabase
+      .from('academic_years')
+      .select('id')
+      .eq('is_active', true)
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from('student_enrollments')
+      .select('classroom_id, academic_year_id, classroom:classrooms(id, name)')
+      .eq('student_id', st.id)
+      .order('created_at', { ascending: false })
+      .limit(10),
+  ]);
+
+  const rows = enrollmentRows || [];
+  const activeEnr = activeYearRow?.id
+    ? rows.find((r) => r.academic_year_id === activeYearRow.id)
+    : undefined;
+  const chosenEnr = activeEnr || rows[0];
+
+  if (!chosenEnr?.classroom_id) {
+    return { studentId: st.id, classroom: null, subjects: [] };
+  }
+
+  const clsRel = Array.isArray(chosenEnr.classroom) ? chosenEnr.classroom[0] : chosenEnr.classroom;
+  const classroom: ScopedOption = {
+    id: (clsRel?.id as string | undefined) || (chosenEnr.classroom_id as string),
+    name: (clsRel?.name as string | undefined) || 'Rombel',
+  };
+
+  let schedQuery = supabase
+    .from('schedules')
+    .select('subject_id, subject:subjects(id, name)')
+    .eq('classroom_id', classroom.id);
+  if (activeYearRow?.id) {
+    schedQuery = schedQuery.eq('academic_year_id', activeYearRow.id);
+  }
+  const { data: scheduleRows } = await schedQuery;
+
+  const subjectMap = new Map<string, string>();
+  for (const row of scheduleRows || []) {
+    const sub = Array.isArray(row.subject) ? row.subject[0] : row.subject;
+    const subId = (sub?.id as string | undefined) || (row.subject_id as string | undefined);
+    const subName = (sub?.name as string | undefined) || 'Mapel';
+    if (subId && !subjectMap.has(subId)) {
+      subjectMap.set(subId, subName);
+    }
+  }
+
+  const subjects = Array.from(subjectMap.entries())
+    .map(([id, name]) => ({ id, name }))
+    .sort(sortOptionsByName);
+
+  return { studentId: st.id, classroom, subjects };
+}
+
 const FORBIDDEN_SCOPE_MSG =
   'Anda hanya dapat melihat dan mengelola mata pelajaran serta rombel yang Anda ajar sesuai jadwal mengajar.';
 
@@ -108,19 +187,18 @@ async function getTeacherLmsScope(
     }
   }
 
-  const sortByName = (a: ScopedOption, b: ScopedOption) => a.name.localeCompare(b.name, 'id');
   const subjects = Array.from(subjectMap.entries())
     .map(([id, name]) => ({ id, name }))
-    .sort(sortByName);
+    .sort(sortOptionsByName);
   const classrooms = Array.from(classroomMap.entries())
     .map(([id, name]) => ({ id, name }))
-    .sort(sortByName);
+    .sort(sortOptionsByName);
 
   const classroomsBySubject: Record<string, ScopedOption[]> = {};
   for (const [subjId, clsMap] of classroomsBySubjectMap.entries()) {
     classroomsBySubject[subjId] = Array.from(clsMap.entries())
       .map(([id, name]) => ({ id, name }))
-      .sort(sortByName);
+      .sort(sortOptionsByName);
   }
 
   return {
@@ -163,26 +241,6 @@ const assignmentPayloadSchema = z.object({
   max_score: decimalNumber({ min: 1, max: 100, maxDecimals: 2, label: 'Nilai maksimal' }).default(100),
 });
 
-const quizPayloadSchema = z.object({
-  subject_id: z.string().uuid('Mata pelajaran wajib dipilih.'),
-  classroom_id: z.string().uuid('Rombel wajib dipilih.'),
-  title: z.string().trim().min(3, 'Judul kuis CBT minimal 3 karakter.'),
-  duration_minutes: z.number().int().min(5).max(180).default(30),
-  questions: z
-    .array(
-      z
-        .object({
-          question: z.string().trim().min(2, 'Teks pertanyaan minimal 2 karakter.'),
-          options: z.array(z.string().trim().min(1)).min(2, 'Minimal 2 pilihan jawaban.').max(5),
-          correctIndex: z.number().int().min(0).max(4),
-        })
-        .refine((q) => q.correctIndex < q.options.length, {
-          message: 'Kunci jawaban harus sesuai dengan pilihan yang tersedia.',
-        })
-    )
-    .min(1, 'Minimal 1 soal wajib diisi.'),
-});
-
 export async function GET() {
   const session = await getCurrentUserWithRoles();
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -197,11 +255,10 @@ export async function GET() {
       isTeacher: false,
       hasTeachingSchedule: false,
       studentId: null,
+      studentClassroom: null,
       materials: [],
       assignments: [],
       submissions: [],
-      quizzes: [],
-      attempts: [],
       subjects: [],
       classrooms: [],
       classroomsBySubject: {},
@@ -210,128 +267,128 @@ export async function GET() {
 
   const supabase = createSupabaseAdminClient();
   const isTeacher = hasAnyRole(session, PERMISSIONS.PENILAIAN_TEACHER);
+  const isStudentOnly = !isTeacher && session.roles.includes('SISWA');
 
+  let materials: Array<Record<string, unknown>> = [];
+  let assignments: Array<Record<string, unknown>> = [];
+  let submissions: Array<Record<string, unknown>> = [];
+  let subjects: ScopedOption[] = [];
+  let classrooms: ScopedOption[] = [];
+  let classroomsBySubject: Record<string, ScopedOption[]> = {};
+  let hasTeachingSchedule = false;
   let myStudentId: string | null = null;
-  let myClassroomId: string | null = null;
+  let studentClassroom: ScopedOption | null = null;
 
-  if (!isTeacher && session.roles.includes('SISWA')) {
-    const { data: st } = await supabase
-      .from('students')
-      .select('id')
-      .eq('profile_id', session.userId)
-      .maybeSingle();
-    if (st?.id) {
-      myStudentId = st.id;
-      const { data: enr } = await supabase
-        .from('student_enrollments')
-        .select('classroom_id')
-        .eq('student_id', st.id)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      myClassroomId = enr?.classroom_id || null;
+  if (isTeacher) {
+    const teacherScope = await getTeacherLmsScope(supabase, session);
+    subjects = teacherScope.subjects;
+    classrooms = teacherScope.classrooms;
+    classroomsBySubject = teacherScope.classroomsBySubject;
+    hasTeachingSchedule = teacherScope.pairKeys.size > 0;
+
+    if (teacherScope.pairKeys.size > 0) {
+      const taughtClassroomIds = teacherScope.classrooms.map((c) => c.id);
+      const taughtSubjectIds = teacherScope.subjects.map((s) => s.id);
+
+      const [matRes, asgRes] = await Promise.all([
+        supabase
+          .from('lms_materials')
+          .select('*, subject:subjects(id, name), classroom:classrooms(id, name), teacher:teachers_staff(full_name)')
+          .in('classroom_id', taughtClassroomIds)
+          .in('subject_id', taughtSubjectIds)
+          .order('created_at', { ascending: false })
+          .limit(200),
+        supabase
+          .from('lms_assignments')
+          .select('*, subject:subjects(id, name), classroom:classrooms(id, name), teacher:teachers_staff(full_name)')
+          .in('classroom_id', taughtClassroomIds)
+          .in('subject_id', taughtSubjectIds)
+          .order('created_at', { ascending: false })
+          .limit(200),
+      ]);
+
+      const rawMaterials = matRes.error ? [] : matRes.data || [];
+      const rawAssignments = asgRes.error ? [] : asgRes.data || [];
+
+      // Setiap guru (termasuk guru dengan tugas tambahan admin) hanya boleh melihat
+      // materi dan tugas untuk pasangan (mata pelajaran, rombel) yang ia ajar saja.
+      materials = rawMaterials.filter((m) => isAllowedPair(teacherScope, m.subject_id, m.classroom_id));
+      assignments = rawAssignments.filter((a) => isAllowedPair(teacherScope, a.subject_id, a.classroom_id));
+
+      const allowedAssignmentIds = assignments.map((a) => a.id as string);
+      if (allowedAssignmentIds.length > 0) {
+        const subRes = await supabase
+          .from('lms_submissions')
+          .select('*, student:students(id, full_name, nis)')
+          .in('assignment_id', allowedAssignmentIds)
+          .order('submitted_at', { ascending: false })
+          .limit(400);
+        submissions = subRes.error ? [] : subRes.data || [];
+      }
     }
-  }
+  } else if (isStudentOnly) {
+    const studentScope = await getStudentLmsScope(supabase, session.userId);
+    myStudentId = studentScope.studentId;
+    studentClassroom = studentScope.classroom;
 
-  const [matRes, asgRes, subRes, qzRes, attRes, subjRes, clsRes, teacherScope] = await Promise.all([
-    supabase
-      .from('lms_materials')
-      .select('*, subject:subjects(id, name), classroom:classrooms(id, name), teacher:teachers_staff(full_name)')
-      .order('created_at', { ascending: false })
-      .limit(200),
-    supabase
-      .from('lms_assignments')
-      .select('*, subject:subjects(id, name), classroom:classrooms(id, name), teacher:teachers_staff(full_name)')
-      .order('created_at', { ascending: false })
-      .limit(200),
-    supabase
-      .from('lms_submissions')
-      .select('*, student:students(id, full_name, nis)')
-      .order('submitted_at', { ascending: false })
-      .limit(400),
-    supabase
-      .from('lms_quizzes')
-      .select('*, subject:subjects(id, name), classroom:classrooms(id, name)')
-      .order('created_at', { ascending: false })
-      .limit(150),
-    supabase
-      .from('lms_quiz_attempts')
-      .select('*, student:students(id, full_name, nis)')
-      .order('submitted_at', { ascending: false })
-      .limit(400),
-    isTeacher
-      ? Promise.resolve({ data: [] as ScopedOption[] })
-      : supabase.from('subjects').select('id, name, code').order('name'),
-    isTeacher
-      ? Promise.resolve({ data: [] as ScopedOption[] })
-      : supabase.from('classrooms').select('id, name, grade_level').order('name'),
-    isTeacher ? getTeacherLmsScope(supabase, session) : Promise.resolve(null),
-  ]);
+    if (studentScope.studentId && studentScope.classroom) {
+      const targetClassroomId = studentScope.classroom.id;
+      const [matRes, asgRes, subRes] = await Promise.all([
+        supabase
+          .from('lms_materials')
+          .select('*, subject:subjects(id, name), classroom:classrooms(id, name), teacher:teachers_staff(full_name)')
+          .eq('classroom_id', targetClassroomId)
+          .order('created_at', { ascending: false })
+          .limit(200),
+        supabase
+          .from('lms_assignments')
+          .select('*, subject:subjects(id, name), classroom:classrooms(id, name), teacher:teachers_staff(full_name)')
+          .eq('classroom_id', targetClassroomId)
+          .order('created_at', { ascending: false })
+          .limit(200),
+        supabase
+          .from('lms_submissions')
+          .select('*, student:students(id, full_name, nis)')
+          .eq('student_id', studentScope.studentId)
+          .order('submitted_at', { ascending: false })
+          .limit(400),
+      ]);
 
-  let materials = matRes.error ? [] : matRes.data || [];
-  let assignments = asgRes.error ? [] : asgRes.data || [];
-  let submissions = subRes.error ? [] : subRes.data || [];
-  let quizzes = qzRes.error ? [] : qzRes.data || [];
-  let attempts = attRes.error ? [] : attRes.data || [];
+      materials = matRes.error ? [] : matRes.data || [];
+      assignments = asgRes.error ? [] : asgRes.data || [];
+      submissions = subRes.error ? [] : subRes.data || [];
 
-  if (isTeacher && teacherScope) {
-    // Setiap guru (termasuk guru dengan tugas tambahan admin) hanya boleh melihat
-    // materi, tugas, dan kuis CBT untuk pasangan (mata pelajaran, rombel) yang ia ajar saja.
-    materials = materials.filter((m) => isAllowedPair(teacherScope, m.subject_id, m.classroom_id));
-    assignments = assignments.filter((a) => isAllowedPair(teacherScope, a.subject_id, a.classroom_id));
-    quizzes = quizzes.filter((q) => isAllowedPair(teacherScope, q.subject_id, q.classroom_id));
-
-    const allowedAssignmentIds = new Set(assignments.map((a) => a.id as string));
-    const allowedQuizIds = new Set(quizzes.map((q) => q.id as string));
-    submissions = submissions.filter((s) => allowedAssignmentIds.has(s.assignment_id as string));
-    attempts = attempts.filter((a) => allowedQuizIds.has(a.quiz_id as string));
-  } else if (!isTeacher && myStudentId) {
-    if (myClassroomId) {
-      materials = materials.filter((m) => !m.classroom_id || m.classroom_id === myClassroomId);
-      assignments = assignments.filter((a) => a.classroom_id === myClassroomId);
-      quizzes = quizzes.filter((q) => q.is_published && q.classroom_id === myClassroomId);
-    } else {
-      materials = [];
-      assignments = [];
-      quizzes = [];
+      const subjectMap = new Map<string, string>();
+      for (const s of studentScope.subjects) {
+        subjectMap.set(s.id, s.name);
+      }
+      for (const item of [...materials, ...assignments]) {
+        const subRel = Array.isArray(item.subject) ? item.subject[0] : (item.subject as Record<string, unknown> | null);
+        const subId = (subRel?.id as string | undefined) || (item.subject_id as string | undefined);
+        const subName = subRel?.name as string | undefined;
+        if (subId && subName && !subjectMap.has(subId)) {
+          subjectMap.set(subId, subName);
+        }
+      }
+      subjects = Array.from(subjectMap.entries())
+        .map(([id, name]) => ({ id, name }))
+        .sort(sortOptionsByName);
+      classrooms = [studentScope.classroom];
     }
-    submissions = submissions.filter((s) => s.student_id === myStudentId);
-    attempts = attempts.filter((a) => a.student_id === myStudentId);
-  } else {
-    // Pengguna non-guru & non-siswa: jangan bocorkan materi/pengumpulan siswa lintas kelas
-    materials = [];
-    assignments = [];
-    submissions = [];
-    quizzes = [];
-    attempts = [];
-  }
-
-  // Keamanan CBT: jangan kirim kunci jawaban (correctIndex) ke akun non-guru/siswa
-  if (!isTeacher) {
-    quizzes = quizzes.map((q) => ({
-      ...q,
-      questions: Array.isArray(q.questions)
-        ? q.questions.map((item: Record<string, unknown>) => ({
-            question: item?.question ?? '',
-            options: Array.isArray(item?.options) ? item.options : [],
-          }))
-        : [],
-    }));
   }
 
   return NextResponse.json(
     {
       isTeacher,
-      hasTeachingSchedule: Boolean(teacherScope && teacherScope.pairKeys.size > 0),
+      hasTeachingSchedule,
       studentId: myStudentId,
+      studentClassroom,
       materials,
       assignments,
       submissions,
-      quizzes,
-      attempts,
-      subjects: isTeacher && teacherScope ? teacherScope.subjects : subjRes.data || [],
-      classrooms: isTeacher && teacherScope ? teacherScope.classrooms : clsRes.data || [],
-      classroomsBySubject: isTeacher && teacherScope ? teacherScope.classroomsBySubject : {},
+      subjects,
+      classrooms,
+      classroomsBySubject,
     },
     { headers: { 'Cache-Control': 'private, no-store' } }
   );
@@ -340,6 +397,12 @@ export async function GET() {
 export async function POST(request: Request) {
   const session = await getCurrentUserWithRoles();
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!hasAnyRole(session, PERMISSIONS.PEMBELAJARAN_VIEW)) {
+    return NextResponse.json(
+      { error: 'Akses ditolak. Peran akun Anda tidak memiliki izin mengakses Ruang Belajar.' },
+      { status: 403 }
+    );
+  }
   if (!isSupabaseAdminConfigured()) {
     return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
   }
@@ -539,6 +602,12 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'SUBMIT_ASSIGNMENT') {
+      if (!session.roles.includes('SISWA')) {
+        return NextResponse.json(
+          { error: 'Hanya akun siswa yang dapat mengumpulkan tugas.' },
+          { status: 403 }
+        );
+      }
       const p = z
         .object({
           assignment_id: z.string().uuid(),
@@ -557,6 +626,9 @@ export async function POST(request: Request) {
               { message: 'URL lampiran harus diawali http://, https://, atau /.' }
             ),
         })
+        .refine((d) => Boolean(d.submission_text || d.attachment_url), {
+          message: 'Jawaban atau tautan berkas wajib diisi.',
+        })
         .safeParse(body);
       if (!p.success) {
         return NextResponse.json(
@@ -565,32 +637,25 @@ export async function POST(request: Request) {
         );
       }
 
-      const { data: st } = await supabase
-        .from('students')
-        .select('id')
-        .eq('profile_id', session.userId)
-        .maybeSingle();
-      if (!st?.id) return NextResponse.json({ error: 'Profil siswa tidak ditemukan.' }, { status: 400 });
-
-      const [{ data: targetAsg }, { data: studentEnr }] = await Promise.all([
+      const [studentScope, { data: targetAsg }] = await Promise.all([
+        getStudentLmsScope(supabase, session.userId),
         supabase
           .from('lms_assignments')
           .select('id, classroom_id')
           .eq('id', p.data.assignment_id)
           .maybeSingle(),
-        supabase
-          .from('student_enrollments')
-          .select('classroom_id')
-          .eq('student_id', st.id)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle(),
       ]);
-
+      if (!studentScope.studentId) {
+        return NextResponse.json({ error: 'Profil siswa tidak ditemukan.' }, { status: 400 });
+      }
       if (!targetAsg) {
         return NextResponse.json({ error: 'Tugas tidak ditemukan.' }, { status: 404 });
       }
-      if (targetAsg.classroom_id && studentEnr?.classroom_id !== targetAsg.classroom_id) {
+      if (
+        !studentScope.classroom ||
+        !targetAsg.classroom_id ||
+        studentScope.classroom.id !== targetAsg.classroom_id
+      ) {
         return NextResponse.json(
           { error: 'Anda tidak terdaftar pada rombel untuk tugas ini.' },
           { status: 403 }
@@ -602,7 +667,7 @@ export async function POST(request: Request) {
         .upsert(
           {
             assignment_id: p.data.assignment_id,
-            student_id: st.id,
+            student_id: studentScope.studentId,
             submission_text: p.data.submission_text || null,
             attachment_url: p.data.attachment_url || null,
             submitted_at: new Date().toISOString(),
@@ -654,166 +719,6 @@ export async function POST(request: Request) {
         .single();
       if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
       return NextResponse.json({ submission: data });
-    }
-
-    // ==================== KUIS CBT ====================
-    if (body.action === 'CREATE_QUIZ') {
-      if (!isTeacher) return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
-      const p = quizPayloadSchema.safeParse(body);
-      if (!p.success) {
-        return NextResponse.json(
-          { error: p.error.issues[0]?.message || 'Data kuis CBT tidak valid.' },
-          { status: 400 }
-        );
-      }
-
-      const teacherScope = await getTeacherLmsScope(supabase, session);
-      if (!isAllowedPair(teacherScope, p.data.subject_id, p.data.classroom_id)) {
-        return NextResponse.json({ error: FORBIDDEN_SCOPE_MSG }, { status: 403 });
-      }
-
-      const { data, error } = await supabase
-        .from('lms_quizzes')
-        .insert({
-          ...p.data,
-          teacher_id: teacherScope.teacherId,
-          is_published: true,
-          created_by: session.userId,
-        })
-        .select('*')
-        .single();
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-      return NextResponse.json({ quiz: data });
-    }
-
-    if (body.action === 'UPDATE_QUIZ') {
-      if (!isTeacher) return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
-      const p = quizPayloadSchema.extend({ id: z.string().uuid() }).safeParse(body);
-      if (!p.success) {
-        return NextResponse.json(
-          { error: p.error.issues[0]?.message || 'Data pembaruan kuis CBT tidak valid.' },
-          { status: 400 }
-        );
-      }
-
-      const teacherScope = await getTeacherLmsScope(supabase, session);
-      const { data: existing } = await supabase
-        .from('lms_quizzes')
-        .select('id, subject_id, classroom_id')
-        .eq('id', p.data.id)
-        .maybeSingle();
-      if (!existing) return NextResponse.json({ error: 'Kuis CBT tidak ditemukan.' }, { status: 404 });
-
-      if (
-        !isAllowedPair(teacherScope, existing.subject_id, existing.classroom_id) ||
-        !isAllowedPair(teacherScope, p.data.subject_id, p.data.classroom_id)
-      ) {
-        return NextResponse.json({ error: FORBIDDEN_SCOPE_MSG }, { status: 403 });
-      }
-
-      const { id, ...rest } = p.data;
-      const { data, error } = await supabase
-        .from('lms_quizzes')
-        .update({
-          ...rest,
-        })
-        .eq('id', id)
-        .select('*')
-        .single();
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-      return NextResponse.json({ quiz: data });
-    }
-
-    if (body.action === 'DELETE_QUIZ') {
-      if (!isTeacher) return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
-      const p = z.object({ id: z.string().uuid() }).safeParse(body);
-      if (!p.success) return NextResponse.json({ error: 'ID kuis CBT tidak valid.' }, { status: 400 });
-
-      const teacherScope = await getTeacherLmsScope(supabase, session);
-      const { data: existing } = await supabase
-        .from('lms_quizzes')
-        .select('id, subject_id, classroom_id')
-        .eq('id', p.data.id)
-        .maybeSingle();
-      if (!existing) return NextResponse.json({ error: 'Kuis CBT tidak ditemukan.' }, { status: 404 });
-
-      if (!isAllowedPair(teacherScope, existing.subject_id, existing.classroom_id)) {
-        return NextResponse.json({ error: FORBIDDEN_SCOPE_MSG }, { status: 403 });
-      }
-
-      const { error } = await supabase.from('lms_quizzes').delete().eq('id', p.data.id);
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-      return NextResponse.json({ deleted: true, id: p.data.id });
-    }
-
-    if (body.action === 'SUBMIT_QUIZ_ATTEMPT') {
-      const p = z
-        .object({
-          quiz_id: z.string().uuid(),
-          answers: z.record(z.string(), z.number().int().min(0).max(4)),
-        })
-        .safeParse(body);
-      if (!p.success) return NextResponse.json({ error: 'Jawaban kuis tidak valid.' }, { status: 400 });
-
-      const { data: st } = await supabase
-        .from('students')
-        .select('id')
-        .eq('profile_id', session.userId)
-        .maybeSingle();
-      if (!st?.id) return NextResponse.json({ error: 'Hanya akun siswa yang dapat mengerjakan CBT.' }, { status: 400 });
-
-      const [{ data: quiz }, { data: studentEnr }] = await Promise.all([
-        supabase
-          .from('lms_quizzes')
-          .select('id, questions, classroom_id, is_published')
-          .eq('id', p.data.quiz_id)
-          .maybeSingle(),
-        supabase
-          .from('student_enrollments')
-          .select('classroom_id')
-          .eq('student_id', st.id)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-      ]);
-      if (!quiz || !quiz.is_published) {
-        return NextResponse.json({ error: 'Kuis tidak ditemukan.' }, { status: 404 });
-      }
-      if (quiz.classroom_id && studentEnr?.classroom_id !== quiz.classroom_id) {
-        return NextResponse.json(
-          { error: 'Anda tidak terdaftar pada rombel untuk kuis ini.' },
-          { status: 403 }
-        );
-      }
-
-      const questions = Array.isArray(quiz.questions)
-        ? (quiz.questions as Array<{ correctIndex: number }>)
-        : [];
-      let correctCount = 0;
-      questions.forEach((q, idx) => {
-        if (p.data.answers[String(idx)] === q.correctIndex) correctCount += 1;
-      });
-      const total = questions.length;
-      const score = total > 0 ? Math.round((correctCount / total) * 1000) / 10 : 0;
-
-      const { data, error } = await supabase
-        .from('lms_quiz_attempts')
-        .upsert(
-          {
-            quiz_id: quiz.id,
-            student_id: st.id,
-            answers: p.data.answers,
-            correct_count: correctCount,
-            total_questions: total,
-            score,
-            submitted_at: new Date().toISOString(),
-          },
-          { onConflict: 'quiz_id,student_id' }
-        )
-        .select('*')
-        .single();
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
-      return NextResponse.json({ attempt: data });
     }
 
     return NextResponse.json({ error: 'Aksi LMS tidak dikenali.' }, { status: 400 });

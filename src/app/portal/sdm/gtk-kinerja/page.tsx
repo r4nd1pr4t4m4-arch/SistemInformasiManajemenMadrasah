@@ -1,8 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import QRCode from 'qrcode';
 import {
   Award,
   Briefcase,
@@ -14,6 +13,7 @@ import {
   LogIn,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
@@ -24,7 +24,7 @@ import {
   AkademikToast,
   useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
-import { buildVerificationUrl } from '@/lib/verification/document-verify';
+import { DigitalGtkCard } from '@/components/portal/cards/digital-card-viewer';
 import { parseDecimalInput } from '@/lib/validation/decimal';
 import { DecimalInput } from '@/components/ui/decimal-input';
 
@@ -35,6 +35,10 @@ interface TeacherOpt {
   nuptk: string | null;
   staff_type: string;
   employment_status: string | null;
+  join_date?: string | null;
+  photo_url?: string | null;
+  position_label?: string | null;
+  is_active?: boolean;
 }
 
 interface LeaveRow {
@@ -116,7 +120,7 @@ export default function SdmGtkModernPage() {
   const [evaluations, setEvaluations] = useState<EvalRow[]>([]);
 
   const [selectedCardTeacherId, setSelectedCardTeacherId] = useState('');
-  const [cardQrUrl, setCardQrUrl] = useState('');
+  const [cardTeacherSearch, setCardTeacherSearch] = useState('');
 
   const [reviewTarget, setReviewTarget] = useState<LeaveReviewTarget | null>(null);
   const [reviewerNotes, setReviewerNotes] = useState('');
@@ -230,25 +234,24 @@ export default function SdmGtkModernPage() {
     };
   }, [loadData]);
 
-  const activeCardTeacher =
-    teachers.find((t) => t.id === selectedCardTeacherId) || teachers[0] || null;
+  const filteredCardTeachers = useMemo(() => {
+    const q = cardTeacherSearch.trim().toLowerCase();
+    if (!q) return teachers;
+    return teachers.filter(
+      (t) =>
+        t.full_name.toLowerCase().includes(q) ||
+        (t.nip || '').toLowerCase().includes(q) ||
+        (t.nuptk || '').toLowerCase().includes(q) ||
+        (t.position_label || '').toLowerCase().includes(q)
+    );
+  }, [teachers, cardTeacherSearch]);
 
-  useEffect(() => {
-    if (!activeCardTeacher) return;
-    let cancelled = false;
-    const ref = activeCardTeacher.nip || activeCardTeacher.nuptk || activeCardTeacher.id;
-    const url = buildVerificationUrl({ ref });
-    QRCode.toDataURL(url, { width: 160, margin: 1 })
-      .then((u) => {
-        if (!cancelled) setCardQrUrl(u);
-      })
-      .catch(() => {
-        if (!cancelled) setCardQrUrl('');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeCardTeacher]);
+  const activeCardTeacher =
+    filteredCardTeachers.find((t) => t.id === selectedCardTeacherId) ||
+    teachers.find((t) => t.id === selectedCardTeacherId) ||
+    filteredCardTeachers[0] ||
+    teachers[0] ||
+    null;
 
   async function postAction(payload: Record<string, unknown>, msg: string) {
     if (savingRef.current) return false;
@@ -368,7 +371,7 @@ export default function SdmGtkModernPage() {
   const canSubmitLeave = canManage || Boolean(myTeacherId);
 
   return (
-    <div className="w-full min-w-0 max-w-6xl mx-auto space-y-5 sm:space-y-6">
+    <div className="w-full min-w-0 max-w-6xl mx-auto space-y-5 sm:space-y-6 overflow-x-clip">
       <AkademikToast toast={toast} onDismiss={dismissToast} />
 
       <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
@@ -889,56 +892,41 @@ export default function SdmGtkModernPage() {
           )}
 
           {tab === 'IDCARD' && (
-            <div className="space-y-4 text-xs">
+            <div className="space-y-4 text-xs min-w-0">
               {teachers.length > 1 && (
-                <select
-                  aria-label="Pilih GTK untuk ID Card"
-                  value={selectedCardTeacherId}
-                  onChange={(e) => setSelectedCardTeacherId(e.target.value)}
-                  className="w-full sm:w-auto min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs font-semibold max-w-full"
-                >
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.full_name} ({t.staff_type})
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 min-w-0">
+                  <div className="relative w-full sm:max-w-xs min-w-0">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      aria-label="Cari nama atau NIP GTK"
+                      value={cardTeacherSearch}
+                      onChange={(e) => setCardTeacherSearch(e.target.value)}
+                      placeholder="Cari nama, NIP, NUPTK, jabatan..."
+                      className="w-full min-w-0 min-h-[38px] rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-sm sm:text-xs"
+                    />
+                  </div>
+                  <select
+                    aria-label="Pilih GTK untuk ID Card"
+                    value={activeCardTeacher?.id || ''}
+                    onChange={(e) => setSelectedCardTeacherId(e.target.value)}
+                    className="w-full sm:w-auto sm:max-w-sm min-w-0 truncate min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm sm:text-xs font-semibold"
+                  >
+                    {filteredCardTeachers.length === 0 ? (
+                      <option value="">-- Tidak ada GTK yang cocok --</option>
+                    ) : (
+                      filteredCardTeachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.full_name} ({t.position_label || t.staff_type})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
               )}
               {activeCardTeacher ? (
-                <div className="max-w-md w-full rounded-3xl overflow-hidden shadow-xl border border-emerald-200 bg-gradient-to-br from-emerald-800 via-emerald-900 to-teal-950 text-white p-5 sm:p-6 space-y-4">
-                  <div className="flex items-center justify-between gap-2 border-b border-white/15 pb-3">
-                    <div className="min-w-0">
-                      <p className="text-[10px] uppercase tracking-widest text-emerald-200 font-bold">
-                        Kartu Identitas Digital GTK
-                      </p>
-                      <p className="text-sm font-extrabold">SiM-M — Resmi Lembaga</p>
-                    </div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-bold shrink-0">
-                      {activeCardTeacher.staff_type}
-                    </span>
-                  </div>
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="space-y-1.5 min-w-0">
-                      <p className="text-lg font-black leading-tight break-words">
-                        {activeCardTeacher.full_name}
-                      </p>
-                      <p className="text-xs text-emerald-100 font-mono break-all">
-                        NIP: {activeCardTeacher.nip || '-'}
-                      </p>
-                      <p className="text-xs text-emerald-100 font-mono break-all">
-                        NUPTK: {activeCardTeacher.nuptk || '-'}
-                      </p>
-                      <p className="text-[11px] text-emerald-200">
-                        Status: {activeCardTeacher.employment_status || 'AKTIF'}
-                      </p>
-                    </div>
-                    {cardQrUrl && (
-                      <div className="bg-white p-2 rounded-2xl shrink-0 self-start sm:self-center">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={cardQrUrl} alt="QR GTK" className="w-24 h-24" />
-                      </div>
-                    )}
-                  </div>
+                <div className="max-w-5xl">
+                  <DigitalGtkCard teacher={activeCardTeacher} />
                 </div>
               ) : (
                 <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 p-8 text-center text-slate-500">

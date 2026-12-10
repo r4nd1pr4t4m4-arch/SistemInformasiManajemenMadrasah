@@ -58,10 +58,10 @@ export async function GET() {
   const canManage = hasAnyRole(session, PERMISSIONS.SDM_MANAGE);
   const myTeacherId = session.teacherAssignments?.teacherId || null;
 
-  const [tRes, lRes, hRes, eRes] = await Promise.all([
+  const [tRes, lRes, hRes, eRes, activeYearRes] = await Promise.all([
     supabase
       .from('teachers_staff')
-      .select('id, full_name, nip, nuptk, staff_type, employment_status, photo_url')
+      .select('id, profile_id, full_name, nip, nuptk, staff_type, employment_status, join_date, photo_url, is_active')
       .eq('is_active', true)
       .order('full_name'),
     supabase
@@ -79,23 +79,112 @@ export async function GET() {
       .select('*, teacher:teachers_staff(id, full_name)')
       .order('period_year', { ascending: false })
       .limit(150),
+    supabase
+      .from('academic_years')
+      .select('id')
+      .eq('is_active', true)
+      .limit(1)
+      .maybeSingle(),
   ]);
+
+  const rawTeachers = tRes.data || [];
+  const scopedTeachersRaw = canViewAll
+    ? rawTeachers
+    : rawTeachers.filter((t) => t.id === myTeacherId);
+
+  const missingPhotoProfileIds = scopedTeachersRaw
+    .filter((t) => !t.photo_url && t.profile_id)
+    .map((t) => t.profile_id as string);
+  const teacherIds = scopedTeachersRaw.map((t) => t.id as string);
+
+  let dutiesQuery =
+    teacherIds.length > 0
+      ? supabase
+          .from('teacher_additional_duties')
+          .select('teacher_id, duty_type:additional_duty_types(code, name)')
+          .in('teacher_id', teacherIds)
+      : null;
+  if (dutiesQuery && activeYearRes.data?.id) {
+    dutiesQuery = dutiesQuery.eq('academic_year_id', activeYearRes.data.id);
+  }
+
+  const [profilesRes, dutiesRes] = await Promise.all([
+    missingPhotoProfileIds.length > 0
+      ? supabase.from('profiles').select('id, avatar_url').in('id', missingPhotoProfileIds)
+      : Promise.resolve({ data: [] as Array<{ id: string; avatar_url: string | null }> }),
+    dutiesQuery ?? Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
+  ]);
+
+  const avatarMap = new Map<string, string>();
+  for (const p of profilesRes.data || []) {
+    if (p.id && p.avatar_url) avatarMap.set(p.id, p.avatar_url);
+  }
+
+  const dutyMap = new Map<string, string[]>();
+  for (const d of dutiesRes.data || []) {
+    const tId = d.teacher_id as string | undefined;
+    const dutyType = Array.isArray(d.duty_type) ? d.duty_type[0] : (d.duty_type as { name?: string } | null);
+    const dutyName = dutyType?.name?.trim();
+    if (!tId || !dutyName) continue;
+    const list = dutyMap.get(tId) || [];
+    if (!list.includes(dutyName)) list.push(dutyName);
+    dutyMap.set(tId, list);
+  }
+
+  const historyList = hRes.error ? [] : hRes.data || [];
+  const latestPositionMap = new Map<string, string>();
+  const hasActivePosition = new Set<string>();
+  for (const h of historyList) {
+    const tId = h.teacher_id as string | undefined;
+    const pos = typeof h.position_title === 'string' ? h.position_title.trim() : '';
+    if (!tId || !pos) continue;
+    if (!h.end_date) {
+      if (!hasActivePosition.has(tId)) {
+        hasActivePosition.add(tId);
+        latestPositionMap.set(tId, pos);
+      }
+    } else if (!latestPositionMap.has(tId)) {
+      latestPositionMap.set(tId, pos);
+    }
+  }
+
+  const staffFallbackLabel = (staffType: string) =>
+    staffType === 'GURU'
+      ? 'Guru / Pendidik'
+      : staffType === 'TATA_USAHA'
+        ? 'Staf Tata Usaha'
+        : 'Tenaga Kependidikan';
+
+  const enrichedTeachers = scopedTeachersRaw.map((t) => {
+    const dutyNames = dutyMap.get(t.id) || [];
+    const positionLabel =
+      dutyNames.length > 0
+        ? dutyNames.join(' • ')
+        : latestPositionMap.get(t.id) || staffFallbackLabel(t.staff_type);
+    return {
+      ...t,
+      photo_url: t.photo_url || (t.profile_id ? avatarMap.get(t.profile_id) || null : null),
+      duty_names: dutyNames,
+      position_label: positionLabel,
+    };
+  });
 
   const filterScoped = <T extends { teacher_id?: string }>(rows: T[]) =>
     canViewAll ? rows : myTeacherId ? rows.filter((r) => r.teacher_id === myTeacherId) : [];
 
-  return NextResponse.json({
-    isAdmin: canManage,
-    canManage,
-    canViewAll,
-    myTeacherId,
-    teachers: canViewAll
-      ? tRes.data || []
-      : (tRes.data || []).filter((t) => t.id === myTeacherId),
-    leaves: filterScoped(lRes.error ? [] : lRes.data || []),
-    histories: filterScoped(hRes.error ? [] : hRes.data || []),
-    evaluations: filterScoped(eRes.error ? [] : eRes.data || []),
-  });
+  return NextResponse.json(
+    {
+      isAdmin: canManage,
+      canManage,
+      canViewAll,
+      myTeacherId,
+      teachers: enrichedTeachers,
+      leaves: filterScoped(lRes.error ? [] : lRes.data || []),
+      histories: filterScoped(historyList),
+      evaluations: filterScoped(eRes.error ? [] : eRes.data || []),
+    },
+    { headers: { 'Cache-Control': 'private, no-store' } }
+  );
 }
 
 export async function POST(request: Request) {

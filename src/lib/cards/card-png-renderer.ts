@@ -45,6 +45,26 @@ export interface LibraryCardData {
   photo_url?: string | null;
 }
 
+export interface GtkCardData {
+  id: string;
+  full_name: string;
+  nip?: string | null;
+  nuptk?: string | null;
+  staff_type: 'GURU' | 'TATA_USAHA' | 'LAINNYA' | string;
+  employment_status?: string | null;
+  position_label?: string | null;
+  join_date?: string | null;
+  photo_url?: string | null;
+  is_active?: boolean | null;
+}
+
+export function buildGtkCardQrPayload(
+  teacher: Pick<GtkCardData, 'id' | 'nip' | 'nuptk'>
+): string {
+  const ref = teacher.nip?.trim() || teacher.nuptk?.trim() || teacher.id;
+  return buildVerificationUrl({ ref, type: 'KARTU_GTK' });
+}
+
 const CARD_WIDTH = 1012;
 const CARD_HEIGHT = 638;
 
@@ -154,11 +174,15 @@ async function loadImageSafe(url?: string | null): Promise<HTMLImageElement | nu
   return await tryLoad(trimmed, !isSameOriginOrData);
 }
 
-async function generateQrImage(payload: string): Promise<HTMLImageElement | null> {
+async function generateQrImage(
+  payload: string,
+  options?: { margin?: number; width?: number }
+): Promise<HTMLImageElement | null> {
   try {
     const dataUrl = await QRCode.toDataURL(payload, {
-      width: 240,
-      margin: 1,
+      width: options?.width ?? 280,
+      margin: options?.margin ?? 2,
+      errorCorrectionLevel: 'M',
       color: {
         dark: '#0f172a',
         light: '#ffffff',
@@ -168,6 +192,37 @@ async function generateQrImage(payload: string): Promise<HTMLImageElement | null
   } catch {
     return null;
   }
+}
+
+function drawImageCover(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number
+) {
+  const sw = img.naturalWidth || img.width;
+  const sh = img.naturalHeight || img.height;
+  if (!sw || !sh) {
+    ctx.drawImage(img, dx, dy, dw, dh);
+    return;
+  }
+  const targetRatio = dw / dh;
+  const sourceRatio = sw / sh;
+  let sx = 0;
+  let sy = 0;
+  let sWidth = sw;
+  let sHeight = sh;
+
+  if (sourceRatio > targetRatio) {
+    sWidth = sh * targetRatio;
+    sx = (sw - sWidth) / 2;
+  } else if (sourceRatio < targetRatio) {
+    sHeight = sw / targetRatio;
+    sy = Math.max(0, (sh - sHeight) * 0.25); // Bias slightly toward top for portrait/headshot framing
+  }
+  ctx.drawImage(img, sx, sy, sWidth, sHeight, dx, dy, dw, dh);
 }
 
 function drawDecorativePattern(
@@ -498,13 +553,13 @@ export async function renderStudentCardBackCanvas(
     '4. Apabila kartu ini ditemukan atau hilang, harap segera mengembalikan/melapor ke Tata Usaha lembaga.',
   ];
 
-  let ruleY = 132;
+  let ruleY = 124;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   for (const r of rules) {
     ctx.fillStyle = '#1e293b';
     ctx.font = '500 18px "Segoe UI", system-ui, sans-serif';
-    ruleY = wrapText(ctx, r, 48, ruleY, CARD_WIDTH - 96, 26, 2) + 10;
+    ruleY = wrapText(ctx, r, 48, ruleY, CARD_WIDTH - 96, 26, 2) + 8;
   }
 
   // Info & Signature box
@@ -804,13 +859,13 @@ export async function renderLibraryCardBackCanvas(
     '4. Jika kartu hilang atau terdapat perubahan data anggota, harap segera menghubungi Pustakawan.',
   ];
 
-  let ruleY = 132;
+  let ruleY = 124;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   for (const r of rules) {
     ctx.fillStyle = '#1e293b';
     ctx.font = '500 18px "Segoe UI", system-ui, sans-serif';
-    ruleY = wrapText(ctx, r, 48, ruleY, CARD_WIDTH - 96, 26, 2) + 10;
+    ruleY = wrapText(ctx, r, 48, ruleY, CARD_WIDTH - 96, 26, 2) + 8;
   }
 
   ctx.save();
@@ -863,6 +918,350 @@ export async function renderLibraryCardBackCanvas(
   ctx.fillText(institution.website_url || institution.email || 'E-Library Card', CARD_WIDTH - 44, CARD_HEIGHT - 22);
 
   drawCardBorder(ctx, CARD_WIDTH, CARD_HEIGHT, '#bae6fd');
+  return canvas;
+}
+
+export async function renderGtkCardFrontCanvas(
+  teacher: GtkCardData,
+  institution: CardInstitutionInfo
+): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement('canvas');
+  canvas.width = CARD_WIDTH;
+  canvas.height = CARD_HEIGHT;
+  const ctx = canvas.getContext('2d')!;
+
+  const qrPayload = buildGtkCardQrPayload(teacher);
+  const [logoImg, photoImg, qrImg] = await Promise.all([
+    loadImageSafe(institution.logo_url),
+    loadImageSafe(teacher.photo_url),
+    generateQrImage(qrPayload, { margin: 3, width: 320 }),
+  ]);
+
+  drawCardShell(ctx, CARD_WIDTH, CARD_HEIGHT, '#f8fafc');
+  drawDecorativePattern(ctx, '#0f766e', CARD_WIDTH, CARD_HEIGHT);
+
+  // Executive deep slate-emerald header gradient
+  const headerGrad = ctx.createLinearGradient(0, 0, CARD_WIDTH, 160);
+  headerGrad.addColorStop(0, '#0f172a');
+  headerGrad.addColorStop(0.55, '#064e3b');
+  headerGrad.addColorStop(1, '#0f766e');
+  ctx.fillStyle = headerGrad;
+  ctx.fillRect(0, 0, CARD_WIDTH, 152);
+
+  // Gold accent bar
+  const goldGrad = ctx.createLinearGradient(0, 152, CARD_WIDTH, 152);
+  goldGrad.addColorStop(0, '#b45309');
+  goldGrad.addColorStop(0.5, '#fbbf24');
+  goldGrad.addColorStop(1, '#b45309');
+  ctx.fillStyle = goldGrad;
+  ctx.fillRect(0, 152, CARD_WIDTH, 8);
+
+  drawLogoOrBadge(
+    ctx,
+    logoImg,
+    40,
+    30,
+    92,
+    getInitials(institution.short_name || institution.name || 'GTK'),
+    '#ecfdf5',
+    '#064e3b'
+  );
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 28px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText((institution.name || 'MADRASAH / SEKOLAH').toUpperCase(), 154, 32, 590);
+
+  ctx.fillStyle = '#fde68a';
+  ctx.font = 'bold 16px "Segoe UI", system-ui, sans-serif';
+  const regCodes = [
+    institution.nsm ? `NSM: ${institution.nsm}` : null,
+    institution.npsn ? `NPSN: ${institution.npsn}` : null,
+  ]
+    .filter(Boolean)
+    .join('  •  ');
+  ctx.fillText(regCodes || 'Kartu Identitas Resmi Guru & Tenaga Kependidikan', 154, 70, 590);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '400 15px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(institution.address || 'Alamat Lembaga Pendidikan', 154, 100, 590);
+
+  // Category pill on header right
+  const badgeText = teacher.staff_type === 'GURU' ? 'PENDIDIK' : 'TENAGA KEPENDIDIKAN';
+  ctx.save();
+  drawRoundedRect(ctx, 742, 44, 232, 44, 22);
+  ctx.fillStyle = 'rgba(251, 191, 36, 0.18)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(253, 230, 138, 0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = '#fef3c7';
+  ctx.font = 'bold 14px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badgeText, 858, 66);
+  ctx.restore();
+
+  // Pas Foto GTK (3:4 proportion)
+  const photoX = 44;
+  const photoY = 192;
+  const photoW = 192;
+  const photoH = 252;
+
+  ctx.save();
+  drawRoundedRect(ctx, photoX, photoY, photoW, photoH, 20);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fill();
+  ctx.clip();
+  if (photoImg) {
+    drawImageCover(ctx, photoImg, photoX, photoY, photoW, photoH);
+  } else {
+    const avatarGrad = ctx.createLinearGradient(photoX, photoY, photoX + photoW, photoY + photoH);
+    avatarGrad.addColorStop(0, '#0f172a');
+    avatarGrad.addColorStop(1, '#065f46');
+    ctx.fillStyle = avatarGrad;
+    ctx.fillRect(photoX, photoY, photoW, photoH);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 64px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(getInitials(teacher.full_name), photoX + photoW / 2, photoY + photoH / 2);
+  }
+  ctx.restore();
+
+  ctx.save();
+  drawRoundedRect(ctx, photoX, photoY, photoW, photoH, 20);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.restore();
+
+  // Status badge under photo
+  const isActive = teacher.is_active !== false;
+  ctx.save();
+  drawRoundedRect(ctx, photoX, photoY + photoH + 18, photoW, 38, 19);
+  ctx.fillStyle = isActive ? '#d1fae5' : '#fee2e2';
+  ctx.fill();
+  ctx.strokeStyle = isActive ? '#6ee7b7' : '#fca5a5';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = isActive ? '#065f46' : '#991b1b';
+  ctx.font = 'bold 15px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(isActive ? 'STATUS: GTK AKTIF' : 'STATUS: NONAKTIF', photoX + photoW / 2, photoY + photoH + 37);
+  ctx.restore();
+
+  // GTK Identity Details
+  const infoX = 270;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  ctx.fillStyle = '#047857';
+  ctx.font = 'bold 15px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('KARTU IDENTITAS GTK', infoX, 192);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 32px "Segoe UI", system-ui, sans-serif';
+  const afterNameY = wrapText(ctx, teacher.full_name, infoX, 220, 480, 38, 2);
+
+  // Jabatan / Tugas Utama pill
+  const positionText =
+    teacher.position_label ||
+    (teacher.staff_type === 'GURU'
+      ? 'Guru / Pendidik'
+      : teacher.staff_type === 'TATA_USAHA'
+        ? 'Staf Tata Usaha'
+        : 'Tenaga Kependidikan');
+
+  ctx.save();
+  const pillY = afterNameY + 4;
+  drawRoundedRect(ctx, infoX, pillY, 470, 34, 10);
+  ctx.fillStyle = '#ecfdf5';
+  ctx.fill();
+  ctx.strokeStyle = '#a7f3d0';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = '#065f46';
+  ctx.font = 'bold 16px "Segoe UI", system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(positionText, infoX + 14, pillY + 17, 442);
+  ctx.restore();
+
+  // Divider
+  const divY = pillY + 48;
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(infoX, divY, 470, 2);
+
+  const staffCategory =
+    teacher.staff_type === 'GURU'
+      ? 'Pendidik (Guru)'
+      : teacher.staff_type === 'TATA_USAHA'
+        ? 'Tenaga Kependidikan (TU)'
+        : 'Tenaga Kependidikan';
+
+  const tmtValue = teacher.join_date ? formatDateId(teacher.join_date) : '-';
+  const rows: Array<[string, string]> = [
+    ['NIP', teacher.nip || '-'],
+    ['NUPTK', teacher.nuptk || '-'],
+    ['Status Pegawai', `${teacher.employment_status || 'GTY'} • ${staffCategory}`],
+    ['TMT Bergabung', tmtValue],
+  ];
+
+  let rowY = divY + 18;
+  ctx.textBaseline = 'top';
+  for (const [label, val] of rows) {
+    ctx.fillStyle = '#64748b';
+    ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(label, infoX, rowY);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 17px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(`:  ${val}`, infoX + 148, rowY, 326);
+    rowY += 38;
+  }
+
+  // High-contrast QR box on right for fast gate scanner recognition
+  const qrBoxX = 782;
+  const qrBoxY = 304;
+  const qrSize = 188;
+  ctx.save();
+  drawRoundedRect(ctx, qrBoxX - 14, qrBoxY - 14, qrSize + 28, qrSize + 64, 22);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  if (qrImg) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(qrImg, qrBoxX, qrBoxY, qrSize, qrSize);
+    ctx.imageSmoothingEnabled = true;
+  }
+  ctx.fillStyle = '#064e3b';
+  ctx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('SCAN PRESENSI &', qrBoxX + qrSize / 2, qrBoxY + qrSize + 10);
+  ctx.fillText('VERIFIKASI GTK', qrBoxX + qrSize / 2, qrBoxY + qrSize + 27);
+  ctx.restore();
+
+  // Footer bar
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, CARD_HEIGHT - 44, CARD_WIDTH, 44);
+  ctx.fillStyle = '#fde68a';
+  ctx.font = '600 14px Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`ID GTK: GTK-${teacher.id.slice(0, 8).toUpperCase()}`, 44, CARD_HEIGHT - 22);
+  ctx.fillStyle = '#a7f3d0';
+  ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('Kartu Identitas Digital GTK Resmi', CARD_WIDTH - 44, CARD_HEIGHT - 22);
+
+  drawCardBorder(ctx, CARD_WIDTH, CARD_HEIGHT, '#cbd5e1');
+  return canvas;
+}
+
+export async function renderGtkCardBackCanvas(
+  teacher: GtkCardData,
+  institution: CardInstitutionInfo
+): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement('canvas');
+  canvas.width = CARD_WIDTH;
+  canvas.height = CARD_HEIGHT;
+  const ctx = canvas.getContext('2d')!;
+
+  const qrImg = await generateQrImage(buildGtkCardQrPayload(teacher), { margin: 3, width: 240 });
+
+  drawCardShell(ctx, CARD_WIDTH, CARD_HEIGHT, '#ffffff');
+  drawDecorativePattern(ctx, '#064e3b', CARD_WIDTH, CARD_HEIGHT);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, CARD_WIDTH, 92);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(0, 92, CARD_WIDTH, 6);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 24px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('KETENTUAN & VALIDASI ID CARD GTK', 44, 46);
+
+  ctx.fillStyle = '#fde68a';
+  ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText((institution.short_name || institution.name || 'LEMBAGA').toUpperCase(), CARD_WIDTH - 44, 46);
+
+  const rules = [
+    '1. Kartu ini adalah identitas resmi Guru & Tenaga Kependidikan (GTK) yang terdaftar pada lembaga.',
+    '2. Digunakan untuk presensi QR Gerbang harian, layanan perpustakaan, serta verifikasi kedinasan internal.',
+    '3. Berlaku selama pemegang berstatus GTK aktif dan tidak dapat dipindahtangankan kepada pihak lain.',
+    '4. Apabila kartu ini hilang atau ditemukan, harap segera melapor/mengembalikan ke Tata Usaha lembaga.',
+  ];
+
+  let ruleY = 124;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  for (const r of rules) {
+    ctx.fillStyle = '#1e293b';
+    ctx.font = '500 18px "Segoe UI", system-ui, sans-serif';
+    ruleY = wrapText(ctx, r, 48, ruleY, CARD_WIDTH - 96, 26, 2) + 8;
+  }
+
+  ctx.save();
+  drawRoundedRect(ctx, 44, 386, 560, 174, 18);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fill();
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#047857';
+  ctx.font = 'bold 15px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('INFORMASI LEMBAGA & MASA BERLAKU', 66, 408);
+
+  ctx.fillStyle = '#334155';
+  ctx.font = '500 16px "Segoe UI", system-ui, sans-serif';
+  wrapText(ctx, institution.address || 'Alamat Lembaga Pendidikan', 66, 438, 516, 22, 2);
+  ctx.fillText(
+    `Telp: ${institution.phone || '-'}  •  Email: ${institution.email || '-'}`,
+    66,
+    492,
+    516
+  );
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 16px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Masa Berlaku: Selama berstatus GTK Aktif', 66, 524);
+  ctx.restore();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#475569';
+  ctx.font = '500 15px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(`Diterbitkan: ${formatDateId(new Date().toISOString())}`, 790, 396);
+  ctx.fillText(institution.head_title_label || 'Kepala Madrasah / Sekolah', 790, 422);
+
+  if (qrImg) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(qrImg, 742, 444, 96, 96);
+    ctx.imageSmoothingEnabled = true;
+  }
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 16px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(institution.headmaster_name || 'Pimpinan Lembaga', 790, 546, 300);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, CARD_HEIGHT - 44, CARD_WIDTH, 44);
+  ctx.fillStyle = '#fde68a';
+  ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`NIP / NUPTK: ${teacher.nip || '-'} / ${teacher.nuptk || '-'}`, 44, CARD_HEIGHT - 22);
+  ctx.fillStyle = '#a7f3d0';
+  ctx.textAlign = 'right';
+  ctx.fillText(institution.website_url || institution.email || 'SiM-M Digital ID GTK', CARD_WIDTH - 44, CARD_HEIGHT - 22);
+
+  drawCardBorder(ctx, CARD_WIDTH, CARD_HEIGHT, '#cbd5e1');
   return canvas;
 }
 

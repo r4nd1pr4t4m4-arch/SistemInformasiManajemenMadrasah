@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { formatRupiah } from '@/lib/domain/honorarium';
 import { extractVerificationParams } from '@/lib/verification/document-verify';
+import { UUID_RE } from '@/lib/domain/qr-gate';
 import { parseCaptchaHeader, verifyCaptchaToken } from '@/lib/security/captcha-server';
 import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
 
@@ -250,6 +251,96 @@ export async function GET(request: NextRequest) {
           { label: 'Status Keaktifan', value: student.status || 'AKTIF' },
         ],
       });
+    }
+  }
+
+  // 4b. KARTU IDENTITAS DIGITAL GTK (teachers_staff: nip, nuptk, id)
+  if ((!docType || docType === 'KARTU_GTK') && /^[A-Za-z0-9._\- ]{2,80}$/.test(ref)) {
+    const cleanGtkRef = ref.replace(/\s+/g, ' ').trim();
+    const compactGtkRef = cleanGtkRef.replace(/\s+/g, '');
+    if (cleanGtkRef.length >= 2) {
+      const isUuidGtk = UUID_RE.test(cleanGtkRef);
+
+      const gtkLookups = [
+        supabase
+          .from('teachers_staff')
+          .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
+          .eq('nip', cleanGtkRef)
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('teachers_staff')
+          .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
+          .eq('nuptk', cleanGtkRef)
+          .limit(1)
+          .maybeSingle(),
+      ];
+      if (compactGtkRef !== cleanGtkRef) {
+        gtkLookups.push(
+          supabase
+            .from('teachers_staff')
+            .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
+            .eq('nip', compactGtkRef)
+            .limit(1)
+            .maybeSingle(),
+          supabase
+            .from('teachers_staff')
+            .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
+            .eq('nuptk', compactGtkRef)
+            .limit(1)
+            .maybeSingle()
+        );
+      }
+      if (isUuidGtk) {
+        gtkLookups.push(
+          supabase
+            .from('teachers_staff')
+            .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
+            .eq('id', cleanGtkRef)
+            .limit(1)
+            .maybeSingle()
+        );
+      }
+
+      const gtkResults = await Promise.all(gtkLookups);
+      let teacher = gtkResults.find((r) => Boolean(r.data))?.data || null;
+
+      if (!teacher && /^\d{8,24}$/.test(compactGtkRef)) {
+        const { data: activeTeachers } = await supabase
+          .from('teachers_staff')
+          .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
+          .limit(500);
+        teacher =
+          (activeTeachers || []).find(
+            (t) =>
+              t.nip?.replace(/\s+/g, '') === compactGtkRef ||
+              t.nuptk?.replace(/\s+/g, '') === compactGtkRef
+          ) || null;
+      }
+
+      if (teacher) {
+        const categoryLabel =
+          teacher.staff_type === 'GURU'
+            ? 'Guru / Pendidik'
+            : teacher.staff_type === 'TATA_USAHA'
+              ? 'Staf Tata Usaha'
+              : 'Tenaga Kependidikan';
+        return NextResponse.json({
+          valid: Boolean(teacher.is_active),
+          documentType: 'KARTU_GTK',
+          reference: cleanGtkRef,
+          title: 'Kartu Identitas Digital GTK Resmi',
+          statusLabel: teacher.is_active ? 'TERVERIFIKASI (GTK AKTIF)' : 'GTK NONAKTIF',
+          details: [
+            { label: 'Nama Lengkap', value: teacher.full_name },
+            { label: 'Kategori GTK', value: categoryLabel },
+            { label: 'NIP', value: teacher.nip || '-' },
+            { label: 'NUPTK', value: teacher.nuptk || '-' },
+            { label: 'Status Kepegawaian', value: teacher.employment_status || '-' },
+            { label: 'Status Keaktifan', value: teacher.is_active ? 'AKTIF' : 'NONAKTIF' },
+          ],
+        });
+      }
     }
   }
 

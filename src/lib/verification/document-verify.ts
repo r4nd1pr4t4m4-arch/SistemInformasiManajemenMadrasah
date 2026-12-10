@@ -4,6 +4,7 @@ export type VerifiableDocType =
   | 'SPP'
   | 'HONORARIUM'
   | 'KARTU_SISWA'
+  | 'KARTU_GTK'
   | 'KARTU_PERPUSTAKAAN'
   | 'REKAP_ABSENSI'
   | 'PENILAIAN'
@@ -88,6 +89,9 @@ export function extractVerificationParams(rawInput: string): {
     const parts = trimmed.split(':');
     if (parts[1] === 'STUDENT' && parts[2]) {
       return { ref: parts[2].trim(), type: 'KARTU_SISWA' };
+    }
+    if (parts[1] === 'GTK' && parts[2]) {
+      return { ref: parts[2].trim(), type: 'KARTU_GTK' };
     }
     if (parts[1] === 'LIBRARY' && parts[2]) {
       return { ref: parts[2].trim(), type: 'KARTU_PERPUSTAKAAN' };

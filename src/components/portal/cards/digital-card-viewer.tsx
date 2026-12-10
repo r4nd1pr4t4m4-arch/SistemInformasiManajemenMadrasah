@@ -15,10 +15,14 @@ import {
 } from 'lucide-react';
 import {
   type CardInstitutionInfo,
+  type GtkCardData,
   type LibraryCardData,
   type StudentCardData,
+  buildGtkCardQrPayload,
   combineFrontBackCanvases,
   downloadCanvasAsPng,
+  renderGtkCardBackCanvas,
+  renderGtkCardFrontCanvas,
   renderLibraryCardBackCanvas,
   renderLibraryCardFrontCanvas,
   renderStudentCardBackCanvas,
@@ -743,6 +747,402 @@ export function DigitalLibraryCard({
               <div className="bg-slate-900 text-sky-200 px-4 py-1.5 flex items-center justify-between text-[9px]">
                 <span>Anggota: {member.full_name}</span>
                 <span>{institution.website_url || institution.email || 'E-Library Card'}</span>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function DigitalGtkCard({
+  teacher,
+  institution: institutionProp,
+}: {
+  teacher: GtkCardData;
+  institution?: CardInstitutionInfo | null;
+}) {
+  const [fetchedInstitution, setFetchedInstitution] =
+    useState<CardInstitutionInfo>(DEFAULT_INSTITUTION);
+  const institution = institutionProp || fetchedInstitution;
+  const [viewMode, setViewMode] = useState<'both' | 'front' | 'back'>('both');
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [downloading, setDownloading] = useState<'front' | 'back' | 'both' | null>(null);
+  const [downloadError, setDownloadError] = useState<{
+    teacherId: string;
+    message: string;
+  } | null>(null);
+  const hasProfilePhoto = Boolean(teacher.photo_url?.trim());
+  const activeDownloadError =
+    downloadError?.teacherId === teacher.id ? downloadError.message : null;
+
+  useEffect(() => {
+    if (institutionProp) return;
+    let active = true;
+    fetchInstitutionInfo().then((info) => {
+      if (active) setFetchedInstitution(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, [institutionProp]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const payload = buildGtkCardQrPayload(teacher);
+    QRCode.toDataURL(payload, {
+      width: 280,
+      margin: 3,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0f172a', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [teacher]);
+
+  async function handleDownload(side: 'front' | 'back' | 'both') {
+    if (downloading) return;
+    if (!hasProfilePhoto) {
+      setDownloadError({
+        teacherId: teacher.id,
+        message:
+          'Unduhan ditolak: GTK belum memiliki pas foto profil yang disetujui Admin. Silakan unggah foto profil di halaman Profil Akun dan tunggu persetujuan Admin terlebih dahulu.',
+      });
+      return;
+    }
+    setDownloadError(null);
+    setDownloading(side);
+    try {
+      const slug = sanitizeFileSlug(teacher.full_name || 'gtk');
+      if (side === 'front') {
+        const canvas = await renderGtkCardFrontCanvas(teacher, institution);
+        downloadCanvasAsPng(canvas, `id-card-gtk-${slug}-depan.png`);
+      } else if (side === 'back') {
+        const canvas = await renderGtkCardBackCanvas(teacher, institution);
+        downloadCanvasAsPng(canvas, `id-card-gtk-${slug}-belakang.png`);
+      } else {
+        const [front, back] = await Promise.all([
+          renderGtkCardFrontCanvas(teacher, institution),
+          renderGtkCardBackCanvas(teacher, institution),
+        ]);
+        const combined = combineFrontBackCanvases(front, back);
+        downloadCanvasAsPng(combined, `id-card-gtk-${slug}-lengkap.png`);
+      }
+    } catch (err) {
+      setDownloadError({
+        teacherId: teacher.id,
+        message: err instanceof Error ? err.message : 'Gagal membuat file PNG ID Card GTK.',
+      });
+    } finally {
+      setDownloading(null);
+    }
+  }
+
+  const isActive = teacher.is_active !== false;
+  const categoryBadge = teacher.staff_type === 'GURU' ? 'PENDIDIK' : 'TENAGA KEPENDIDIKAN';
+  const staffCategoryLabel =
+    teacher.staff_type === 'GURU'
+      ? 'Pendidik (Guru)'
+      : teacher.staff_type === 'TATA_USAHA'
+        ? 'Tenaga Kependidikan (TU)'
+        : 'Tenaga Kependidikan';
+  const positionText = teacher.position_label || staffCategoryLabel;
+
+  return (
+    <div className="w-full min-w-0 space-y-3.5 overflow-x-clip">
+      {(!hasProfilePhoto || activeDownloadError) && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 [overflow-wrap:anywhere]">
+          {activeDownloadError ||
+            'Pas foto GTK (foto profil yang disetujui Admin) wajib tersedia sebelum ID Card Digital GTK dapat diunduh.'}
+        </div>
+      )}
+
+      {/* Toolbar View & Download */}
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
+        <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-xl bg-slate-100 p-1 text-[11px] font-semibold">
+          <button
+            type="button"
+            onClick={() => setViewMode('both')}
+            className={`px-2 py-1.5 sm:py-1 rounded-lg text-center transition cursor-pointer ${
+              viewMode === 'both'
+                ? 'bg-white text-emerald-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Depan &amp; Belakang
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('front')}
+            className={`px-2 py-1.5 sm:py-1 rounded-lg text-center transition cursor-pointer ${
+              viewMode === 'front'
+                ? 'bg-white text-emerald-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Depan
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('back')}
+            className={`px-2 py-1.5 sm:py-1 rounded-lg text-center transition cursor-pointer ${
+              viewMode === 'back'
+                ? 'bg-white text-emerald-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Belakang
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+          <button
+            type="button"
+            disabled={downloading !== null}
+            onClick={() => void handleDownload('front')}
+            className="flex-1 sm:flex-none justify-center min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            {downloading === 'front' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            PNG Depan
+          </button>
+          <button
+            type="button"
+            disabled={downloading !== null}
+            onClick={() => void handleDownload('back')}
+            className="flex-1 sm:flex-none justify-center min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            {downloading === 'back' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FlipHorizontal className="w-3.5 h-3.5" />
+            )}
+            PNG Belakang
+          </button>
+          <button
+            type="button"
+            disabled={downloading !== null}
+            onClick={() => void handleDownload('both')}
+            className="flex-1 sm:flex-none justify-center min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold transition disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            {downloading === 'both' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Layers className="w-3.5 h-3.5" />
+            )}
+            PNG Lengkap
+          </button>
+        </div>
+      </div>
+
+      {/* Landscape CR80 Card Preview(s) */}
+      <div
+        className={`grid gap-4 min-w-0 ${
+          viewMode === 'both' ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1 max-w-xl'
+        }`}
+      >
+        {(viewMode === 'both' || viewMode === 'front') && (
+          <div className="space-y-1.5 min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Sisi Depan ID Card Digital GTK
+            </p>
+            <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-50 shadow-lg flex flex-col justify-between min-w-0">
+              {/* Executive Header */}
+              <div className="bg-gradient-to-r from-slate-900 via-emerald-900 to-teal-800 text-white px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 border-b-[3px] border-amber-400">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-xl bg-white/95 text-emerald-800 font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
+                    <InstitutionLogo
+                      logoUrl={institution.logo_url}
+                      alt="Logo Lembaga"
+                      className="w-7 h-7 object-contain"
+                      fallback={<GraduationCap className="w-5 h-5" />}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold tracking-tight truncate uppercase">
+                      {institution.name}
+                    </p>
+                    <p className="text-[10px] text-amber-200 truncate font-semibold">
+                      {[
+                        institution.nsm ? `NSM: ${institution.nsm}` : '',
+                        institution.npsn ? `NPSN: ${institution.npsn}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' • ') || 'Identitas Resmi Pendidik & Tenaga Kependidikan'}
+                    </p>
+                  </div>
+                </div>
+                <span className="shrink-0 max-w-full px-2.5 py-1 rounded-full bg-amber-400/20 border border-amber-200/40 text-amber-100 text-[9px] font-bold tracking-wider uppercase truncate">
+                  {categoryBadge}
+                </span>
+              </div>
+
+              {/* Body */}
+              <div className="p-3 sm:p-4 flex flex-col sm:flex-row gap-3.5 items-stretch sm:items-start min-w-0">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="shrink-0 space-y-1.5">
+                    <div className="w-16 h-[84px] sm:w-20 sm:h-[104px] rounded-xl bg-gradient-to-br from-slate-800 to-emerald-800 text-white font-bold text-lg flex items-center justify-center overflow-hidden border-2 border-slate-200 shadow-inner">
+                      {teacher.photo_url ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={teacher.photo_url}
+                          alt={teacher.full_name}
+                          className="w-full h-full object-cover object-top"
+                        />
+                      ) : (
+                        getInitials(teacher.full_name)
+                      )}
+                    </div>
+                    <span
+                      className={`block text-center px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${
+                        isActive
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                          : 'bg-rose-100 text-rose-800 border-rose-200'
+                      }`}
+                    >
+                      {isActive ? 'GTK AKTIF' : 'NONAKTIF'}
+                    </span>
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="min-w-0">
+                      <p className="text-[9px] font-bold uppercase tracking-wider text-emerald-700">
+                        Kartu Identitas GTK
+                      </p>
+                      <p className="text-sm font-extrabold text-slate-900 leading-snug [overflow-wrap:anywhere]">
+                        {teacher.full_name}
+                      </p>
+                      <span className="mt-1 inline-block px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold max-w-full truncate">
+                        {positionText}
+                      </span>
+                    </div>
+                    <div className="text-[11px] space-y-0.5 text-slate-700 pt-0.5 border-t border-slate-200/80 min-w-0">
+                      <p className="[overflow-wrap:anywhere]">
+                        <span className="text-slate-400">NIP:</span>{' '}
+                        <span className="font-mono font-semibold text-slate-900">
+                          {teacher.nip || '-'}
+                        </span>
+                      </p>
+                      <p className="[overflow-wrap:anywhere]">
+                        <span className="text-slate-400">NUPTK:</span>{' '}
+                        <span className="font-mono font-semibold text-slate-900">
+                          {teacher.nuptk || '-'}
+                        </span>
+                      </p>
+                      <p className="[overflow-wrap:anywhere]">
+                        <span className="text-slate-400">Status:</span>{' '}
+                        <span className="font-semibold text-slate-900">
+                          {teacher.employment_status || 'GTY'} • {staffCategoryLabel}
+                        </span>
+                      </p>
+                      <p className="[overflow-wrap:anywhere]">
+                        <span className="text-slate-400">TMT Bergabung:</span>{' '}
+                        {formatDateId(teacher.join_date)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {qrDataUrl && (
+                  <div className="shrink-0 bg-white p-2 rounded-xl border border-slate-200 text-center shadow-xs self-center sm:self-end">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={qrDataUrl}
+                      alt="QR Presensi & Verifikasi GTK"
+                      className="w-24 h-24 [image-rendering:pixelated]"
+                    />
+                    <p className="text-[8px] font-extrabold text-emerald-800 mt-1 tracking-wide">
+                      SCAN PRESENSI
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="bg-slate-900 text-emerald-200 px-3 sm:px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9px]">
+                <span className="font-mono text-amber-200">
+                  ID: GTK-{teacher.id.slice(0, 8).toUpperCase()}
+                </span>
+                <span>Kartu Identitas Digital GTK Resmi</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {(viewMode === 'both' || viewMode === 'back') && (
+          <div className="space-y-1.5 min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Sisi Belakang ID Card Digital GTK
+            </p>
+            <div className="rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-lg flex flex-col justify-between min-w-0">
+              <div className="bg-slate-900 text-white px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-1.5 border-b-[3px] border-amber-400">
+                <span className="text-[11px] font-bold tracking-wide flex items-center gap-1.5 min-w-0">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">KETENTUAN &amp; VALIDASI ID CARD GTK</span>
+                </span>
+                <span className="text-[10px] text-amber-200 font-semibold shrink-0">
+                  {institution.short_name || 'SiM-M'}
+                </span>
+              </div>
+
+              <div className="p-3 sm:p-4 space-y-3 text-[11px] text-slate-700 min-w-0">
+                <ol className="space-y-1 list-decimal list-inside text-[10.5px] leading-relaxed text-slate-700">
+                  <li>Kartu ini adalah identitas resmi Guru &amp; Tenaga Kependidikan lembaga.</li>
+                  <li>Digunakan untuk presensi QR Gerbang, perpustakaan, dan layanan kedinasan.</li>
+                  <li>Berlaku selama berstatus GTK aktif dan tidak dapat dipindahtangankan.</li>
+                  <li>Jika hilang atau ditemukan, harap segera melapor ke Tata Usaha lembaga.</li>
+                </ol>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1 items-stretch sm:items-center min-w-0">
+                  <div className="sm:col-span-7 min-w-0 rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[10px] space-y-0.5">
+                    <p className="font-bold text-emerald-800">Masa Berlaku &amp; Kontak Lembaga</p>
+                    <p className="line-clamp-1 text-slate-600">
+                      {institution.address || 'Alamat Lembaga Pendidikan'}
+                    </p>
+                    <p className="text-slate-600 [overflow-wrap:anywhere]">
+                      Telp: {institution.phone || '-'} • {institution.email || '-'}
+                    </p>
+                    <p className="font-semibold text-slate-900">
+                      Berlaku selama berstatus GTK Aktif
+                    </p>
+                  </div>
+                  <div className="sm:col-span-5 min-w-0 text-center text-[10px] space-y-1">
+                    <p className="text-slate-500 truncate">
+                      {institution.head_title_label || 'Kepala Lembaga'}
+                    </p>
+                    {qrDataUrl && (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={qrDataUrl}
+                        alt="QR Verifikasi"
+                        className="w-11 h-11 mx-auto [image-rendering:pixelated]"
+                      />
+                    )}
+                    <p className="font-bold text-slate-900 truncate">
+                      {institution.headmaster_name || 'Pimpinan Lembaga'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-slate-900 text-emerald-200 px-3 sm:px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9px]">
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  NIP/NUPTK: {teacher.nip || '-'} / {teacher.nuptk || '-'}
+                </span>
+                <span className="min-w-0 truncate">
+                  {institution.website_url || institution.email || 'SiM-M Digital ID GTK'}
+                </span>
               </div>
             </div>
           </div>
