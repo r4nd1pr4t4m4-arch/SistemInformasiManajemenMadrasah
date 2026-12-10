@@ -1,28 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-
-function isSafeImageSrc(rawUrl?: string | null): string | null {
-  const trimmed = rawUrl?.trim();
-  if (!trimmed) return null;
-  if (
-    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
-    /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(
-      trimmed
-    )
-  ) {
-    return trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return trimmed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
+import { toSafeImageSrc } from '@/lib/security/safe-image-src';
 
 interface HeadmasterAvatarProps {
   photoUrl?: string | null;
@@ -36,7 +15,7 @@ export function HeadmasterAvatar({
   initials,
 }: HeadmasterAvatarProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const safeSrc = isSafeImageSrc(photoUrl);
+  const safeSrc = toSafeImageSrc(photoUrl);
 
   if (!safeSrc || failedSrc === safeSrc) {
     return (
@@ -69,7 +48,7 @@ interface PostCoverImageProps {
 
 export function PostCoverImage({ coverUrl, alt }: PostCoverImageProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const safeSrc = isSafeImageSrc(coverUrl);
+  const safeSrc = toSafeImageSrc(coverUrl);
 
   if (!safeSrc || failedSrc === safeSrc) {
     return null;

@@ -6,16 +6,15 @@ import {
   Award,
   BookOpen,
   Building2,
-  CalendarCheck,
   GraduationCap,
   Landmark,
+  Laptop,
   Layers,
   Newspaper,
   Quote,
   ShieldCheck,
   UserCheck,
   Users,
-  Wallet,
 } from 'lucide-react';
 import { connection } from 'next/server';
 import {
@@ -27,6 +26,7 @@ import {
 import { PublicNavbar } from '@/components/layout/public-shell';
 import { MissionList } from '@/components/home/mission-list';
 import { HeadmasterAvatar, PostCoverImage } from '@/components/home/safe-media';
+import { PUBLIC_FOOTER_LINKS } from '@/lib/navigation/public-nav';
 import {
   prepareRichTextHtmlForRender,
   stripHtmlToPlainText,
@@ -158,8 +158,8 @@ async function HeadmasterCard() {
         aria-hidden="true"
         className="pointer-events-none absolute -top-12 -right-12 w-32 h-32 rounded-full bg-emerald-100/50 blur-2xl"
       />
-      <div className="relative flex items-center justify-between gap-3">
-        <span className="text-xs uppercase tracking-wider text-emerald-700 font-bold">
+      <div className="relative flex items-center justify-between gap-3 min-w-0">
+        <span className="min-w-0 text-xs uppercase tracking-wider text-emerald-700 font-bold [overflow-wrap:anywhere]">
           Sambutan {school.head_title_label || 'Kepala Lembaga'}
         </span>
         <div className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0">
@@ -194,20 +194,20 @@ async function HeadmasterCard() {
 function HeadmasterCardSkeleton() {
   return (
     <div className="glass-card rounded-3xl p-5 sm:p-7 space-y-5">
-      <div className="flex items-center justify-between">
-        <div className="h-3.5 w-40 rounded bg-emerald-100 animate-pulse" />
-        <div className="w-8 h-8 rounded-xl bg-emerald-100 animate-pulse" />
+      <div className="flex items-center justify-between gap-3">
+        <div className="h-3.5 w-40 max-w-full rounded bg-emerald-100 animate-pulse" />
+        <div className="w-8 h-8 rounded-xl bg-emerald-100 animate-pulse shrink-0" />
       </div>
       <div className="space-y-2">
         <div className="h-3.5 w-full rounded bg-slate-200/80 animate-pulse" />
         <div className="h-3.5 w-full rounded bg-slate-200/80 animate-pulse" />
         <div className="h-3.5 w-4/5 rounded bg-slate-200/80 animate-pulse" />
       </div>
-      <div className="pt-4 border-t border-slate-200/70 flex items-center gap-3">
+      <div className="pt-4 border-t border-slate-200/70 flex items-center gap-3 min-w-0">
         <div className="w-11 h-11 rounded-full bg-emerald-100 animate-pulse shrink-0" />
-        <div className="space-y-1.5">
-          <div className="h-3.5 w-32 rounded bg-slate-200 animate-pulse" />
-          <div className="h-3 w-24 rounded bg-slate-200/80 animate-pulse" />
+        <div className="space-y-1.5 min-w-0">
+          <div className="h-3.5 w-32 max-w-full rounded bg-slate-200 animate-pulse" />
+          <div className="h-3 w-24 max-w-full rounded bg-slate-200/80 animate-pulse" />
         </div>
       </div>
     </div>
@@ -277,11 +277,11 @@ async function InstitutionStatsStrip() {
                 <IconComponent className="w-4 h-4" />
               </div>
               <p
-                className={`text-2xl sm:text-3xl font-black tracking-tight tabular-nums ${item.accent}`}
+                className={`text-xl sm:text-3xl font-black tracking-tight tabular-nums max-w-full [overflow-wrap:anywhere] ${item.accent}`}
               >
                 {item.value.toLocaleString('id-ID')}
               </p>
-              <p className="text-xs font-semibold text-slate-600 leading-snug">
+              <p className="text-xs font-semibold text-slate-600 leading-snug [overflow-wrap:anywhere]">
                 {item.label}
               </p>
             </div>
@@ -302,12 +302,12 @@ function InstitutionStatsSkeleton() {
         {[0, 1, 2, 3, 4].map((idx) => (
           <div
             key={idx}
-            className={`rounded-2xl bg-white/75 border border-slate-200/70 px-3 py-3.5 sm:px-4 sm:py-4 flex flex-col items-center gap-2 ${idx === 4 ? 'col-span-2 sm:col-span-1' : ''
+            className={`rounded-2xl bg-white/75 border border-slate-200/70 px-3 py-3.5 sm:px-4 sm:py-4 flex flex-col items-center gap-2 min-w-0 ${idx === 4 ? 'col-span-2 sm:col-span-1' : ''
               }`}
           >
             <div className="w-8 h-8 rounded-xl bg-slate-200/80 animate-pulse" />
-            <div className="h-7 w-14 rounded-lg bg-slate-200 animate-pulse" />
-            <div className="h-3 w-24 rounded bg-slate-200/70 animate-pulse" />
+            <div className="h-7 w-14 max-w-full rounded-lg bg-slate-200 animate-pulse" />
+            <div className="h-3 w-24 max-w-full rounded bg-slate-200/70 animate-pulse" />
           </div>
         ))}
       </div>
@@ -375,8 +375,8 @@ async function ProfileVisionContent() {
 function ProfileVisionSkeleton() {
   return (
     <div className="glass-card rounded-3xl p-5 sm:p-8 md:p-10 grid md:grid-cols-2 gap-8 md:gap-10">
-      <div className="space-y-5">
-        <div className="h-4 w-32 rounded bg-emerald-100 animate-pulse" />
+      <div className="space-y-5 min-w-0">
+        <div className="h-4 w-32 max-w-full rounded bg-emerald-100 animate-pulse" />
         <div className="h-7 w-56 max-w-full rounded bg-slate-200 animate-pulse" />
         <div className="space-y-2">
           <div className="h-4 w-full rounded bg-slate-200/80 animate-pulse" />
@@ -388,8 +388,8 @@ function ProfileVisionSkeleton() {
           <div className="h-20 rounded-2xl bg-white/80 border border-slate-200/80 animate-pulse" />
         </div>
       </div>
-      <div className="space-y-5">
-        <div className="h-4 w-28 rounded bg-emerald-100 animate-pulse" />
+      <div className="space-y-5 min-w-0">
+        <div className="h-4 w-28 max-w-full rounded bg-emerald-100 animate-pulse" />
         <div className="h-24 rounded-2xl bg-emerald-50/70 border border-emerald-200/60 animate-pulse" />
         <div className="space-y-2.5">
           <div className="h-4 w-28 rounded bg-slate-200 animate-pulse" />
@@ -444,8 +444,8 @@ async function LatestPosts() {
                 coverUrl={post.cover_image_url}
                 alt={stripHtmlToPlainText(post.title) || 'Sampul Publikasi'}
               />
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-block text-[11px] font-semibold uppercase tracking-wide px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <span className="inline-block max-w-full truncate text-[11px] font-semibold uppercase tracking-wide px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100">
                   {categoryLabel}
                 </span>
                 {formattedDate && (
@@ -469,13 +469,13 @@ async function LatestPosts() {
                 {excerptText}
               </p>
             </article>
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
-              <span className="truncate font-medium">
+            <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500 min-w-0">
+              <span className="min-w-0 truncate font-medium">
                 {post.author_display_name || 'Tim Redaksi'}
               </span>
               <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 shrink-0">
                 <span>Baca</span>
-                <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </span>
             </div>
           </Link>
@@ -520,11 +520,11 @@ async function FacilitiesHighlightContent() {
               key={f.id}
               className="modular-card rounded-2xl p-5 space-y-2.5 min-w-0"
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start justify-between gap-2 min-w-0">
                 <h3 className="font-bold text-slate-900 text-sm leading-snug min-w-0 [overflow-wrap:anywhere]">
                   {f.name?.trim() || 'Fasilitas Lembaga'}
                 </h3>
-                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 shrink-0 tabular-nums">
+                <span className="max-w-full text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 shrink-0 tabular-nums">
                   {unitCount.toLocaleString('id-ID')} Unit
                 </span>
               </div>
@@ -562,9 +562,9 @@ function FacilitiesHighlightSkeleton() {
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
       {[0, 1, 2].map((item) => (
-        <div key={item} className="modular-card rounded-2xl p-5 space-y-3">
+        <div key={item} className="modular-card rounded-2xl p-5 space-y-3 min-w-0">
           <div className="h-4 w-40 max-w-full rounded bg-slate-200 animate-pulse" />
-          <div className="h-3 w-32 rounded bg-slate-200/70 animate-pulse" />
+          <div className="h-3 w-32 max-w-full rounded bg-slate-200/70 animate-pulse" />
           <div className="h-3 w-full rounded bg-slate-200/70 animate-pulse" />
         </div>
       ))}
@@ -578,7 +578,7 @@ function LatestPostsSkeleton() {
       {[0, 1, 2].map((item) => (
         <div
           key={item}
-          className="modular-card rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-4"
+          className="modular-card rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-4 min-w-0"
         >
           <div className="space-y-3">
             <div className="aspect-[16/9] w-full rounded-2xl bg-slate-200/70 animate-pulse" />
@@ -616,62 +616,17 @@ async function FooterContent() {
       </div>
       <nav
         aria-label="Navigasi Footer"
-        className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-slate-600 shrink-0"
+        className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-slate-600 md:shrink-0 max-w-full"
       >
-        <Link
-          href="/profil"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          Profil
-        </Link>
-        <Link
-          href="/berita"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          Berita
-        </Link>
-        <Link
-          href="/galeri"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          Galeri
-        </Link>
-        <Link
-          href="/direktori"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          Direktori
-        </Link>
-        <Link
-          href="/e-library"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          E-Library
-        </Link>
-        <Link
-          href="/persuratan-publik"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          Drop-Box Surat
-        </Link>
-        <Link
-          href="/ppdb"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          PPDB
-        </Link>
-        <Link
-          href="/verifikasi"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          Verifikasi
-        </Link>
-        <Link
-          href="/kontak"
-          className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          Kontak
-        </Link>
+        {PUBLIC_FOOTER_LINKS.map((item) => (
+          <Link
+            key={item.href}
+            href={item.href}
+            className="inline-flex items-center min-h-[36px] px-1 hover:text-emerald-700 transition rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
+            {item.label}
+          </Link>
+        ))}
       </nav>
     </div>
   );
@@ -680,7 +635,7 @@ async function FooterContent() {
 function FooterSkeleton() {
   return (
     <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
-      <div className="space-y-1.5">
+      <div className="space-y-1.5 min-w-0 max-w-full">
         <div className="h-4 w-64 max-w-full rounded bg-slate-200 animate-pulse" />
         <div className="h-3.5 w-48 max-w-full rounded bg-slate-200/70 animate-pulse" />
       </div>
@@ -691,7 +646,7 @@ function FooterSkeleton() {
 
 export default function HomePage() {
   return (
-    <div className="min-h-screen flex flex-col simms-ambient">
+    <div className="min-h-dvh flex flex-col simms-ambient">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-700 focus:text-white focus:text-xs focus:font-semibold focus:shadow-lg"
@@ -701,7 +656,7 @@ export default function HomePage() {
 
       <PublicNavbar />
 
-      <main id="main-content" className="flex-1">
+      <main id="main-content" className="flex-1 min-w-0 overflow-x-clip">
         {/* Airy Hero Section with Light Glassmorphism */}
         <section className="relative pt-8 pb-10 sm:pt-14 sm:pb-16 md:pt-20 md:pb-20 px-4 sm:px-6 overflow-x-clip">
           <div className="max-w-7xl mx-auto grid lg:grid-cols-12 gap-7 lg:gap-10 items-center">
@@ -710,20 +665,31 @@ export default function HomePage() {
                 <HeroIntro />
               </Suspense>
 
-              <div className="flex flex-col sm:flex-row flex-wrap gap-3 sm:gap-3.5 pt-1">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3 pt-1">
                 <Link
                   href="/ppdb"
-                  className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-semibold px-6 py-3.5 rounded-2xl transition shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+                  className="w-full sm:w-auto sm:flex-auto xl:flex-initial min-w-0 max-w-full text-center sm:whitespace-nowrap min-h-[46px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-sm font-semibold px-4 sm:px-5 py-3 rounded-2xl transition shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
                 >
                   <span>Daftar PPDB Online</span>
-                  <ArrowUpRight className="w-4 h-4 shrink-0" />
+                  <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </Link>
                 <Link
                   href="/portal"
-                  className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 bg-white/90 hover:bg-white active:bg-slate-50 border border-slate-200/90 text-slate-800 font-semibold px-6 py-3.5 rounded-2xl transition shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+                  className="w-full sm:w-auto sm:flex-auto xl:flex-initial min-w-0 max-w-full text-center sm:whitespace-nowrap min-h-[46px] inline-flex items-center justify-center gap-2 bg-white/90 hover:bg-white active:bg-slate-50 border border-slate-200/90 text-slate-800 text-sm font-semibold px-4 sm:px-5 py-3 rounded-2xl transition shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
                 >
-                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
                   <span>Masuk Portal Akademik &amp; TU</span>
+                </Link>
+                <Link
+                  href="/cbt/login"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full sm:w-auto sm:flex-auto xl:flex-initial min-w-0 max-w-full text-center sm:whitespace-nowrap min-h-[46px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-sm font-semibold px-4 sm:px-5 py-3 rounded-2xl transition shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+                >
+                  <Laptop className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                  <span>Login CBT</span>
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                  <span className="sr-only"> (buka di tab baru)</span>
                 </Link>
               </div>
             </div>
@@ -740,102 +706,6 @@ export default function HomePage() {
         <Suspense fallback={<InstitutionStatsSkeleton />}>
           <InstitutionStatsStrip />
         </Suspense>
-
-        {/* 3 Pillars Modular Cards */}
-        <section
-          id="layanan"
-          className="scroll-mt-20 sm:scroll-mt-24 max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-12 w-full"
-        >
-          <div className="max-w-2xl mb-7 sm:mb-10 space-y-2">
-            <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-              Arsitektur Terintegrasi
-            </p>
-            <h2 className="text-2xl md:text-3xl font-bold text-slate-900 tracking-tight">
-              Tiga Pilar Ekosistem Digital
-            </h2>
-            <p className="text-slate-600 text-sm md:text-base leading-relaxed">
-              Mengintegrasikan layanan publik, proses belajar-mengajar, dan administrasi keuangan dalam satu platform terpadu.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-6">
-            <div className="modular-card rounded-3xl p-6 sm:p-7 flex flex-col justify-between gap-5 min-w-0">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                    <Newspaper className="w-6 h-6" />
-                  </div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50/90 border border-emerald-100 px-2.5 py-1 rounded-full">
-                    Pilar 01
-                  </span>
-                </div>
-                <h3 className="text-lg font-bold text-slate-900">
-                  Website Resmi &amp; CMS
-                </h3>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Profil lembaga fleksibel, Berita &amp; Artikel, Galeri Multimedia, Direktori GTK &amp; Prestasi, PPDB Online, serta Pengaduan &amp; FAQ.
-                </p>
-              </div>
-              <Link
-                href="/profil"
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-2 -mx-2 rounded-lg text-xs sm:text-sm font-semibold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50/70 transition w-fit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-              >
-                <span>Jelajahi Profil &amp; Informasi</span>
-                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-              </Link>
-            </div>
-
-            <div className="modular-card rounded-3xl p-6 sm:p-7 flex flex-col justify-between gap-5 min-w-0">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-sky-50 border border-sky-100 text-sky-700 flex items-center justify-center shrink-0">
-                    <CalendarCheck className="w-6 h-6" />
-                  </div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50/90 border border-sky-100 px-2.5 py-1 rounded-full">
-                    Pilar 02
-                  </span>
-                </div>
-                <h3 className="text-lg font-bold text-slate-900">Portal Akademik</h3>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Buku Induk Digital, Rombel &amp; Jadwal, Presensi Siswa, Absensi Guru GPS Geofencing, Delegasi Pengganti, dan Pengawas/Panitia Ujian.
-                </p>
-              </div>
-              <Link
-                href="/portal"
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-2 -mx-2 rounded-lg text-xs sm:text-sm font-semibold text-sky-700 hover:text-sky-800 hover:bg-sky-50/70 transition w-fit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
-              >
-                <span>Masuk Portal Akademik</span>
-                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-              </Link>
-            </div>
-
-            <div className="modular-card rounded-3xl p-6 sm:p-7 flex flex-col justify-between gap-5 min-w-0">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                    <Wallet className="w-6 h-6" />
-                  </div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700 bg-amber-50/90 border border-amber-100 px-2.5 py-1 rounded-full">
-                    Pilar 03
-                  </span>
-                </div>
-                <h3 className="text-lg font-bold text-slate-900">
-                  Administrasi &amp; Keuangan
-                </h3>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  SPP/Komite, Tabungan Warga &amp; Umum, Honorarium JTM, Persuratan &amp; Kartu Pelajar, E-Library, BK, Guru Wali, dan Tracer Study.
-                </p>
-              </div>
-              <Link
-                href="/persuratan-publik"
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-2 -mx-2 rounded-lg text-xs sm:text-sm font-semibold text-amber-700 hover:text-amber-800 hover:bg-amber-50/70 transition w-fit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
-              >
-                <span>Akses Layanan Persuratan</span>
-                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-              </Link>
-            </div>
-          </div>
-        </section>
 
         {/* Profil & Visi Misi Modular Layout */}
         <section
@@ -857,7 +727,7 @@ export default function HomePage() {
               <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
                 Fasilitas Penunjang
               </p>
-              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1 [overflow-wrap:anywhere]">
                 Sarana &amp; Prasarana Lembaga
               </h2>
             </div>
@@ -866,7 +736,7 @@ export default function HomePage() {
               className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 shrink-0 min-h-[40px] px-2 py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
               <span>Lihat Selengkapnya</span>
-              <ArrowUpRight className="w-4 h-4" />
+              <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </Link>
           </div>
 
@@ -885,7 +755,7 @@ export default function HomePage() {
               <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
                 Publikasi Terkini
               </p>
-              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1 [overflow-wrap:anywhere]">
                 Berita, Artikel &amp; Pengumuman
               </h2>
             </div>
@@ -894,7 +764,7 @@ export default function HomePage() {
               className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 shrink-0 min-h-[40px] px-2 py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
               <span>Lihat Semua Berita</span>
-              <ArrowUpRight className="w-4 h-4" />
+              <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </Link>
           </div>
 

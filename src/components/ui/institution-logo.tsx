@@ -1,31 +1,13 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
+import { toSafeImageSrc } from '@/lib/security/safe-image-src';
 
 interface InstitutionLogoProps {
   logoUrl?: string | null;
   alt: string;
   className?: string;
   fallback: ReactNode;
-}
-
-function isSafeLogoSrc(rawUrl?: string | null): string {
-  const trimmed = rawUrl?.trim() || '';
-  if (!trimmed) return '';
-  if (
-    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
-    /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(
-      trimmed
-    )
-  ) {
-    return trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : '';
-  } catch {
-    return '';
-  }
 }
 
 export function InstitutionLogo({
@@ -35,7 +17,7 @@ export function InstitutionLogo({
   fallback,
 }: InstitutionLogoProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const src = isSafeLogoSrc(logoUrl);
+  const src = toSafeImageSrc(logoUrl);
 
   if (!src || failedSrc === src) {
     return <>{fallback}</>;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -16,40 +16,21 @@ import {
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { InstitutionLogo } from '@/components/ui/institution-logo';
-
-const PUBLIC_NAV_LINKS = [
-  { href: '/', label: 'Beranda', desc: 'Halaman utama website resmi lembaga' },
-  { href: '/profil', label: 'Profil', desc: 'Visi, misi, sejarah & sarana prasarana' },
-  { href: '/berita', label: 'Berita', desc: 'Berita, pengumuman & artikel terbaru' },
-  { href: '/galeri', label: 'Galeri', desc: 'Dokumentasi foto & video kegiatan' },
-  { href: '/direktori', label: 'Direktori', desc: 'Direktori GTK & prestasi siswa' },
-  { href: '/e-library', label: 'E-Library', desc: 'Perpustakaan digital koleksi E-Book' },
-  { href: '/alumni', label: 'Tracer Alumni', desc: 'Sebaran studi lanjut & dunia kerja alumni' },
-  {
-    href: '/persuratan-publik',
-    label: 'Drop-Box Surat',
-    desc: 'Kirim surat masuk eksternal, lacak disposisi & surat edaran',
-  },
-  { href: '/verifikasi', label: 'Verifikasi', desc: 'Validasi dokumen & scan QR Code' },
-  { href: '/transparansi', label: 'Transparansi', desc: 'Papan transparansi keuangan & RKAM/RKAS publik' },
-  { href: '/ppdb', label: 'PPDB Online', desc: 'Pendaftaran peserta didik baru' },
-  { href: '/kontak', label: 'Kontak & FAQ', desc: 'Alamat, kontak & pertanyaan umum' },
-];
-
-const DESKTOP_PRIMARY_HREFS = new Set([
-  '/',
-  '/profil',
-  '/berita',
-  '/e-library',
-  '/persuratan-publik',
-  '/verifikasi',
-  '/ppdb',
-]);
+import {
+  DESKTOP_PRIMARY_NAV_LINKS,
+  getSafeSocialLinks,
+  isPublicNavItemActive,
+  PUBLIC_FOOTER_LINKS,
+  PUBLIC_NAV_LINKS,
+} from '@/lib/navigation/public-nav';
 
 export function PublicNavbar() {
   const pathname = usePathname() || '/';
   const [openPathname, setOpenPathname] = useState<string | null>(null);
-  const [menuTop, setMenuTop] = useState(64);
+  const [drawerBounds, setDrawerBounds] = useState<{
+    top: number;
+    maxHeight: number | null;
+  }>({ top: 64, maxHeight: null });
   const headerRef = useRef<HTMLElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
@@ -58,24 +39,34 @@ export function PublicNavbar() {
 
   useFocusTrap(drawerRef, mobileOpen);
 
-  function syncMenuTop() {
+  const syncDrawerBounds = useCallback(() => {
     if (!headerRef.current) return;
     const rect = headerRef.current.getBoundingClientRect();
-    setMenuTop(Math.max(0, Math.round(rect.bottom)));
-  }
+    const viewportHeight = Math.round(
+      window.visualViewport?.height ?? window.innerHeight
+    );
+    const rawTop = Math.max(0, Math.round(rect.bottom));
+    const clampedTop =
+      viewportHeight > 0
+        ? Math.min(rawTop, Math.max(0, viewportHeight - 120))
+        : rawTop;
+    const maxHeight =
+      viewportHeight > 0 ? Math.max(120, viewportHeight - clampedTop) : null;
+    setDrawerBounds({ top: clampedTop, maxHeight });
+  }, []);
 
-  function closeMenu(restoreFocus = false) {
+  const closeMenu = useCallback((restoreFocus = false) => {
     setOpenPathname(null);
     if (restoreFocus) {
       requestAnimationFrame(() => {
         menuButtonRef.current?.focus();
       });
     }
-  }
+  }, []);
 
   function handleToggleMenu() {
     if (!mobileOpen) {
-      syncMenuTop();
+      syncDrawerBounds();
       setOpenPathname(pathname);
     } else {
       closeMenu(false);
@@ -84,7 +75,7 @@ export function PublicNavbar() {
 
   useEffect(() => {
     if (!mobileOpen) return;
-    syncMenuTop();
+    const rafId = requestAnimationFrame(syncDrawerBounds);
     const html = document.documentElement;
     const body = document.body;
     const prevHtmlOverflow = html.style.overflow;
@@ -97,15 +88,17 @@ export function PublicNavbar() {
         closeMenu(true);
       }
     };
-    const handleViewportChange = () => syncMenuTop();
+    const handleViewportChange = () => syncDrawerBounds();
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', handleViewportChange);
     window.addEventListener('orientationchange', handleViewportChange);
     window.addEventListener('scroll', handleViewportChange, { passive: true });
     window.visualViewport?.addEventListener('resize', handleViewportChange);
+    window.visualViewport?.addEventListener('scroll', handleViewportChange);
 
     return () => {
+      cancelAnimationFrame(rafId);
       html.style.overflow = prevHtmlOverflow === 'hidden' ? '' : prevHtmlOverflow;
       body.style.overflow = prevBodyOverflow === 'hidden' ? '' : prevBodyOverflow;
       window.removeEventListener('keydown', handleKeyDown);
@@ -113,11 +106,11 @@ export function PublicNavbar() {
       window.removeEventListener('orientationchange', handleViewportChange);
       window.removeEventListener('scroll', handleViewportChange);
       window.visualViewport?.removeEventListener('resize', handleViewportChange);
+      window.visualViewport?.removeEventListener('scroll', handleViewportChange);
     };
-  }, [mobileOpen]);
+  }, [mobileOpen, syncDrawerBounds, closeMenu]);
 
   const isLoadingBrand = !school.name && !school.short_name;
-  const desktopLinks = PUBLIC_NAV_LINKS.filter((item) => DESKTOP_PRIMARY_HREFS.has(item.href));
   const hasTopBarContent = Boolean(
     isLoadingBrand ||
       school.phone ||
@@ -126,15 +119,22 @@ export function PublicNavbar() {
       (school.institution_type === 'MADRASAH' && school.nsm) ||
       school.accreditation
   );
+  const hasMobileTopBarContent = Boolean(
+    isLoadingBrand || school.phone || school.npsn || school.accreditation
+  );
   const institutionLabel = school.institution_type === 'MADRASAH' ? 'Madrasah' : 'Sekolah';
 
   return (
     <>
       {/* Top Info Strip */}
       {hasTopBarContent && (
-        <div className="bg-slate-900/95 text-slate-200 text-[11px] sm:text-xs py-2 px-4 border-b border-slate-800">
+        <div
+          className={`bg-slate-900/95 text-slate-200 text-[11px] sm:text-xs py-2 px-4 border-b border-slate-800 ${
+            hasMobileTopBarContent ? '' : 'hidden sm:block'
+          }`}
+        >
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <div className="flex flex-wrap items-center gap-x-4 sm:gap-x-5 gap-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-4 sm:gap-x-5 gap-y-1 min-w-0 max-w-full">
               {school.phone ? (
                 <a
                   href={`tel:${school.phone.replace(/[^+\d]/g, '')}`}
@@ -144,7 +144,7 @@ export function PublicNavbar() {
                   <span className="truncate">{school.phone}</span>
                 </a>
               ) : isLoadingBrand ? (
-                <span className="h-3.5 w-28 rounded bg-slate-800 animate-pulse" />
+                <span className="h-3.5 w-28 max-w-full rounded bg-slate-800 animate-pulse" />
               ) : null}
               {school.email ? (
                 <a
@@ -155,20 +155,20 @@ export function PublicNavbar() {
                   <span className="truncate">{school.email}</span>
                 </a>
               ) : isLoadingBrand ? (
-                <span className="hidden sm:inline-block h-3.5 w-36 rounded bg-slate-800 animate-pulse" />
+                <span className="hidden sm:inline-block h-3.5 w-36 max-w-full rounded bg-slate-800 animate-pulse" />
               ) : null}
             </div>
-            <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1 min-w-0 max-w-full">
               {school.npsn && (
-                <span className="text-slate-300 whitespace-nowrap">NPSN {school.npsn}</span>
+                <span className="text-slate-300 max-w-full truncate">NPSN {school.npsn}</span>
               )}
               {school.institution_type === 'MADRASAH' && school.nsm && (
-                <span className="hidden sm:inline text-slate-300 whitespace-nowrap">
+                <span className="hidden sm:inline text-slate-300 max-w-full truncate">
                   • NSM {school.nsm}
                 </span>
               )}
               {school.accreditation && (
-                <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-2.5 py-0.5 rounded-full font-medium whitespace-nowrap">
+                <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-2.5 py-0.5 rounded-full font-medium max-w-full truncate">
                   Akreditasi {school.accreditation}
                 </span>
               )}
@@ -180,7 +180,7 @@ export function PublicNavbar() {
       {/* Sticky Glassmorphic Navbar */}
       <header ref={headerRef} className="sticky top-0 z-50 glass-nav border-b border-slate-200/70">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-4 relative">
-          <Link href="/" className="flex items-center gap-2.5 sm:gap-3 min-w-0 group">
+          <Link href="/" className="flex flex-1 items-center gap-2.5 sm:gap-3 min-w-0 overflow-hidden group">
             <InstitutionLogo
               logoUrl={school.logo_url}
               alt={school.name || 'Logo Lembaga'}
@@ -194,8 +194,8 @@ export function PublicNavbar() {
             <div className="min-w-0">
               {isLoadingBrand ? (
                 <div className="space-y-1.5">
-                  <div className="h-3.5 w-36 sm:w-44 rounded bg-slate-200 animate-pulse" />
-                  <div className="h-2.5 w-28 sm:w-36 rounded bg-slate-200/80 animate-pulse" />
+                  <div className="h-3.5 w-36 sm:w-44 max-w-full rounded bg-slate-200 animate-pulse" />
+                  <div className="h-2.5 w-28 sm:w-36 max-w-full rounded bg-slate-200/80 animate-pulse" />
                 </div>
               ) : (
                 <>
@@ -215,23 +215,30 @@ export function PublicNavbar() {
               className="hidden xl:flex items-center gap-1 text-xs font-semibold mr-1"
               aria-label="Navigasi Utama"
             >
-              {desktopLinks.map((item) => {
-                const active =
-                  item.href === '/'
-                    ? pathname === '/'
-                    : pathname === item.href || pathname.startsWith(`${item.href}/`);
+              {DESKTOP_PRIMARY_NAV_LINKS.map((item) => {
+                const active = isPublicNavItemActive(pathname, item.href);
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
+                    target={item.newTab ? '_blank' : undefined}
+                    rel={item.newTab ? 'noopener noreferrer' : undefined}
                     aria-current={active ? 'page' : undefined}
-                    className={`px-3 py-2 rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                    className={`px-3 py-2 rounded-xl whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                      item.newTab ? 'inline-flex items-center gap-1 ' : ''
+                    }${
                       active
                         ? 'bg-emerald-600 text-white shadow-xs'
                         : 'text-slate-600 hover:text-emerald-700 hover:bg-emerald-50/70'
                     }`}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {item.newTab && (
+                      <>
+                        <ArrowUpRight className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                        <span className="sr-only"> (buka di tab baru)</span>
+                      </>
+                    )}
                   </Link>
                 );
               })}
@@ -239,9 +246,9 @@ export function PublicNavbar() {
 
             <Link
               href="/portal"
-              className="hidden sm:inline-flex items-center gap-1.5 min-h-[40px] bg-slate-900 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl font-semibold text-xs transition shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              className="hidden sm:inline-flex items-center gap-1.5 min-h-[40px] bg-slate-900 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl font-semibold text-xs whitespace-nowrap transition shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
-              <ShieldCheck className="w-4 h-4" />
+              <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>Portal Terpadu</span>
             </Link>
 
@@ -278,10 +285,15 @@ export function PublicNavbar() {
             role="dialog"
             aria-modal="true"
             aria-label="Navigasi Semua Halaman Publik"
-            style={{ top: `${menuTop}px`, maxHeight: `calc(100dvh - ${menuTop}px)` }}
+            style={{
+              top: `${drawerBounds.top}px`,
+              maxHeight: drawerBounds.maxHeight
+                ? `${drawerBounds.maxHeight}px`
+                : `calc(100dvh - ${drawerBounds.top}px)`,
+            }}
             className="fixed left-0 right-0 z-50 border-t border-slate-200/70 bg-white/98 backdrop-blur-md shadow-2xl overflow-y-auto overscroll-contain"
           >
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-8 space-y-3">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   Semua Halaman Publik
@@ -299,27 +311,31 @@ export function PublicNavbar() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {PUBLIC_NAV_LINKS.map((item) => {
-                  const active =
-                    item.href === '/'
-                      ? pathname === '/'
-                      : pathname === item.href || pathname.startsWith(`${item.href}/`);
+                  const active = isPublicNavItemActive(pathname, item.href);
                   return (
                     <Link
                       key={item.href}
                       href={item.href}
+                      target={item.newTab ? '_blank' : undefined}
+                      rel={item.newTab ? 'noopener noreferrer' : undefined}
                       aria-current={active ? 'page' : undefined}
                       onClick={() => closeMenu(false)}
-                      className={`flex items-start justify-between gap-2 px-3.5 py-3 rounded-2xl border transition ${
+                      className={`min-w-0 flex items-start justify-between gap-2 px-3.5 py-3 rounded-2xl border transition ${
                         active
                           ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                           : 'bg-white border-slate-200/70 hover:border-emerald-300 hover:bg-emerald-50/40 text-slate-700'
                       }`}
                     >
                       <div className="min-w-0">
-                        <p className="text-sm font-bold">{item.label}</p>
-                        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">{item.desc}</p>
+                        <p className="text-sm font-bold [overflow-wrap:anywhere]">
+                          {item.label}
+                          {item.newTab && <span className="sr-only"> (buka di tab baru)</span>}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug [overflow-wrap:anywhere]">
+                          {item.desc}
+                        </p>
                       </div>
-                      <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-1" />
+                      <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-1" aria-hidden="true" />
                     </Link>
                   );
                 })}
@@ -330,7 +346,7 @@ export function PublicNavbar() {
                   onClick={() => closeMenu(false)}
                   className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-emerald-700 text-white px-4 py-3 rounded-2xl font-bold text-sm transition shadow-sm"
                 >
-                  <ShieldCheck className="w-4 h-4" />
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
                   <span>Masuk Portal Terpadu</span>
                 </Link>
               </div>
@@ -345,6 +361,7 @@ export function PublicNavbar() {
 export function PublicFooter() {
   const school = useInstitutionSettings();
   const [currentYear, setCurrentYear] = useState(2026);
+  const socialLinks = getSafeSocialLinks(school.social_links);
 
   useEffect(() => {
     const id = requestAnimationFrame(() => {
@@ -355,9 +372,9 @@ export function PublicFooter() {
 
   return (
     <footer className="border-t border-slate-200/80 bg-white/85 backdrop-blur mt-auto">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 text-xs text-slate-600">
-        <div className="space-y-3">
-          <div className="flex items-center gap-2.5">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 grid grid-cols-1 md:grid-cols-3 gap-8 text-xs text-slate-600">
+        <div className="space-y-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <InstitutionLogo
               logoUrl={school.logo_url}
               alt={school.name || 'Logo Lembaga'}
@@ -368,200 +385,91 @@ export function PublicFooter() {
                 </div>
               }
             />
-            <p className="font-bold text-slate-900 text-sm leading-tight">
+            <p className="font-bold text-slate-900 text-sm leading-tight min-w-0 [overflow-wrap:anywhere]">
               {school.name || school.short_name || 'SiM-M'}
             </p>
           </div>
-          {school.vision && <p className="leading-relaxed text-slate-600">{school.vision}</p>}
+          {school.vision && (
+            <p className="leading-relaxed text-slate-600 [overflow-wrap:anywhere]">{school.vision}</p>
+          )}
           {school.accreditation && (
-            <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold">
+            <span className="inline-block max-w-full px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold [overflow-wrap:anywhere]">
               Terakreditasi {school.accreditation}
             </span>
           )}
         </div>
 
-        <div className="space-y-2.5">
+        <div className="space-y-2.5 min-w-0">
           <p className="font-bold text-slate-900 uppercase tracking-wider text-[11px]">
-            Informasi Publik
+            Layanan Publik
           </p>
-          <ul className="space-y-2">
-            <li>
-              <Link href="/profil" className="hover:text-emerald-700 transition">
-                Profil &amp; Fasilitas
-              </Link>
-            </li>
-            <li>
-              <Link href="/berita" className="hover:text-emerald-700 transition">
-                Berita &amp; Artikel
-              </Link>
-            </li>
-            <li>
-              <Link href="/galeri" className="hover:text-emerald-700 transition">
-                Galeri &amp; Multimedia
-              </Link>
-            </li>
-            <li>
-              <Link href="/direktori" className="hover:text-emerald-700 transition">
-                Direktori GTK &amp; Prestasi
-              </Link>
-            </li>
-            <li>
-              <Link href="/e-library" className="hover:text-emerald-700 transition">
-                Perpustakaan Digital (E-Library)
-              </Link>
-            </li>
-            <li>
-              <Link href="/alumni" className="hover:text-emerald-700 transition">
-                Tracer Study Alumni
-              </Link>
-            </li>
+          <ul className="space-y-0.5">
+            {PUBLIC_FOOTER_LINKS.map((item) => (
+              <li key={item.href}>
+                <Link
+                  href={item.href}
+                  className="inline-flex items-center min-h-[36px] py-1 hover:text-emerald-700 transition"
+                >
+                  {item.label}
+                </Link>
+              </li>
+            ))}
           </ul>
         </div>
 
-        <div className="space-y-2.5">
-          <p className="font-bold text-slate-900 uppercase tracking-wider text-[11px]">
-            Layanan Digital
-          </p>
-          <ul className="space-y-2">
-            <li>
-              <Link href="/ppdb" className="hover:text-emerald-700 transition">
-                PPDB Siswa Baru
-              </Link>
-            </li>
-            <li>
-              <Link href="/ppdb/mutasi" className="hover:text-emerald-700 transition">
-                PPDB Mutasi Masuk
-              </Link>
-            </li>
-            <li>
-              <Link href="/persuratan-publik" className="hover:text-emerald-700 transition">
-                Drop-Box Surat Masuk &amp; Edaran
-              </Link>
-            </li>
-            <li>
-              <Link href="/verifikasi" className="hover:text-emerald-700 transition">
-                Verifikasi Dokumen &amp; QR Code
-              </Link>
-            </li>
-            <li>
-              <Link href="/transparansi" className="hover:text-emerald-700 transition">
-                Transparansi Keuangan Publik
-              </Link>
-            </li>
-            <li>
-              <Link href="/kontak" className="hover:text-emerald-700 transition">
-                Pengaduan &amp; FAQ
-              </Link>
-            </li>
-            <li>
-              <Link href="/portal" className="hover:text-emerald-700 transition">
-                Portal Akademik &amp; TU
-              </Link>
-            </li>
-            <li>
-              <Link href="/login" className="hover:text-emerald-700 transition">
-                Login Akun
-              </Link>
-            </li>
-          </ul>
-        </div>
-
-        <div className="space-y-2.5">
+        <div className="space-y-2.5 min-w-0">
           <p className="font-bold text-slate-900 uppercase tracking-wider text-[11px]">
             Kontak Resmi
           </p>
           {school.address && (
-            <p className="flex items-start gap-2">
+            <p className="flex items-start gap-2 min-w-0">
               <MapPin className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
-              <span className="leading-relaxed break-words">{school.address}</span>
+              <span className="min-w-0 leading-relaxed [overflow-wrap:anywhere]">
+                {school.address}
+              </span>
             </p>
           )}
           {school.phone && (
-            <p className="flex items-center gap-2">
+            <p className="flex items-center gap-2 min-w-0">
               <Phone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
               <a
                 href={`tel:${school.phone.replace(/[^+\d]/g, '')}`}
-                className="hover:text-emerald-700 transition"
+                className="min-w-0 hover:text-emerald-700 transition [overflow-wrap:anywhere]"
               >
                 {school.phone}
               </a>
             </p>
           )}
           {school.email && (
-            <p className="flex items-center gap-2">
+            <p className="flex items-center gap-2 min-w-0">
               <Mail className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
               <a
                 href={`mailto:${school.email}`}
-                className="hover:text-emerald-700 transition break-all"
+                className="min-w-0 hover:text-emerald-700 transition [overflow-wrap:anywhere]"
               >
                 {school.email}
               </a>
             </p>
           )}
-          {(() => {
-            const safeUrl = (raw?: string) => {
-              if (!raw) return null;
-              try {
-                const u = new URL(raw);
-                return u.protocol === 'http:' || u.protocol === 'https:' ? raw : null;
-              } catch {
-                return null;
-              }
-            };
-            const fb = safeUrl(school.social_links?.facebook);
-            const ig = safeUrl(school.social_links?.instagram);
-            const yt = safeUrl(school.social_links?.youtube);
-            const tt = safeUrl(school.social_links?.tiktok);
-            if (!fb && !ig && !yt && !tt) return null;
-            return (
-              <div className="flex flex-wrap gap-2 pt-1.5">
-                {fb && (
-                  <a
-                    href={fb}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-slate-700 font-medium transition"
-                  >
-                    Facebook
-                  </a>
-                )}
-                {ig && (
-                  <a
-                    href={ig}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-slate-700 font-medium transition"
-                  >
-                    Instagram
-                  </a>
-                )}
-                {yt && (
-                  <a
-                    href={yt}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-slate-700 font-medium transition"
-                  >
-                    YouTube
-                  </a>
-                )}
-                {tt && (
-                  <a
-                    href={tt}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-slate-700 font-medium transition"
-                  >
-                    TikTok
-                  </a>
-                )}
-              </div>
-            );
-          })()}
+          {socialLinks.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1.5">
+              {socialLinks.map((social) => (
+                <a
+                  key={social.label}
+                  href={social.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-slate-700 font-medium transition"
+                >
+                  {social.label}
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="border-t border-slate-200/70 py-4 px-4 text-center text-[11px] text-slate-500">
+      <div className="border-t border-slate-200/70 py-4 px-4 text-center text-[11px] text-slate-500 [overflow-wrap:anywhere]">
         © {currentYear} {school.name || 'SiM-M'}. SiM-M — Sistem Informasi Manajemen Madrasah &amp;
         Sekolah.
       </div>
@@ -571,15 +479,15 @@ export function PublicFooter() {
 
 export function PublicShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen flex flex-col simms-ambient">
+    <div className="min-h-dvh flex flex-col simms-ambient">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-700 focus:text-white focus:text-xs focus:font-semibold focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-700 focus:text-white focus:text-xs focus:font-semibold focus:shadow-lg"
       >
         Lewati ke konten utama
       </a>
       <PublicNavbar />
-      <main id="main-content" className="flex-1">
+      <main id="main-content" className="flex-1 min-w-0 overflow-x-clip">
         {children}
       </main>
       <PublicFooter />
