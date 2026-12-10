@@ -2,8 +2,29 @@ import { NextRequest, NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { createCbtSupabaseAdminClient } from '@/lib/supabase/cbt-admin';
-import { getCurrentCbtStudent } from '@/lib/cbt/session';
+import {
+  CBT_SESSION_COOKIE,
+  getCurrentCbtStudent,
+  toPublicCbtStudent,
+} from '@/lib/cbt/session';
 import { loadCbtKkmContext, resolveKkmFromContext } from '@/lib/cbt/kkm';
+import { isValidUuid } from '@/lib/cbt/dashboard-helpers';
+import { orderQuestionsForAttempt } from '@/lib/cbt/student-result-helpers';
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+  Pragma: 'no-cache',
+};
+
+function jsonNoStore(body: unknown, status = 200): NextResponse {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
+
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  res.headers.set('Pragma', 'no-cache');
+  return res;
+}
 
 export async function GET(
   _request: NextRequest,
@@ -11,13 +32,29 @@ export async function GET(
 ) {
   const student = await getCurrentCbtStudent();
   if (!student) {
-    return NextResponse.json({ error: 'Sesi siswa CBT tidak valid.' }, { status: 401 });
+    const res = jsonNoStore(
+      { error: 'Sesi siswa CBT tidak valid.' },
+      401
+    );
+    res.cookies.set(CBT_SESSION_COOKIE, '', {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      path: '/',
+      maxAge: 0,
+    });
+    return res;
   }
 
   try {
     const { attemptId } = await context.params;
+    if (!isValidUuid(attemptId)) {
+      return jsonNoStore({ error: 'ID hasil ujian tidak valid.' }, 400);
+    }
+
     const cbtDb = createCbtSupabaseAdminClient();
     const mainDb = createSupabaseAdminClient();
+    const publicStudent = toPublicCbtStudent(student);
 
     const [{ data: config }, { data: attempt }] = await Promise.all([
       cbtDb.from('cbt_config').select('show_exam_result').eq('id', 'default').maybeSingle(),
@@ -30,7 +67,52 @@ export async function GET(
     ]);
 
     if (!attempt) {
-      return NextResponse.json({ error: 'Hasil ujian tidak ditemukan.' }, { status: 404 });
+      return jsonNoStore({ error: 'Hasil ujian tidak ditemukan.' }, 404);
+    }
+
+    if (attempt.status === 'IN_PROGRESS') {
+      return jsonNoStore(
+        {
+          error:
+            'Ujian masih berlangsung. Selesaikan dan kumpulkan ujian terlebih dahulu untuk melihat hasil.',
+          code: 'ATTEMPT_IN_PROGRESS',
+          examId: attempt.exam_id,
+        },
+        409
+      );
+    }
+
+    if (attempt.status === 'LOCKED') {
+      return jsonNoStore(
+        {
+          error:
+            'Sesi ujian Anda sedang terkunci. Hubungi Pengawas Ruang untuk membuka kunci dan menyelesaikan ujian.',
+          code: 'ATTEMPT_LOCKED',
+          examId: attempt.exam_id,
+        },
+        403
+      );
+    }
+
+    if (attempt.status === 'DISQUALIFIED') {
+      return jsonNoStore(
+        {
+          error:
+            'Sesi ujian ini telah didiskualifikasi. Hasil tidak tersedia untuk ditampilkan.',
+          code: 'ATTEMPT_DISQUALIFIED',
+        },
+        403
+      );
+    }
+
+    if (attempt.status !== 'SUBMITTED' && attempt.status !== 'GRADED') {
+      return jsonNoStore(
+        {
+          error: 'Hasil ujian belum tersedia untuk status sesi saat ini.',
+          code: 'ATTEMPT_NOT_FINALIZED',
+        },
+        403
+      );
     }
 
     const [{ data: exam }, { count: activeOthersCount }] = await Promise.all([
@@ -46,17 +128,24 @@ export async function GET(
         .in('status', ['IN_PROGRESS', 'LOCKED']),
     ]);
 
-    const allowed = Boolean(config?.show_exam_result ?? true) && Boolean(exam?.show_result_to_student ?? true);
+    if (!exam) {
+      return jsonNoStore({ error: 'Data ujian untuk hasil ini tidak ditemukan.' }, 404);
+    }
+
+    const allowed =
+      Boolean(config?.show_exam_result ?? true) &&
+      Boolean(exam?.show_result_to_student ?? true);
     const canShowReview =
       Boolean((exam as Record<string, unknown> | null)?.show_review_after_closed) &&
       exam?.status === 'CLOSED' &&
       (activeOthersCount ?? 0) === 0;
+
     if (!allowed) {
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
         policyHidden: true,
         examTitle: exam?.title || 'Ujian CBT',
-        student,
+        student: publicStudent,
       });
     }
 
@@ -76,9 +165,13 @@ export async function GET(
       fallback: Number(exam?.passing_grade ?? 75),
     });
 
+    const orderedQuestions = orderQuestionsForAttempt(
+      (questions || []) as Array<Record<string, unknown> & { id: string }>,
+      attempt.question_order_json
+    );
     const ansMap = new Map((answers || []).map((a) => [a.question_id as string, a]));
-    const items = (questions || []).map((q, idx) => {
-      const a = ansMap.get(q.id as string);
+    const items = orderedQuestions.map((q, idx) => {
+      const a = ansMap.get(q.id);
       return {
         no: idx + 1,
         question_id: q.id,
@@ -87,6 +180,7 @@ export async function GET(
         media_url: q.media_url,
         weight: q.weight,
         student_answer: canShowReview ? a?.answer_json ?? null : null,
+        essay_canvas_url: canShowReview ? a?.essay_canvas_url ?? null : null,
         answer_key: canShowReview ? q.answer_key_json : null,
         essay_rubric: canShowReview ? q.essay_rubric ?? null : null,
         is_correct: a?.is_correct ?? null,
@@ -95,11 +189,11 @@ export async function GET(
       };
     });
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       policyHidden: false,
       canShowReview,
-      student,
+      student: publicStudent,
       exam: {
         id: exam?.id,
         title: exam?.title || 'Ujian CBT',
@@ -119,6 +213,8 @@ export async function GET(
       items,
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memuat hasil ujian.', 500, 'GET /api/cbt/student/result');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal memuat hasil ujian.', 500, 'GET /api/cbt/student/result')
+    );
   }
 }

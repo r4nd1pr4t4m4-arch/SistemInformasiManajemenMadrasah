@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -152,6 +153,8 @@ export default function CbtStudentLoginPage() {
       setErrorCode(null);
       setSessionExpiredNotice(null);
       setRemainingAttempts(null);
+      setPassword('');
+      setShowPassword(false);
       setLoginSuccess(true);
       setRedirecting(true);
       router.replace(safeNextPath);
@@ -242,17 +245,17 @@ export default function CbtStudentLoginPage() {
         const qrEnabled = Boolean(json.allowQrLogin);
         setAllowQrLogin(qrEnabled);
 
-        if (json.configured === false) {
-          setConfigured(false);
-        }
+        setConfigured(json.configured !== false);
         if (json.sessionExpired) {
           setSessionExpiredNotice(
             'Sesi CBT Anda sebelumnya sudah tidak aktif atau berakhir. Silakan login kembali.'
           );
         }
-        if (json.lockout?.isLocked && (json.lockout.remainingLockSeconds ?? 0) > 0) {
-          setLockoutSeconds(json.lockout.remainingLockSeconds ?? 0);
-        }
+        setLockoutSeconds(
+          json.lockout?.isLocked && (json.lockout.remainingLockSeconds ?? 0) > 0
+            ? (json.lockout.remainingLockSeconds ?? 0)
+            : 0
+        );
         if (json.authenticated) {
           setRedirecting(true);
           router.replace(targetPath);
@@ -280,6 +283,35 @@ export default function CbtStudentLoginPage() {
       controller.abort();
     };
   }, [router]);
+
+  useLayoutEffect(() => {
+    return () => {
+      submittingRef.current = false;
+      setFailedLogoUrl(null);
+      setCheckingSession(true);
+      setConfigured(true);
+      setRedirecting(false);
+      setUsername('');
+      setPassword('');
+      setShowPassword(false);
+      setRememberMe(true);
+      setPrefilledFromQr(false);
+      setSafeNextPath('/cbt');
+      setCapsLockOn(false);
+      setSubmitting(false);
+      setFieldErrors({});
+      setError(null);
+      setErrorCode(null);
+      setRemainingAttempts(null);
+      setLockoutSeconds(0);
+      setSessionExpiredNotice(null);
+      setLoginSuccess(false);
+      setHelpOpen(false);
+      setHelpTopic('general');
+      setQrModalOpen(false);
+      setQrInitialToken(null);
+    };
+  }, []);
 
   useEffect(() => {
     const updateClock = () => {
@@ -408,6 +440,8 @@ export default function CbtStudentLoginPage() {
 
       safeWriteLastCbtUsername(validation.normalizedUsername, rememberMe);
       setRemainingAttempts(null);
+      setPassword('');
+      setShowPassword(false);
       setLoginSuccess(true);
       setRedirecting(true);
       router.replace(safeNextPath);

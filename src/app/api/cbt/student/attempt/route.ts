@@ -4,7 +4,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { createCbtSupabaseAdminClient } from '@/lib/supabase/cbt-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
-import { getCurrentCbtStudent } from '@/lib/cbt/session';
+import { CBT_SESSION_COOKIE, getCurrentCbtStudent } from '@/lib/cbt/session';
+import { isEqualTokenTimingSafe } from '@/lib/cbt/crypto';
 import {
   advanceSectionEarly,
   buildAttemptSnapshot,
@@ -28,6 +29,25 @@ const StartSchema = z.object({
   pin: z.string().trim().optional(),
 });
 
+const MAX_ESSAY_CANVAS_URL_LENGTH = 2_000_000;
+
+function isSafeEssayCanvasUrl(raw: string | null | undefined): boolean {
+  if (raw === null || raw === undefined) return true;
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > MAX_ESSAY_CANVAS_URL_LENGTH) return false;
+  if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.startsWith('/api/cbt/media/proxy?')) {
+    return true;
+  }
+  if (trimmed.startsWith('cbt-images/') && !trimmed.includes('..')) {
+    return true;
+  }
+  return false;
+}
+
 const PatchSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('SAVE_ANSWER'),
@@ -35,7 +55,14 @@ const PatchSchema = z.discriminatedUnion('action', [
     question_id: z.string().uuid(),
     answer_json: z.record(z.string(), z.unknown()),
     is_flagged: z.boolean().optional(),
-    essay_canvas_url: z.string().nullable().optional(),
+    essay_canvas_url: z
+      .string()
+      .max(MAX_ESSAY_CANVAS_URL_LENGTH)
+      .refine((val) => isSafeEssayCanvasUrl(val), {
+        message: 'Format URL kanvas esai tidak valid.',
+      })
+      .nullable()
+      .optional(),
     audio_play_count: z.number().int().min(0).max(50).optional(),
     client_answered_at: z.string().optional(),
   }),
@@ -142,23 +169,69 @@ function buildTimingMetadata(
   };
 }
 
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+  Pragma: 'no-cache',
+};
+
+function jsonNoStore(
+  body: unknown,
+  init?: { status?: number; headers?: Record<string, string> }
+): NextResponse {
+  return NextResponse.json(body, {
+    status: init?.status ?? 200,
+    headers: {
+      ...NO_STORE_HEADERS,
+      ...(init?.headers || {}),
+    },
+  });
+}
+
+function withNoStoreCookieClearOn401(res: NextResponse, clearCookie = false): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  res.headers.set('Pragma', 'no-cache');
+  if (clearCookie) {
+    res.cookies.set(CBT_SESSION_COOKIE, '', {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      path: '/',
+      maxAge: 0,
+    });
+  }
+  return res;
+}
+
 /**
  * POST /api/cbt/student/attempt — Mulai atau lanjutkan sesi ujian siswa
  */
 export async function POST(request: NextRequest) {
   const student = await getCurrentCbtStudent();
   if (!student) {
-    return NextResponse.json(
-      { error: 'Sesi CBT siswa tidak valid. Silakan login ulang.' },
-      { status: 401 }
+    return withNoStoreCookieClearOn401(
+      NextResponse.json(
+        { error: 'Sesi CBT siswa tidak valid. Silakan login ulang.' },
+        { status: 401 }
+      ),
+      true
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return withNoStoreCookieClearOn401(
+      NextResponse.json({ error: 'Payload permintaan tidak valid.' }, { status: 400 })
     );
   }
 
   try {
-    const body = await request.json();
     const parsed = StartSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: 'ID ujian tidak valid.' }, { status: 400 });
+      return withNoStoreCookieClearOn401(
+        NextResponse.json({ error: 'ID ujian tidak valid.' }, { status: 400 })
+      );
     }
 
     const { exam_id, pin } = parsed.data;
@@ -176,7 +249,7 @@ export async function POST(request: NextRequest) {
     ]);
 
     if (!exam) {
-      return NextResponse.json({ error: 'Ujian tidak ditemukan.' }, { status: 404 });
+      return jsonNoStore({ error: 'Ujian tidak ditemukan.' }, { status: 404 });
     }
 
     const clsIds = Array.isArray(exam.classroom_ids) ? (exam.classroom_ids as string[]) : [];
@@ -188,14 +261,14 @@ export async function POST(request: NextRequest) {
       !clsIds.includes(student.classroomId) ||
       (targetStudentIds.length > 0 && !targetStudentIds.includes(student.studentId))
     ) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Anda tidak terdaftar sebagai peserta ujian ini.' },
         { status: 403 }
       );
     }
 
     if (existingAttemptRaw?.status === 'DISQUALIFIED') {
-      return NextResponse.json(
+      return jsonNoStore(
         {
           error:
             'Anda telah didiskualifikasi karena melebihi batas maksimal buka kunci (Unlock 3x). Hubungi Pengawas.',
@@ -207,7 +280,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (existingAttemptRaw?.status === 'LOCKED') {
-      return NextResponse.json(
+      return jsonNoStore(
         {
           error:
             'Akses ujian Anda terkunci karena pelanggaran. Timer dijeda hingga Pengawas membuka kunci (Unlock).',
@@ -218,7 +291,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (existingAttemptRaw?.status === 'SUBMITTED' || existingAttemptRaw?.status === 'GRADED') {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Anda sudah menyelesaikan ujian ini.', submitted: true, attemptId: existingAttemptRaw.id },
         { status: 409 }
       );
@@ -244,7 +317,7 @@ export async function POST(request: NextRequest) {
         }
         if (synced.allFinished) {
           await finalizeAndGradeAttempt(cbtDb, existingAttempt.id as string, 'SUBMIT');
-          return NextResponse.json(
+          return jsonNoStore(
             {
               error: 'Waktu pengerjaan seluruh bagian ujian telah habis dan jawaban sudah dikumpulkan otomatis.',
               submitted: true,
@@ -255,7 +328,7 @@ export async function POST(request: NextRequest) {
         }
       } else if (nowMs > new Date(existingAttempt.ends_at as string).getTime()) {
         await finalizeAndGradeAttempt(cbtDb, existingAttempt.id as string, 'SUBMIT');
-        return NextResponse.json(
+        return jsonNoStore(
           {
             error: 'Waktu pengerjaan ujian Anda telah habis dan jawaban sudah dikumpulkan otomatis.',
             submitted: true,
@@ -268,17 +341,22 @@ export async function POST(request: NextRequest) {
 
     if (!existingAttempt) {
       if (exam.status !== 'ACTIVE') {
-        return NextResponse.json({ error: 'Ujian belum diaktifkan oleh guru/panitia.' }, { status: 403 });
+        return jsonNoStore({ error: 'Ujian belum diaktifkan oleh guru/panitia.' }, { status: 403 });
       }
       if (nowMs < new Date(exam.start_at as string).getTime()) {
-        return NextResponse.json({ error: 'Waktu ujian belum dimulai.' }, { status: 403 });
+        return jsonNoStore({ error: 'Waktu ujian belum dimulai.' }, { status: 403 });
       }
       if (nowMs > new Date(exam.end_at as string).getTime()) {
-        return NextResponse.json({ error: 'Waktu masuk ujian telah berakhir.' }, { status: 403 });
+        return jsonNoStore({ error: 'Waktu masuk ujian telah berakhir.' }, { status: 403 });
       }
       if (exam.require_pin && exam.exam_pin) {
-        if (!pin || pin.trim().toUpperCase() !== String(exam.exam_pin).trim().toUpperCase()) {
-          return NextResponse.json({ error: 'PIN sesi ujian tidak sesuai.' }, { status: 403 });
+        const expectedPin = String(exam.exam_pin).trim().toUpperCase();
+        const providedPin = (pin ?? '').trim().toUpperCase();
+        if (!providedPin || !isEqualTokenTimingSafe(providedPin, expectedPin)) {
+          return jsonNoStore(
+            { error: 'PIN sesi ujian tidak sesuai.' },
+            { status: 403 }
+          );
         }
       }
     }
@@ -290,7 +368,7 @@ export async function POST(request: NextRequest) {
       .order('order_no', { ascending: true });
 
     if (qErr || !questions || questions.length === 0) {
-      return NextResponse.json({ error: 'Soal ujian belum tersedia.' }, { status: 400 });
+      return jsonNoStore({ error: 'Soal ujian belum tersedia.' }, { status: 400 });
     }
 
     let attempt = existingAttempt;
@@ -351,7 +429,9 @@ export async function POST(request: NextRequest) {
         .single();
 
       if (createErr || !created) {
-        return apiErrorResponse(createErr, 'Gagal memulai sesi ujian.', 500, 'POST /api/cbt/student/attempt');
+        return withNoStoreCookieClearOn401(
+          apiErrorResponse(createErr, 'Gagal memulai sesi ujian.', 500, 'POST /api/cbt/student/attempt')
+        );
       }
       const createdRow = created as Record<string, unknown>;
       attempt = createdRow;
@@ -369,7 +449,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (!attempt) {
-      return NextResponse.json({ error: 'Gagal memuat sesi ujian.' }, { status: 500 });
+      return jsonNoStore({ error: 'Gagal memuat sesi ujian.' }, { status: 500 });
     }
 
     const { data: savedAnswers } = await cbtDb
@@ -425,51 +505,56 @@ export async function POST(request: NextRequest) {
       subjectName = (subj?.name as string | undefined) || null;
     }
 
-    return NextResponse.json({
-      ok: true,
-      student: {
-        student_id: student.studentId,
-        full_name: student.fullName,
-        username: student.username,
-        participant_number: student.participantNumber,
-        avatar_url: student.avatarUrl,
+    return NextResponse.json(
+      {
+        ok: true,
+        student: {
+          student_id: student.studentId,
+          full_name: student.fullName,
+          username: student.username,
+          participant_number: student.participantNumber,
+          avatar_url: student.avatarUrl,
+        },
+        attempt: {
+          id: attempt.id,
+          exam_id: attempt.exam_id,
+          status: attempt.status,
+          started_at: attempt.started_at,
+          ends_at: attempt.ends_at,
+          violation_count: attempt.violation_count,
+          unlock_count: Number(attempt.unlock_count || 0),
+          remaining_seconds: remainingSeconds,
+          ...timingMeta,
+        },
+        exam: {
+          id: exam.id,
+          title: exam.title,
+          subject_name: subjectName,
+          theme_color: exam.theme_color,
+          timing_mode: timingMeta.timing_mode,
+          duration_minutes: exam.duration_minutes,
+          anti_cheat_config: exam.anti_cheat_config,
+        },
+        config: {
+          max_violations:
+            Number(exam.anti_cheat_config?.maxViolations) || Number(config?.max_violations) || 3,
+          enable_essay_canvas: config?.enable_essay_canvas ?? true,
+          enable_portrait_lock:
+            Boolean(exam.anti_cheat_config?.enablePortraitLock) ||
+            Boolean(config?.enable_portrait_lock),
+          require_fullscreen: Boolean(exam.anti_cheat_config?.requireFullscreen),
+          block_copy_paste: exam.anti_cheat_config?.blockCopyPaste !== false,
+          portrait_grace_seconds: Number(config?.portrait_grace_seconds) || 20,
+        },
+        questions: orderedQuestions,
+        answers: savedAnswers || [],
       },
-      attempt: {
-        id: attempt.id,
-        exam_id: attempt.exam_id,
-        status: attempt.status,
-        started_at: attempt.started_at,
-        ends_at: attempt.ends_at,
-        violation_count: attempt.violation_count,
-        unlock_count: Number(attempt.unlock_count || 0),
-        remaining_seconds: remainingSeconds,
-        ...timingMeta,
-      },
-      exam: {
-        id: exam.id,
-        title: exam.title,
-        subject_name: subjectName,
-        theme_color: exam.theme_color,
-        timing_mode: timingMeta.timing_mode,
-        duration_minutes: exam.duration_minutes,
-        anti_cheat_config: exam.anti_cheat_config,
-      },
-      config: {
-        max_violations:
-          Number(exam.anti_cheat_config?.maxViolations) || Number(config?.max_violations) || 3,
-        enable_essay_canvas: config?.enable_essay_canvas ?? true,
-        enable_portrait_lock:
-          Boolean(exam.anti_cheat_config?.enablePortraitLock) ||
-          Boolean(config?.enable_portrait_lock),
-        require_fullscreen: Boolean(exam.anti_cheat_config?.requireFullscreen),
-        block_copy_paste: exam.anti_cheat_config?.blockCopyPaste !== false,
-        portrait_grace_seconds: Number(config?.portrait_grace_seconds) || 20,
-      },
-      questions: orderedQuestions,
-      answers: savedAnswers || [],
-    });
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal membuka sesi ujian CBT.', 500, 'POST /api/cbt/student/attempt');
+    return withNoStoreCookieClearOn401(
+      apiErrorResponse(err, 'Gagal membuka sesi ujian CBT.', 500, 'POST /api/cbt/student/attempt')
+    );
   }
 }
 
@@ -479,14 +564,26 @@ export async function POST(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   const student = await getCurrentCbtStudent();
   if (!student) {
-    return NextResponse.json({ error: 'Sesi tidak valid.' }, { status: 401 });
+    return withNoStoreCookieClearOn401(
+      NextResponse.json(
+        { error: 'Sesi CBT siswa tidak valid atau telah berakhir. Silakan login ulang.' },
+        { status: 401 }
+      ),
+      true
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonNoStore({ error: 'Payload permintaan tidak valid.' }, { status: 400 });
   }
 
   try {
-    const body = await request.json();
     const parsed = PatchSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Payload tidak valid.' }, { status: 400 });
+      return jsonNoStore({ error: 'Payload tidak valid.' }, { status: 400 });
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
@@ -503,11 +600,11 @@ export async function PATCH(request: NextRequest) {
       .maybeSingle();
 
     if (!attemptRaw) {
-      return NextResponse.json({ error: 'Sesi ujian tidak ditemukan.' }, { status: 404 });
+      return jsonNoStore({ error: 'Sesi ujian tidak ditemukan.' }, { status: 404 });
     }
 
     if (attemptRaw.status !== 'IN_PROGRESS') {
-      return NextResponse.json({
+      return jsonNoStore({
         ok: false,
         status: attemptRaw.status,
         error: 'Sesi ujian tidak lagi aktif.',
@@ -528,7 +625,7 @@ export async function PATCH(request: NextRequest) {
         ? (attempt.question_order_json as string[])
         : [];
       if (allowedQIds.length > 0 && !allowedQIds.includes(v.question_id)) {
-        return NextResponse.json(
+        return jsonNoStore(
           { error: 'Soal tidak terdaftar pada sesi ujian ini.' },
           { status: 400 }
         );
@@ -561,12 +658,12 @@ export async function PATCH(request: NextRequest) {
           (s) => s.type === (qRow?.question_type as CbtQuestionType)
         );
         if (secIdx === -1) {
-          return NextResponse.json({ error: 'Tipe soal tidak ditemukan pada sesi ini.' }, { status: 400 });
+          return jsonNoStore({ error: 'Tipe soal tidak ditemukan pada sesi ini.' }, { status: 400 });
         }
 
         const targetSec = synced.state.sections[secIdx];
         if (secIdx > synced.state.current_index) {
-          return NextResponse.json(
+          return jsonNoStore(
             { error: 'Bagian soal ini belum dibuka.' },
             { status: 403 }
           );
@@ -576,7 +673,7 @@ export async function PATCH(request: NextRequest) {
         if (secIdx < synced.state.current_index) {
           // Bagian sudah terkunci -> hanya terima jika dari offlineQueue yang diisi sebelum batas waktu bagian (+30s toleransi)
           if (!hasValidClientTs || clientAnsMs > secEndsMs + 30_000) {
-            return NextResponse.json(
+            return jsonNoStore(
               { error: 'Bagian soal ini sudah terkunci dan melewati batas waktu.' },
               { status: 409 }
             );
@@ -591,7 +688,7 @@ export async function PATCH(request: NextRequest) {
             existingAns?.updated_at &&
             new Date(existingAns.updated_at as string).getTime() > clientAnsMs
           ) {
-            return NextResponse.json({ ok: true, skippedStale: true, savedAt: new Date(nowMs).toISOString() });
+            return jsonNoStore({ ok: true, skippedStale: true, savedAt: new Date(nowMs).toISOString() });
           }
         }
       } else {
@@ -599,21 +696,26 @@ export async function PATCH(request: NextRequest) {
         const withinOffline = hasValidClientTs && clientAnsMs <= endsMs + 30_000;
         if (!withinLive && !withinOffline) {
           await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
-          return NextResponse.json(
+          return jsonNoStore(
             { ok: false, status: 'SUBMITTED', error: 'Waktu ujian telah habis.' },
             { status: 409 }
           );
         }
       }
 
-      await Promise.all([
+      const normalizedCanvasUrl =
+        typeof v.essay_canvas_url === 'string' && v.essay_canvas_url.trim()
+          ? v.essay_canvas_url.trim()
+          : null;
+
+      const [{ error: upsertErr }] = await Promise.all([
         cbtDb.from('cbt_attempt_answers').upsert(
           {
             attempt_id: v.attempt_id,
             question_id: v.question_id,
             answer_json: v.answer_json,
             is_flagged: v.is_flagged ?? false,
-            essay_canvas_url: v.essay_canvas_url ?? null,
+            essay_canvas_url: normalizedCanvasUrl,
             ...(v.audio_play_count !== undefined ? { audio_play_count: v.audio_play_count } : {}),
           },
           { onConflict: 'attempt_id,question_id' }
@@ -624,12 +726,23 @@ export async function PATCH(request: NextRequest) {
           .eq('id', v.attempt_id),
       ]);
 
-      return NextResponse.json({ ok: true, savedAt: new Date(nowMs).toISOString() });
+      if (upsertErr) {
+        return withNoStoreCookieClearOn401(
+          apiErrorResponse(
+            upsertErr,
+            'Gagal menyimpan jawaban ke server.',
+            500,
+            'PATCH /api/cbt/student/attempt SAVE_ANSWER'
+          )
+        );
+      }
+
+      return jsonNoStore({ ok: true, savedAt: new Date(nowMs).toISOString() });
     }
 
     if (v.action === 'ADVANCE_SECTION') {
       if (exam?.timing_mode !== 'PER_TYPE' || !attempt.section_state_json) {
-        return NextResponse.json(
+        return jsonNoStore(
           { error: 'Ujian ini tidak menggunakan mode durasi per tipe soal.' },
           { status: 400 }
         );
@@ -640,7 +753,7 @@ export async function PATCH(request: NextRequest) {
         nowMs
       );
       if (!res.ok) {
-        return NextResponse.json({ error: res.error }, { status: 400 });
+        return jsonNoStore({ error: res.error }, { status: 400 });
       }
 
       await cbtDb
@@ -663,7 +776,7 @@ export async function PATCH(request: NextRequest) {
         Math.floor((new Date(res.examEndsAtIso).getTime() - nowMs) / 1000)
       );
 
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
         carry_over_seconds: res.carryOverSeconds,
         ends_at: res.examEndsAtIso,
@@ -719,7 +832,7 @@ export async function PATCH(request: NextRequest) {
         }),
       ]);
 
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
         violation_count: nextCount,
         max_violations: maxViol,
@@ -738,7 +851,7 @@ export async function PATCH(request: NextRequest) {
       );
       if (synced.allFinished) {
         const finalized = await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
-        return NextResponse.json({
+        return jsonNoStore({
           ok: true,
           status: finalized?.status || 'SUBMITTED',
           remaining_seconds: 0,
@@ -785,7 +898,7 @@ export async function PATCH(request: NextRequest) {
     const remainingSeconds = Math.max(0, Math.floor((endsMs - nowMs) / 1000));
     if (remainingSeconds <= 0 && exam?.timing_mode !== 'PER_TYPE') {
       const finalized = await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
         status: finalized?.status || 'SUBMITTED',
         remaining_seconds: 0,
@@ -795,7 +908,7 @@ export async function PATCH(request: NextRequest) {
 
     const timingMeta = buildTimingMetadata(exam || {}, activeAttempt, nowMs);
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       status: activeAttempt.status,
       remaining_seconds: remainingSeconds,
@@ -803,7 +916,9 @@ export async function PATCH(request: NextRequest) {
       notifications: relevantNotifs,
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memperbarui sesi ujian.', 500, 'PATCH /api/cbt/student/attempt');
+    return withNoStoreCookieClearOn401(
+      apiErrorResponse(err, 'Gagal memperbarui sesi ujian.', 500, 'PATCH /api/cbt/student/attempt')
+    );
   }
 }
 
@@ -813,14 +928,26 @@ export async function PATCH(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   const student = await getCurrentCbtStudent();
   if (!student) {
-    return NextResponse.json({ error: 'Sesi tidak valid.' }, { status: 401 });
+    return withNoStoreCookieClearOn401(
+      NextResponse.json(
+        { error: 'Sesi CBT siswa tidak valid atau telah berakhir. Silakan login ulang.' },
+        { status: 401 }
+      ),
+      true
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonNoStore({ error: 'Payload permintaan tidak valid.' }, { status: 400 });
   }
 
   try {
-    const body = await request.json();
     const parsed = SubmitSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: 'attempt_id tidak valid.' }, { status: 400 });
+      return jsonNoStore({ error: 'attempt_id tidak valid.' }, { status: 400 });
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
@@ -834,11 +961,11 @@ export async function PUT(request: NextRequest) {
       .maybeSingle();
 
     if (!attemptRaw) {
-      return NextResponse.json({ error: 'Sesi ujian tidak ditemukan.' }, { status: 404 });
+      return jsonNoStore({ error: 'Sesi ujian tidak ditemukan.' }, { status: 404 });
     }
 
     if (attemptRaw.status === 'DISQUALIFIED') {
-      return NextResponse.json(
+      return jsonNoStore(
         {
           error:
             'Anda telah didiskualifikasi karena melebihi batas maksimal buka kunci (Unlock 3x). Jawaban tidak dapat dikumpulkan.',
@@ -850,7 +977,7 @@ export async function PUT(request: NextRequest) {
     }
 
     if (attemptRaw.status === 'LOCKED') {
-      return NextResponse.json(
+      return jsonNoStore(
         {
           error:
             'Sesi ujian Anda sedang terkunci. Hubungi Pengawas Ruang untuk membuka kunci (Unlock) terlebih dahulu.',
@@ -880,7 +1007,7 @@ export async function PUT(request: NextRequest) {
         );
         if (!synced.allFinished) {
           if (synced.state.current_index < synced.state.sections.length - 1) {
-            return NextResponse.json(
+            return jsonNoStore(
               {
                 error:
                   'Anda harus menyelesaikan seluruh bagian soal hingga bagian terakhir sebelum mengumpulkan ujian.',
@@ -896,7 +1023,7 @@ export async function PUT(request: NextRequest) {
           if (!canPerformEarlyAction(secRem, baseMins)) {
             const threshSec = getEarlyActionThresholdSeconds(baseMins);
             const minStr = (threshSec / 60).toFixed(1).replace(/\.0$/, '');
-            return NextResponse.json(
+            return jsonNoStore(
               {
                 error: `Pengumpulan ujian baru dapat dilakukan ketika sisa waktu bagian terakhir kurang dari ${minStr} menit.`,
                 code: 'SUBMIT_TOO_EARLY',
@@ -916,7 +1043,7 @@ export async function PUT(request: NextRequest) {
         if (!canPerformEarlyAction(remainingSeconds, baseMins)) {
           const threshSec = getEarlyActionThresholdSeconds(baseMins);
           const minStr = (threshSec / 60).toFixed(1).replace(/\.0$/, '');
-          return NextResponse.json(
+          return jsonNoStore(
             {
               error: `Pengumpulan ujian baru dapat dilakukan ketika sisa waktu pengerjaan kurang dari ${minStr} menit.`,
               code: 'SUBMIT_TOO_EARLY',
@@ -931,10 +1058,10 @@ export async function PUT(request: NextRequest) {
 
     const result = await finalizeAndGradeAttempt(cbtDb, attempt.id as string, 'SUBMIT');
     if (!result) {
-      return NextResponse.json({ error: 'Gagal memproses pengumpulan ujian.' }, { status: 500 });
+      return jsonNoStore({ error: 'Gagal memproses pengumpulan ujian.' }, { status: 500 });
     }
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       attemptId: result.attemptId,
       status: result.status,
@@ -942,6 +1069,8 @@ export async function PUT(request: NextRequest) {
       alreadySubmitted: result.alreadyFinalized,
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal mengumpulkan jawaban ujian.', 500, 'PUT /api/cbt/student/attempt');
+    return withNoStoreCookieClearOn401(
+      apiErrorResponse(err, 'Gagal mengumpulkan jawaban ujian.', 500, 'PUT /api/cbt/student/attempt')
+    );
   }
 }

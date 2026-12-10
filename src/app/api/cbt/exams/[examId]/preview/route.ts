@@ -7,55 +7,74 @@ import {
   diagnoseCbtSupabaseKey,
 } from '@/lib/supabase/cbt-admin';
 import { assertCanAccessCbtExam } from '@/lib/cbt/access';
+import { isValidUuid } from '@/lib/cbt/dashboard-helpers';
 import { loadCbtKkmContext, resolveKkmFromContext } from '@/lib/cbt/kkm';
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+  Pragma: 'no-cache',
+};
+
+function jsonNoStore(body: unknown, status = 200): NextResponse {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
+
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  res.headers.set('Pragma', 'no-cache');
+  return res;
+}
 
 export async function GET(
   _request: NextRequest,
   context: { params: Promise<{ examId: string }> }
 ) {
   const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
-  if (errorResponse || !session) return errorResponse!;
+  if (errorResponse || !session) return withNoStore(errorResponse!);
 
   const diag = diagnoseCbtSupabaseKey();
   if (!diag.ok) {
-    return NextResponse.json({ error: diag.message }, { status: 503 });
+    return jsonNoStore({ error: diag.message }, 503);
   }
 
   try {
     const { examId } = await context.params;
-    if (!examId) {
-      return NextResponse.json({ error: 'ID ujian tidak valid.' }, { status: 400 });
+    if (!isValidUuid(examId)) {
+      return jsonNoStore({ error: 'ID ujian tidak valid.' }, 400);
     }
 
     const cbtDb = createCbtSupabaseAdminClient();
     const access = await assertCanAccessCbtExam(cbtDb, session, examId, 'MANAGE');
+    if (!access.exam) {
+      return jsonNoStore({ error: 'Jadwal ujian tidak ditemukan.' }, 404);
+    }
     if (!access.allowed) {
-      return NextResponse.json({ error: access.reason }, { status: 403 });
+      return jsonNoStore({ error: access.reason || 'Akses ditolak.' }, 403);
     }
 
+    const exam = access.exam;
     const mainDb = createSupabaseAdminClient();
-    const [{ data: exam, error: examErr }, { data: questions, error: qErr }, { data: cfg }] =
-      await Promise.all([
-        cbtDb.from('cbt_exams').select('*').eq('id', examId).maybeSingle(),
-        cbtDb
-          .from('cbt_questions')
-          .select(
-            'id, question_type, order_no, content_html, media_url, audio_url, options_json, answer_key_json, essay_rubric, essay_min_chars, weight, is_required'
-          )
-          .eq('exam_id', examId)
-          .order('order_no', { ascending: true })
-          .order('created_at', { ascending: true }),
-        cbtDb.from('cbt_config').select('enable_essay_canvas').eq('id', 'default').maybeSingle(),
-      ]);
+    const [{ data: questions, error: qErr }, { data: cfg }] = await Promise.all([
+      cbtDb
+        .from('cbt_questions')
+        .select(
+          'id, question_type, order_no, content_html, media_url, audio_url, max_audio_plays, options_json, answer_key_json, essay_rubric, essay_min_chars, weight, is_required'
+        )
+        .eq('exam_id', examId)
+        .order('order_no', { ascending: true })
+        .order('created_at', { ascending: true }),
+      cbtDb.from('cbt_config').select('enable_essay_canvas').eq('id', 'default').maybeSingle(),
+    ]);
 
-    if (examErr) {
-      return apiErrorResponse(examErr, 'Gagal memuat data ujian.', 500, 'GET /api/cbt/exams/[examId]/preview');
-    }
-    if (!exam) {
-      return NextResponse.json({ error: 'Jadwal ujian tidak ditemukan.' }, { status: 404 });
-    }
     if (qErr) {
-      return apiErrorResponse(qErr, 'Gagal memuat butir soal ujian.', 500, 'GET /api/cbt/exams/[examId]/preview');
+      return withNoStore(
+        apiErrorResponse(
+          qErr,
+          'Gagal memuat butir soal ujian.',
+          500,
+          'GET /api/cbt/exams/[examId]/preview'
+        )
+      );
     }
 
     const [{ data: subject }, kkmCtx] = await Promise.all([
@@ -73,7 +92,7 @@ export async function GET(
       fallback: Number(exam.passing_grade ?? 75),
     });
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       exam: {
         id: exam.id,
@@ -89,6 +108,13 @@ export async function GET(
       questions: questions || [],
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memuat pratinjau ujian.', 500, 'GET /api/cbt/exams/[examId]/preview');
+    return withNoStore(
+      apiErrorResponse(
+        err,
+        'Gagal memuat pratinjau ujian.',
+        500,
+        'GET /api/cbt/exams/[examId]/preview'
+      )
+    );
   }
 }

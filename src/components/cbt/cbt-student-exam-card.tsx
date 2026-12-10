@@ -155,9 +155,11 @@ export function CbtStudentExamCard({
               </h3>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-200 border border-amber-300/30">
-            <School className="h-3 w-3" />
-            {card.academic_year_name} · {semesterText}
+          <span className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-200 border border-amber-300/30">
+            <School className="h-3 w-3 shrink-0" />
+            <span className="truncate">
+              {card.academic_year_name} · {semesterText}
+            </span>
           </span>
         </div>
       </div>
@@ -206,7 +208,7 @@ export function CbtStudentExamCard({
             </p>
             <div className="mt-1.5 flex items-start gap-2 text-xs text-slate-700">
               <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
-              <div className="space-y-0.5">
+              <div className="min-w-0 space-y-0.5 break-words">
                 <p>
                   Ruang Ujian:{' '}
                   <span className="font-bold text-slate-900">

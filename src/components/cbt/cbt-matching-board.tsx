@@ -750,7 +750,8 @@ export function CbtMatchingBoard({
                     dangerouslySetInnerHTML={{
                       __html: prepareRichTextHtmlForRender(
                         pairedChoice.html || pairedChoice.label,
-                        'inline'
+                        'inline',
+                        { proxyExternalMedia: true }
                       ),
                     }}
                   />

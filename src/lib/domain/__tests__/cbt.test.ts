@@ -69,6 +69,30 @@ import {
   isValidUuid,
 } from '../../cbt/dashboard-helpers';
 import {
+  canStudentOpenExamAction,
+  computeStudentExamCounts,
+  filterStudentExams,
+  formatStudentExamWindow,
+  formatStudentHeaderSubtitle,
+  getCbtStudentStatusMeta,
+  resolveCbtDashboardErrorMessage,
+  resolveEffectiveStudentExamStatus,
+  shouldRequireMobileLandscapeGate,
+  validateExamPinInput,
+  type CbtStudentExamItem,
+} from '../../cbt/student-dashboard-helpers';
+import {
+  buildSafeAttemptResultHref,
+  classifyStudentGrade,
+  computeStudentGradesSummary,
+  extractFinishedStudentExams,
+  filterAndSortStudentGrades,
+  formatStudentScore,
+  formatSubmittedTimestamp,
+  isEssayGradingPending,
+  paginateGradeItems,
+} from '../../cbt/student-grades-helpers';
+import {
   computeParticipantStats,
   pruneSelectedStudentIds,
   validateParticipantUpsertInput,
@@ -151,6 +175,42 @@ import {
   sanitizeLogsSearchQuery,
   validateCbtConfigFormInput,
 } from '../../cbt/pengaturan-helpers';
+import {
+  buildExamLoginRedirectUrl,
+  computeExamProgress,
+  filterNavigatorIndices,
+  formatTimer,
+  getPartialAnswerIssue,
+  getQuestionPgkIssue,
+  getShortEssaysInScope,
+  isQuestionAnswered,
+  isValidCanvasDataUrl,
+  readOfflineQueue,
+  resolveAttemptApiError,
+  shouldDropOfflineQueueItem,
+  shouldTriggerFiveMinuteWarning,
+  writeOfflineQueue,
+  type ExamQuestion,
+} from '../../cbt/exam-runner-helpers';
+import {
+  buildResultLoginRedirectUrl,
+  computeResultItemsSummary,
+  filterResultItems,
+  formatReviewKeyPlain,
+  formatStudentAnswerPlain,
+  getResultOutcomeBadge,
+  orderQuestionsForAttempt,
+  paginateResultItems,
+  resolveStudentResultApiError,
+  type StudentResultItem,
+} from '../../cbt/student-result-helpers';
+import {
+  buildPreviewBackHref,
+  buildPreviewPortalLoginRedirectUrl,
+  computePreviewSimulationSummary,
+  resolvePreviewApiError,
+  type PreviewQuestion,
+} from '../../cbt/exam-preview-helpers';
 
 test('parseBatchQuestionsText parses all 6 question types and reports invalid blocks', () => {
   const input = `[PG]
@@ -2446,4 +2506,936 @@ test('CBT QR login HMAC tokens bind to passwordHash & term, remain compact, auto
       process.env.CBT_SESSION_SECRET = prevSecret;
     }
   }
+});
+
+test('CBT student dashboard helpers enforce status transitions, action guards, PIN validation, filtering, and safe formatting', () => {
+  const sampleExams: CbtStudentExamItem[] = [
+    {
+      id: 'ex-1',
+      title: 'UTS Matematika Wajib',
+      category: 'PTS_STS',
+      status: 'ACTIVE',
+      subject_name: 'Matematika',
+      start_at: '2026-10-10T08:00:00.000Z',
+      end_at: '2026-10-10T10:00:00.000Z',
+      duration_minutes: 90,
+      timing_mode: 'GLOBAL',
+      require_landscape: true,
+      schedule: { id: 'sch-1', name: 'PTS Ganjil 2026', category: 'PTS_STS' },
+      passing_grade: 75,
+      require_pin: true,
+      student_status: 'BELUM_DIMULAI',
+      can_view_result: true,
+      attempt: null,
+    },
+    {
+      id: 'ex-2',
+      title: 'Kuis Bahasa Indonesia',
+      category: 'KUIS_HARIAN',
+      status: 'ACTIVE',
+      subject_name: 'Bahasa Indonesia',
+      start_at: '2026-10-10T07:00:00.000Z',
+      end_at: '2026-10-10T12:00:00.000Z',
+      duration_minutes: 45,
+      timing_mode: 'PER_TYPE',
+      require_landscape: false,
+      schedule: null,
+      passing_grade: 78,
+      require_pin: false,
+      student_status: 'SEDANG',
+      can_view_result: false,
+      attempt: {
+        id: 'att-2',
+        status: 'IN_PROGRESS',
+        final_score: null,
+      },
+    },
+    {
+      id: 'ex-3',
+      title: 'PAS Fisika',
+      category: 'PAS_SAS',
+      status: 'CLOSED',
+      subject_name: 'Fisika',
+      start_at: '2026-10-08T08:00:00.000Z',
+      end_at: '2026-10-09T10:00:00.000Z',
+      duration_minutes: 120,
+      timing_mode: 'GLOBAL',
+      require_landscape: false,
+      schedule: { id: 'sch-2', name: 'PAS Ganjil 2026', category: 'PAS_SAS' },
+      passing_grade: 75,
+      require_pin: false,
+      student_status: 'SELESAI',
+      can_view_result: true,
+      attempt: {
+        id: 'att-3',
+        status: 'GRADED',
+        final_score: 92,
+      },
+    },
+  ];
+
+  // Time-based effective status resolution
+  assert.equal(
+    resolveEffectiveStudentExamStatus(
+      sampleExams[0],
+      new Date('2026-10-10T07:30:00.000Z').getTime()
+    ),
+    'BELUM_DIMULAI'
+  );
+  assert.equal(
+    resolveEffectiveStudentExamStatus(
+      sampleExams[0],
+      new Date('2026-10-10T08:30:00.000Z').getTime()
+    ),
+    'AKTIF'
+  );
+  assert.equal(
+    resolveEffectiveStudentExamStatus(
+      sampleExams[0],
+      new Date('2026-10-10T10:05:00.000Z').getTime()
+    ),
+    'BERAKHIR'
+  );
+  // Active attempt status must stay preserved regardless of clock
+  assert.equal(
+    resolveEffectiveStudentExamStatus(
+      sampleExams[1],
+      new Date('2026-10-10T15:00:00.000Z').getTime()
+    ),
+    'SEDANG'
+  );
+  assert.equal(
+    resolveEffectiveStudentExamStatus(
+      sampleExams[2],
+      new Date('2026-10-10T15:00:00.000Z').getTime()
+    ),
+    'SELESAI'
+  );
+
+  // Action allowlist guard
+  assert.equal(canStudentOpenExamAction('AKTIF', false), 'START');
+  assert.equal(canStudentOpenExamAction('SEDANG', true), 'RESUME');
+  assert.equal(canStudentOpenExamAction('SELESAI', true), 'RESULT');
+  assert.equal(canStudentOpenExamAction('SELESAI', false), 'NONE');
+  assert.equal(canStudentOpenExamAction('BELUM_DIMULAI', false), 'NONE');
+  assert.equal(canStudentOpenExamAction('BERAKHIR', false), 'NONE');
+  assert.equal(canStudentOpenExamAction('DISKUALIFIKASI', true), 'NONE');
+
+  // Mobile landscape gate check
+  assert.equal(
+    shouldRequireMobileLandscapeGate({
+      requireLandscape: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    true
+  );
+  assert.equal(
+    shouldRequireMobileLandscapeGate({
+      requireLandscape: true,
+      viewportWidth: 844,
+      viewportHeight: 390,
+    }),
+    false
+  );
+  assert.equal(
+    shouldRequireMobileLandscapeGate({
+      requireLandscape: false,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    false
+  );
+
+  // PIN validation
+  assert.deepEqual(validateExamPinInput(' ab12 '), {
+    valid: true,
+    normalizedPin: 'AB12',
+    error: null,
+  });
+  assert.equal(validateExamPinInput('   ').valid, false);
+  assert.equal(validateExamPinInput('12\u00003').valid, false);
+  assert.equal(validateExamPinInput('A'.repeat(40)).valid, false);
+
+  // Counts & filtering
+  const counts = computeStudentExamCounts(sampleExams);
+  assert.equal(counts.ALL, 3);
+  assert.equal(counts.BELUM_DIMULAI, 1);
+  assert.equal(counts.SEDANG, 1);
+  assert.equal(counts.SELESAI, 1);
+  assert.equal(counts.BERAKHIR, 0);
+
+  assert.equal(filterStudentExams(sampleExams, 'ALL', '').length, 3);
+  assert.equal(filterStudentExams(sampleExams, 'SEDANG', '').length, 1);
+  assert.equal(filterStudentExams(sampleExams, 'ALL', 'matematika')[0]?.id, 'ex-1');
+  assert.equal(filterStudentExams(sampleExams, 'ALL', 'pas ganjil')[0]?.id, 'ex-3');
+  assert.equal(filterStudentExams(sampleExams, 'AKTIF', 'matematika').length, 0);
+
+  // Formatting & metadata helpers
+  const sameDay = formatStudentExamWindow(
+    '2026-10-10T01:00:00.000Z',
+    '2026-10-10T03:00:00.000Z'
+  );
+  assert.ok(sameDay.includes('–'));
+  const multiDay = formatStudentExamWindow(
+    '2026-10-08T01:00:00.000Z',
+    '2026-10-09T03:00:00.000Z'
+  );
+  assert.ok(multiDay.includes('08') && multiDay.includes('09'));
+  assert.equal(formatStudentExamWindow('invalid', '2026-10-09T03:00:00.000Z'), 'Jadwal tidak valid');
+
+  assert.equal(
+    formatStudentHeaderSubtitle('XII IPA 1', '123456', '001'),
+    'XII IPA 1 · No. 001 · 123456'
+  );
+  assert.equal(formatStudentHeaderSubtitle(null, null, null), 'Peserta Ujian CBT');
+  assert.equal(getCbtStudentStatusMeta('UNKNOWN').label, 'Tidak Diketahui');
+  assert.ok(resolveCbtDashboardErrorMessage(401, null).includes('berakhir'));
+  assert.equal(
+    resolveCbtDashboardErrorMessage(403, { error: 'PIN salah' }),
+    'PIN salah'
+  );
+
+  // Public student sanitization check
+  const pub = toPublicCbtStudent({
+    accountId: 'acc-1',
+    studentId: 'stu-1',
+    username: 'u1',
+    participantNumber: '001',
+    sessionToken: 'super-secret-token',
+    fullName: 'Siswa Uji',
+    nis: '100',
+    nisn: '200',
+    classroomId: 'cls-1',
+    classroomName: 'XI A',
+    gradeLevel: '11',
+    hasAvatar: false,
+    avatarUrl: null,
+  });
+  assert.equal('sessionToken' in pub, false);
+  assert.equal(pub.fullName, 'Siswa Uji');
+});
+
+test('CBT student grades helpers classify scores, summarize KPIs, filter/sort, paginate, and validate detail links', () => {
+  const validUuid1 = '11111111-1111-4111-8111-111111111111';
+  const validUuid2 = '22222222-2222-4222-8222-222222222222';
+  const validUuid3 = '33333333-3333-4333-8333-333333333333';
+  const validUuid4 = '44444444-4444-4444-8444-444444444444';
+
+  const allExams: CbtStudentExamItem[] = [
+    {
+      id: 'g-1',
+      title: 'PAS Matematika',
+      category: 'PAS_SAS',
+      subject_name: 'Matematika',
+      start_at: '2026-10-01T08:00:00.000Z',
+      end_at: '2026-10-01T10:00:00.000Z',
+      duration_minutes: 90,
+      schedule: { id: 's-1', name: 'PAS Ganjil', category: 'PAS_SAS' },
+      passing_grade: 75,
+      require_pin: false,
+      student_status: 'SELESAI',
+      can_view_result: true,
+      attempt: {
+        id: validUuid1,
+        status: 'GRADED',
+        final_score: 88.5,
+        submitted_at: '2026-10-01T09:15:00.000Z',
+        essay_graded_at: '2026-10-01T12:00:00.000Z',
+      },
+    },
+    {
+      id: 'g-2',
+      title: 'Kuis Biologi',
+      category: 'KUIS_HARIAN',
+      subject_name: 'Biologi',
+      start_at: '2026-10-02T08:00:00.000Z',
+      end_at: '2026-10-02T09:00:00.000Z',
+      duration_minutes: 45,
+      schedule: null,
+      passing_grade: 75,
+      require_pin: false,
+      student_status: 'SELESAI',
+      can_view_result: true,
+      attempt: {
+        id: validUuid2,
+        status: 'SUBMITTED',
+        final_score: 64,
+        submitted_at: '2026-10-02T08:40:00.000Z',
+        essay_graded_at: null,
+      },
+    },
+    {
+      id: 'g-3',
+      title: 'UH Sejarah',
+      category: 'PH',
+      subject_name: 'Sejarah',
+      start_at: '2026-10-03T08:00:00.000Z',
+      end_at: '2026-10-03T09:00:00.000Z',
+      duration_minutes: 60,
+      schedule: null,
+      passing_grade: 70,
+      require_pin: false,
+      student_status: 'SELESAI',
+      can_view_result: true,
+      attempt: {
+        id: validUuid3,
+        status: 'SUBMITTED',
+        final_score: null,
+        submitted_at: '2026-10-03T08:50:00.000Z',
+        essay_graded_at: null,
+      },
+    },
+    {
+      id: 'g-4',
+      title: 'Tryout Bahasa Inggris',
+      category: 'TRYOUT',
+      subject_name: 'Bahasa Inggris',
+      start_at: '2026-10-04T08:00:00.000Z',
+      end_at: '2026-10-04T10:00:00.000Z',
+      duration_minutes: 90,
+      schedule: null,
+      passing_grade: 75,
+      require_pin: false,
+      student_status: 'SELESAI',
+      can_view_result: false,
+      attempt: {
+        id: validUuid4,
+        status: 'GRADED',
+        final_score: null,
+        submitted_at: '2026-10-04T09:30:00.000Z',
+      },
+    },
+    {
+      id: 'g-5',
+      title: 'Ujian Aktif Belum Selesai',
+      category: 'PH',
+      subject_name: 'Kimia',
+      start_at: '2026-10-05T08:00:00.000Z',
+      end_at: '2026-10-05T09:00:00.000Z',
+      duration_minutes: 60,
+      schedule: null,
+      passing_grade: 75,
+      require_pin: false,
+      student_status: 'AKTIF',
+      can_view_result: true,
+      attempt: null,
+    },
+  ];
+
+  const finished = extractFinishedStudentExams(allExams);
+  assert.equal(finished.length, 4);
+
+  assert.equal(classifyStudentGrade(finished[0]), 'TUNTAS');
+  assert.equal(classifyStudentGrade(finished[1]), 'BELUM_TUNTAS');
+  assert.equal(classifyStudentGrade(finished[2]), 'MENUNGGU');
+  assert.equal(classifyStudentGrade(finished[3]), 'DISEMBUNYIKAN');
+  assert.equal(
+    classifyStudentGrade({
+      can_view_result: true,
+      passing_grade: 75,
+      attempt: { id: validUuid1, status: 'GRADED', final_score: Number.NaN },
+    }),
+    'MENUNGGU'
+  );
+
+  assert.equal(isEssayGradingPending(finished[0]), false);
+  assert.equal(isEssayGradingPending(finished[1]), true);
+  assert.equal(isEssayGradingPending(finished[3]), false);
+
+  assert.equal(formatStudentScore(88.5), '88.5');
+  assert.equal(formatStudentScore(90), '90');
+  assert.equal(formatStudentScore(null), '-');
+  assert.equal(formatSubmittedTimestamp(null), 'Waktu kumpul belum tercatat');
+  assert.equal(formatSubmittedTimestamp('invalid-date'), 'Waktu kumpul tidak valid');
+  assert.ok(formatSubmittedTimestamp('2026-10-01T09:15:00.000Z').includes('2026'));
+
+  const summary = computeStudentGradesSummary(finished);
+  assert.equal(summary.total, 4);
+  assert.equal(summary.tuntas, 1);
+  assert.equal(summary.belumTuntas, 1);
+  assert.equal(summary.menunggu, 1);
+  assert.equal(summary.disembunyikan, 1);
+  assert.equal(summary.visibleScoreCount, 2);
+  assert.equal(summary.averageScore, 76.3);
+  assert.equal(summary.highestScore, 88.5);
+
+  // Filter & sort modes
+  assert.equal(
+    filterAndSortStudentGrades(finished, {
+      filter: 'TUNTAS',
+      searchQuery: '',
+      sort: 'TERBARU',
+    }).length,
+    1
+  );
+  assert.equal(
+    filterAndSortStudentGrades(finished, {
+      filter: 'ALL',
+      searchQuery: 'pas ganjil',
+      sort: 'TERBARU',
+    })[0]?.id,
+    'g-1'
+  );
+  assert.deepEqual(
+    filterAndSortStudentGrades(finished, {
+      filter: 'ALL',
+      searchQuery: '',
+      sort: 'NILAI_TERTINGGI',
+    }).map((e) => e.id),
+    ['g-1', 'g-2', 'g-4', 'g-3']
+  );
+  assert.deepEqual(
+    filterAndSortStudentGrades(finished, {
+      filter: 'ALL',
+      searchQuery: '',
+      sort: 'NILAI_TERENDAH',
+    }).map((e) => e.id),
+    ['g-2', 'g-1', 'g-4', 'g-3']
+  );
+  assert.deepEqual(
+    filterAndSortStudentGrades(finished, {
+      filter: 'ALL',
+      searchQuery: '',
+      sort: 'JUDUL',
+    }).map((e) => e.id),
+    ['g-2', 'g-1', 'g-4', 'g-3']
+  );
+
+  // Pagination & safe detail href
+  const page1 = paginateGradeItems([1, 2, 3, 4, 5], 1, 2);
+  assert.deepEqual(page1, { items: [1, 2], currentPage: 1, totalPages: 3, totalItems: 5 });
+  const clamped = paginateGradeItems([1, 2, 3, 4, 5], 99, 2);
+  assert.deepEqual(clamped, { items: [5], currentPage: 3, totalPages: 3, totalItems: 5 });
+
+  assert.equal(buildSafeAttemptResultHref(validUuid1), `/cbt/hasil/${validUuid1}`);
+  assert.equal(buildSafeAttemptResultHref('../evil'), null);
+  assert.equal(buildSafeAttemptResultHref(null), null);
+});
+
+test('CBT exam runner helpers enforce safe redirects, queue retention, canvas validation, timers, and progress/filter integrity', () => {
+  const examUuid = '550e8400-e29b-41d4-a716-446655440000';
+
+  // Safe login redirect URLs (anti open-redirect)
+  assert.equal(
+    buildExamLoginRedirectUrl(`/cbt/ujian/${examUuid}`, true),
+    `/cbt/login?reason=expired&next=%2Fcbt%2Fujian%2F${examUuid}`
+  );
+  assert.equal(
+    buildExamLoginRedirectUrl(`/cbt/ujian/${examUuid}`, false),
+    `/cbt/login?next=%2Fcbt%2Fujian%2F${examUuid}`
+  );
+  assert.equal(
+    buildExamLoginRedirectUrl('https://evil.example.com', true),
+    '/cbt/login?reason=expired&next=%2Fcbt'
+  );
+  assert.equal(
+    buildExamLoginRedirectUrl('//evil.example.com', false),
+    '/cbt/login?next=%2Fcbt'
+  );
+
+  // formatTimer & 5-minute warning logic
+  assert.equal(formatTimer(0), '00:00');
+  assert.equal(formatTimer(-5), '00:00');
+  assert.equal(formatTimer(Number.NaN), '00:00');
+  assert.equal(formatTimer(3661), '01:01:01');
+
+  // Short 5-minute exam must NOT trigger 5-min warning
+  assert.equal(
+    shouldTriggerFiveMinuteWarning({
+      effectiveRemainingSec: 250,
+      timingMode: 'GLOBAL',
+      examDurationMinutes: 5,
+      alreadyWarned5m: false,
+    }),
+    false
+  );
+  // 60-minute exam triggers at 300s..61s
+  assert.equal(
+    shouldTriggerFiveMinuteWarning({
+      effectiveRemainingSec: 250,
+      timingMode: 'GLOBAL',
+      examDurationMinutes: 60,
+      alreadyWarned5m: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldTriggerFiveMinuteWarning({
+      effectiveRemainingSec: 250,
+      timingMode: 'PER_TYPE',
+      activeSectionBaseSec: 180,
+      examDurationMinutes: 60,
+      alreadyWarned5m: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldTriggerFiveMinuteWarning({
+      effectiveRemainingSec: 250,
+      timingMode: 'PER_TYPE',
+      activeSectionBaseSec: 900,
+      examDurationMinutes: 60,
+      alreadyWarned5m: false,
+    }),
+    true
+  );
+
+  // Offline queue storage resilience
+  const memMap = new Map<string, string>();
+  const mockStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+    getItem: (k) => memMap.get(k) ?? null,
+    setItem: (k, v) => {
+      memMap.set(k, v);
+    },
+    removeItem: (k) => {
+      memMap.delete(k);
+    },
+  };
+  memMap.set('simms_cbt_offline_queue_att-1', '{corrupt-json');
+  assert.deepEqual(readOfflineQueue('att-1', mockStorage), {});
+  writeOfflineQueue(
+    'att-1',
+    {
+      q1: {
+        answer_json: { selectedOptionId: 'a' },
+        is_flagged: false,
+        essay_canvas_url: null,
+        client_answered_at: '2026-10-10T08:00:00.000Z',
+      },
+    },
+    mockStorage
+  );
+  assert.equal(Object.keys(readOfflineQueue('att-1', mockStorage)).length, 1);
+  writeOfflineQueue('att-1', {}, mockStorage);
+  assert.equal(memMap.has('simms_cbt_offline_queue_att-1'), false);
+
+  // Offline queue drop vs retain decisions
+  assert.equal(shouldDropOfflineQueueItem(200, { ok: true }), true);
+  assert.equal(shouldDropOfflineQueueItem(200, { ok: false, status: 'LOCKED' }), false);
+  assert.equal(shouldDropOfflineQueueItem(400, { ok: false }), true);
+  assert.equal(shouldDropOfflineQueueItem(404, { ok: false }), true);
+  assert.equal(shouldDropOfflineQueueItem(409, { ok: false }), true);
+  assert.equal(shouldDropOfflineQueueItem(401, { error: 'expired' }), false);
+  assert.equal(shouldDropOfflineQueueItem(403, { error: 'locked' }), false);
+  assert.equal(shouldDropOfflineQueueItem(429, { error: 'rate limit' }), false);
+  assert.equal(shouldDropOfflineQueueItem(500, { error: 'db err' }), false);
+
+  // Attempt API error resolution
+  assert.equal(resolveAttemptApiError(401, null).kind, 'UNAUTHORIZED');
+  assert.equal(resolveAttemptApiError(403, { disqualified: true }).kind, 'DISQUALIFIED');
+  assert.equal(resolveAttemptApiError(200, { status: 'LOCKED' }).kind, 'LOCKED');
+  assert.equal(
+    resolveAttemptApiError(409, { submitted: true, attemptId: 'att-9' }).kind,
+    'SUBMITTED'
+  );
+  assert.equal(resolveAttemptApiError(503, null).kind, 'RETRYABLE');
+
+  // Canvas data URL validation
+  assert.equal(isValidCanvasDataUrl(null), true);
+  assert.equal(isValidCanvasDataUrl('data:image/png;base64,iVBORw0KGgo='), true);
+  assert.equal(isValidCanvasDataUrl('/api/cbt/media/proxy?key=cbt-images%2Fabc.png'), true);
+  assert.equal(isValidCanvasDataUrl('javascript:alert(1)'), false);
+  assert.equal(isValidCanvasDataUrl('https://evil.example.com/a.png'), false);
+  assert.equal(isValidCanvasDataUrl('data:text/html;base64,PHNjcmlwdD4='), false);
+
+  // Question answer / validation / progress / navigator filtering
+  const qs: ExamQuestion[] = [
+    {
+      id: 'q-pg',
+      question_type: 'PG',
+      order_no: 1,
+      content_html: '<p>PG</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+      ],
+      essay_min_chars: 0,
+      weight: 1,
+    },
+    {
+      id: 'q-pgk',
+      question_type: 'PG_KOMPLEKS',
+      order_no: 2,
+      content_html: '<p>PGK</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+        { id: 'c', text: 'C' },
+      ],
+      essay_min_chars: 0,
+      weight: 1,
+    },
+    {
+      id: 'q-bs',
+      question_type: 'BENAR_SALAH',
+      order_no: 3,
+      content_html: '<p>BS</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: [
+        { id: 's1', text: 'S1' },
+        { id: 's2', text: 'S2' },
+      ],
+      essay_min_chars: 0,
+      weight: 1,
+    },
+    {
+      id: 'q-essay',
+      question_type: 'ESAI',
+      order_no: 4,
+      content_html: '<p>Esai</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: null,
+      essay_min_chars: 20,
+      weight: 5,
+    },
+  ];
+  const ansMap: Record<string, Record<string, unknown>> = {
+    'q-pg': { selectedOptionId: 'a' },
+    'q-pgk': { selectedOptionIds: ['a'] },
+    'q-bs': { statements: { s1: true } },
+    'q-essay': { text: 'Singkat' },
+  };
+  // Include an extraneous stale flag key to ensure progress ignores non-exam question IDs
+  const flagMap: Record<string, boolean> = { 'q-pgk': true, 'stale-id': true };
+  const canvasMap: Record<string, string> = {};
+
+  assert.equal(isQuestionAnswered(qs[0], ansMap, canvasMap), true);
+  assert.equal(isQuestionAnswered(qs[3], ansMap, canvasMap), true);
+  assert.ok(getQuestionPgkIssue(qs[1], ansMap));
+  assert.ok(getPartialAnswerIssue(qs[2], ansMap));
+  assert.equal(
+    getShortEssaysInScope(
+      qs.map((q, idx) => ({ q, idx, no: idx + 1 })),
+      ansMap,
+      canvasMap
+    ).length,
+    1
+  );
+
+  const progress = computeExamProgress(qs, ansMap, flagMap, canvasMap);
+  assert.deepEqual(progress, {
+    total: 4,
+    answered: 4,
+    unanswered: 0,
+    flagged: 1,
+    percent: 100,
+  });
+
+  const indexed = qs.map((q, idx) => ({ q, idx }));
+  assert.equal(filterNavigatorIndices(indexed, 'ALL', ansMap, flagMap, canvasMap).length, 4);
+  assert.equal(
+    filterNavigatorIndices(indexed, 'UNANSWERED', ansMap, flagMap, canvasMap).length,
+    0
+  );
+  assert.deepEqual(
+    filterNavigatorIndices(indexed, 'FLAGGED', ansMap, flagMap, canvasMap).map((x) => x.q.id),
+    ['q-pgk']
+  );
+});
+
+test('CBT student result helpers enforce safe redirects, API error mapping, attempt ordering, plain formatters, outcome badges, filtering, and pagination', () => {
+  const validAttemptUuid = '550e8400-e29b-41d4-a716-446655440123';
+  const validExamUuid = '660e8400-e29b-41d4-a716-446655440456';
+
+  // Safe login redirect URLs
+  assert.equal(
+    buildResultLoginRedirectUrl(validAttemptUuid, true),
+    `/cbt/login?reason=expired&next=%2Fcbt%2Fhasil%2F${validAttemptUuid}`
+  );
+  assert.equal(
+    buildResultLoginRedirectUrl(validAttemptUuid, false),
+    `/cbt/login?next=%2Fcbt%2Fhasil%2F${validAttemptUuid}`
+  );
+  assert.equal(
+    buildResultLoginRedirectUrl('../evil', true),
+    '/cbt/login?reason=expired&next=%2Fcbt'
+  );
+  assert.equal(buildResultLoginRedirectUrl(null, false), '/cbt/login?next=%2Fcbt');
+
+  // API error classification
+  assert.equal(resolveStudentResultApiError(401, null).kind, 'UNAUTHORIZED');
+  assert.deepEqual(
+    resolveStudentResultApiError(409, {
+      code: 'ATTEMPT_IN_PROGRESS',
+      examId: validExamUuid,
+      error: 'Masih berlangsung',
+    }),
+    { kind: 'IN_PROGRESS', message: 'Masih berlangsung', examId: validExamUuid }
+  );
+  assert.equal(
+    resolveStudentResultApiError(409, {
+      code: 'ATTEMPT_IN_PROGRESS',
+      examId: 'not-a-uuid',
+    }).examId,
+    null
+  );
+  assert.equal(
+    resolveStudentResultApiError(403, { code: 'ATTEMPT_LOCKED', examId: validExamUuid }).kind,
+    'LOCKED'
+  );
+  assert.equal(
+    resolveStudentResultApiError(403, { code: 'ATTEMPT_DISQUALIFIED' }).kind,
+    'DISQUALIFIED'
+  );
+  assert.equal(resolveStudentResultApiError(400, null).kind, 'INVALID_ID');
+  assert.equal(resolveStudentResultApiError(404, null).kind, 'NOT_FOUND');
+  assert.equal(resolveStudentResultApiError(503, null).kind, 'RETRYABLE');
+
+  // Attempt question ordering
+  const rawQuestions = [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }, { id: 'q4' }];
+  assert.deepEqual(
+    orderQuestionsForAttempt(rawQuestions, ['q3', 'q1', 'missing-id']).map((q) => q.id),
+    ['q3', 'q1', 'q2', 'q4']
+  );
+  assert.deepEqual(
+    orderQuestionsForAttempt(rawQuestions, null).map((q) => q.id),
+    ['q1', 'q2', 'q3', 'q4']
+  );
+
+  // Plain-text formatters preserve math < and > without HTML stripping bugs
+  assert.equal(formatReviewKeyPlain('PG', { correctOptionId: 'B' }), 'Opsi B');
+  assert.equal(
+    formatReviewKeyPlain('PG_KOMPLEKS', { correctOptionIds: ['A', 'C'] }),
+    'Opsi A, C'
+  );
+  assert.equal(
+    formatReviewKeyPlain('BENAR_SALAH', { statements: { p1: true, p2: false } }),
+    'p1: Benar · p2: Salah'
+  );
+  assert.equal(
+    formatReviewKeyPlain('MENJODOHKAN', { pairs: { L1: '<p>2 &lt; 5</p>' } }),
+    'L1 → 2 < 5'
+  );
+  assert.equal(
+    formatReviewKeyPlain('ISIAN_SINGKAT', { acceptedAnswers: ['x < 5', 'x > 1'] }),
+    'x < 5 / x > 1'
+  );
+  assert.equal(
+    formatReviewKeyPlain('ISIAN_SINGKAT', {
+      blanks: [{ label: 'Kolom 1', acceptedAnswers: ['42'] }],
+    }),
+    'Kolom 1: 42'
+  );
+  assert.equal(formatReviewKeyPlain('ESAI', null), '-');
+  assert.equal(formatReviewKeyPlain('PG', {}), '-');
+
+  assert.equal(formatStudentAnswerPlain('PG', { selectedOptionId: 'C' }), 'Opsi C');
+  assert.equal(
+    formatStudentAnswerPlain('ISIAN_SINGKAT', { text: 'x < 5' }),
+    'x < 5'
+  );
+  assert.equal(
+    formatStudentAnswerPlain('ISIAN_SINGKAT', { blanks: { b1: '7', b2: '' } }),
+    'Isian 1 (b1): 7 | Isian 2 (b2): (Kosong)'
+  );
+  assert.equal(formatStudentAnswerPlain('ESAI', null), 'Tidak dijawab');
+
+  // Outcome badge (distinguishes essay_pending from Belum Tuntas)
+  assert.equal(
+    getResultOutcomeBadge({ final_score: 40, essay_pending: true }, 75).kind,
+    'SEMENTARA'
+  );
+  assert.equal(
+    getResultOutcomeBadge({ final_score: 80, essay_pending: false }, 75).kind,
+    'TUNTAS'
+  );
+  assert.equal(
+    getResultOutcomeBadge({ final_score: 60, essay_pending: false }, 75).kind,
+    'BELUM_TUNTAS'
+  );
+
+  // Summary, filter & pagination
+  const items: StudentResultItem[] = [
+    {
+      no: 1,
+      question_id: 'q1',
+      question_type: 'PG',
+      content_html: '<p>Hitung luas persegi panjang</p>',
+      weight: 1,
+      is_correct: true,
+      score_awarded: 1,
+      grader_note: null,
+    },
+    {
+      no: 2,
+      question_id: 'q2',
+      question_type: 'ISIAN_SINGKAT',
+      content_html: '<p>Nilai x yang memenuhi pertidaksamaan</p>',
+      weight: 2,
+      is_correct: false,
+      score_awarded: 0,
+      grader_note: 'Periksa tanda negatif',
+    },
+    {
+      no: 3,
+      question_id: 'q3',
+      question_type: 'ESAI',
+      content_html: '<p>Jelaskan proses fotosintesis</p>',
+      weight: 5,
+      is_correct: null,
+      score_awarded: 0,
+      grader_note: null,
+    },
+  ];
+
+  const summary = computeResultItemsSummary(items);
+  assert.deepEqual(summary, {
+    total: 3,
+    correct: 1,
+    wrong: 1,
+    pending: 1,
+    totalWeight: 8,
+    totalAwarded: 1,
+    availableTypes: ['PG', 'ISIAN_SINGKAT', 'ESAI'],
+  });
+
+  assert.deepEqual(
+    filterResultItems(items, {
+      statusFilter: 'WRONG',
+      typeFilter: 'ALL',
+      searchQuery: '',
+    }).map((x) => x.question_id),
+    ['q2']
+  );
+  assert.deepEqual(
+    filterResultItems(items, {
+      statusFilter: 'ALL',
+      typeFilter: 'ESAI',
+      searchQuery: 'fotosintesis',
+    }).map((x) => x.question_id),
+    ['q3']
+  );
+  assert.deepEqual(
+    filterResultItems(items, {
+      statusFilter: 'ALL',
+      typeFilter: 'ALL',
+      searchQuery: 'tanda negatif',
+    }).map((x) => x.question_id),
+    ['q2']
+  );
+  assert.deepEqual(
+    filterResultItems(items, {
+      statusFilter: 'ALL',
+      typeFilter: 'ALL',
+      searchQuery: '#1',
+    }).map((x) => x.question_id),
+    ['q1']
+  );
+
+  const paged = paginateResultItems(items, 99, 2);
+  assert.equal(paged.currentPage, 2);
+  assert.equal(paged.totalPages, 2);
+  assert.equal(paged.startIndex, 3);
+  assert.equal(paged.endIndex, 3);
+  assert.deepEqual(
+    paged.items.map((x) => x.question_id),
+    ['q3']
+  );
+});
+
+test('CBT exam preview helpers enforce safe portal login redirects, API error mapping, and local simulation grading with diagnostics', () => {
+  const validExamUuid = '550e8400-e29b-41d4-a716-446655440999';
+
+  assert.equal(
+    buildPreviewPortalLoginRedirectUrl(validExamUuid),
+    `/login?next=%2Fcbt%2Fpreview%2F${validExamUuid}`
+  );
+  assert.equal(
+    buildPreviewPortalLoginRedirectUrl('../evil'),
+    '/login?next=%2Fportal%2Fcbt%2Fbank-soal'
+  );
+  assert.equal(
+    buildPreviewBackHref(validExamUuid),
+    `/portal/cbt/bank-soal?exam_id=${validExamUuid}`
+  );
+  assert.equal(buildPreviewBackHref(null), '/portal/cbt/bank-soal');
+
+  assert.equal(resolvePreviewApiError(401, null).kind, 'UNAUTHORIZED');
+  assert.equal(resolvePreviewApiError(403, { error: 'Ditolak' }).kind, 'FORBIDDEN');
+  assert.equal(resolvePreviewApiError(404, null).kind, 'NOT_FOUND');
+  assert.equal(resolvePreviewApiError(400, null).kind, 'INVALID_ID');
+  assert.equal(resolvePreviewApiError(503, null).kind, 'RETRYABLE');
+
+  const previewQuestions: PreviewQuestion[] = [
+    {
+      id: 'pq-1',
+      question_type: 'PG',
+      order_no: 1,
+      content_html: '<p>2 + 2 = ?</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: [
+        { id: 'A', text: '3' },
+        { id: 'B', text: '4' },
+      ],
+      answer_key_json: { correctOptionId: 'B' },
+      essay_rubric: null,
+      essay_min_chars: 0,
+      weight: 2,
+    },
+    {
+      id: 'pq-2',
+      question_type: 'PG_KOMPLEKS',
+      order_no: 2,
+      content_html: '<p>Pilih bilangan prima</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: [
+        { id: 'A', text: '2' },
+        { id: 'B', text: '3' },
+        { id: 'C', text: '4' },
+      ],
+      answer_key_json: { correctOptionIds: ['A', 'B'] },
+      essay_rubric: null,
+      essay_min_chars: 0,
+      weight: 2,
+    },
+    {
+      id: 'pq-3',
+      question_type: 'ESAI',
+      order_no: 3,
+      content_html: '<p>Jelaskan</p>',
+      media_url: null,
+      audio_url: null,
+      options_json: null,
+      answer_key_json: {},
+      essay_rubric: '<p>Rubrik</p>',
+      essay_min_chars: 10,
+      weight: 4,
+    },
+  ];
+
+  const simSummary = computePreviewSimulationSummary(
+    previewQuestions,
+    {
+      'pq-1': { selectedOptionId: 'B' },
+      'pq-2': { selectedOptionIds: ['A'] }, // invalid: only 1 option
+      'pq-3': { text: 'asdf' }, // invalid: placeholder/gibberish text
+    },
+    { 'pq-1': true, 'stale-key': true },
+    {},
+    'Matematika'
+  );
+
+  assert.equal(simSummary.correctObjCount, 1);
+  assert.equal(simSummary.totalObjCount, 2);
+  assert.equal(simSummary.essayCount, 1);
+  assert.equal(simSummary.earnedWeight, 3);
+  assert.equal(simSummary.totalObjWeight, 4);
+  assert.equal(simSummary.totalAllWeight, 8);
+  assert.equal(simSummary.scaledScore, 37.5);
+  assert.equal(simSummary.answeredCount, 3);
+  assert.equal(simSummary.unansweredCount, 0);
+  assert.equal(simSummary.flaggedCount, 1);
+  assert.equal(simSummary.invalidPgkItems.length, 1);
+  assert.equal(simSummary.invalidPgkItems[0]?.no, 2);
+  assert.equal(simSummary.invalidTextItems.length, 1);
+  assert.equal(simSummary.invalidTextItems[0]?.no, 3);
 });

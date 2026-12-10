@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { useCbtBodyScrollLock } from '@/lib/cbt/modal-scroll-lock';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -110,6 +112,12 @@ export function CbtDialogModal({
   onConfirm,
   onClose,
 }: CbtDialogModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+
+  useFocusTrap(dialogRef, open);
+  useCbtBodyScrollLock(open);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -142,19 +150,20 @@ export function CbtDialogModal({
       className="fixed inset-0 z-70 flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="cbt-dialog-title"
+      aria-labelledby={titleId}
       onClick={() => {
         if (!loading) onClose();
       }}
     >
       <div
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+        className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
       >
         {/* Top Accent Bar */}
-        <div className={`h-1.5 w-full ${style.topBar}`} />
+        <div className={`h-1.5 w-full shrink-0 ${style.topBar}`} />
 
-        <div className="p-5 sm:p-6 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-4">
           {/* Header with Icon & Close */}
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3.5 min-w-0">
@@ -165,12 +174,12 @@ export function CbtDialogModal({
               </div>
               <div className="min-w-0 space-y-1">
                 <h3
-                  id="cbt-dialog-title"
+                  id={titleId}
                   className="text-base font-extrabold text-slate-900 leading-snug"
                 >
                   {title}
                 </h3>
-                <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed whitespace-pre-line">
+                <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed whitespace-pre-line break-words">
                   {description}
                 </p>
               </div>
@@ -180,7 +189,7 @@ export function CbtDialogModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Tutup dialog"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition shrink-0"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -272,7 +281,10 @@ export function CbtDialogModal({
             <button
               type="button"
               disabled={loading}
-              onClick={onConfirm}
+              aria-busy={loading || undefined}
+              onClick={() => {
+                if (!loading) onConfirm();
+              }}
               className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition disabled:opacity-60 ${style.confirmBtn}`}
             >
               {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

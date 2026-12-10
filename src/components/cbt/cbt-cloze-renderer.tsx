@@ -23,6 +23,7 @@ export interface CbtClozeRendererProps {
   activeMobileBlankId?: string | null;
   onChangeBlank: (blankId: string, nextValue: string) => void;
   onFocusMobileBlank: (blankId: string, label: string) => void;
+  fontClass?: string;
   showAnswerKey?: boolean;
   answerKeyBlanks?: ClozeBlankKeyDef[];
 }
@@ -50,6 +51,7 @@ export function CbtClozeRenderer({
   activeMobileBlankId,
   onChangeBlank,
   onFocusMobileBlank,
+  fontClass = 'text-sm sm:text-base',
   showAnswerKey = false,
   answerKeyBlanks = [],
 }: CbtClozeRendererProps) {
@@ -91,7 +93,7 @@ export function CbtClozeRenderer({
         aria-label={blank.label || `Isian ${idx + 1}`}
         className={`${
           inline
-            ? 'inline-block align-baseline mx-1 my-0.5 min-w-[120px] max-w-[220px] w-36 px-2.5 py-1 text-sm'
+            ? 'inline-block align-baseline mx-1 my-0.5 min-w-[120px] max-w-full sm:max-w-[220px] w-36 px-2.5 py-1 text-sm'
             : 'w-full min-h-[42px] px-3 py-2 text-sm'
         } rounded-lg border font-medium text-slate-900 select-text transition focus:outline-none ${
           isActiveMobile
@@ -108,7 +110,9 @@ export function CbtClozeRenderer({
     <div className="space-y-4">
       {/* Teks Soal (dengan kotak isian inline bila memakai penanda {{1}}, {{2}}) */}
       {inlinePresent ? (
-        <div className="text-sm sm:text-base text-slate-900 leading-loose">
+        <div
+          className={`${fontClass} text-slate-900 leading-loose rich-text-content min-w-0 break-words [overflow-wrap:anywhere]`}
+        >
           {parts.map((part, pIdx) => {
             const match = part.match(/^\{\{\s*([1-9]\d*)\s*\}\}$/);
             if (match) {
@@ -138,7 +142,7 @@ export function CbtClozeRenderer({
         </div>
       ) : (
         <div
-          className="prose prose-sm sm:prose-base max-w-none text-slate-900 leading-relaxed"
+          className={`prose max-w-none ${fontClass} text-slate-900 leading-relaxed rich-text-content min-w-0 break-words [overflow-wrap:anywhere]`}
           dangerouslySetInnerHTML={{ __html: safeHtml }}
         />
       )}

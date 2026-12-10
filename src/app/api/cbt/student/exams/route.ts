@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { createCbtSupabaseAdminClient } from '@/lib/supabase/cbt-admin';
-import { getCurrentCbtStudent } from '@/lib/cbt/session';
+import {
+  CBT_SESSION_COOKIE,
+  getCurrentCbtStudent,
+  toPublicCbtStudent,
+} from '@/lib/cbt/session';
 import { loadCbtKkmContext, resolveKkmFromContext } from '@/lib/cbt/kkm';
 import {
   CBT_QUESTION_TYPE_LABELS,
@@ -11,10 +15,40 @@ import {
 } from '@/lib/cbt/types';
 import { CBT_MIN_DURATION_MINUTES, normalizeCbtTypeQuotas } from '@/lib/domain/cbt';
 
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, private',
+  Pragma: 'no-cache',
+};
+
+function jsonNoStore(body: unknown, status = 200): NextResponse {
+  return NextResponse.json(body, { status, headers: NO_STORE_HEADERS });
+}
+
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store, private');
+  res.headers.set('Pragma', 'no-cache');
+  return res;
+}
+
+function clearCbtSessionCookie(res: NextResponse): void {
+  res.cookies.set(CBT_SESSION_COOKIE, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 0,
+  });
+}
+
 export async function GET() {
   const student = await getCurrentCbtStudent();
   if (!student) {
-    return NextResponse.json({ error: 'Sesi CBT siswa tidak valid atau telah berakhir.' }, { status: 401 });
+    const res = jsonNoStore(
+      { error: 'Sesi CBT siswa tidak valid atau telah berakhir.' },
+      401
+    );
+    clearCbtSessionCookie(res);
+    return res;
   }
 
   try {
@@ -23,30 +57,39 @@ export async function GET() {
 
     const [{ data: config }, { data: exams, error: examErr }, { data: attempts }, { data: subjects }, kkmCtx] =
       await Promise.all([
-        cbtDb.from('cbt_config').select('show_exam_result, app_title').eq('id', 'default').maybeSingle(),
+        cbtDb
+          .from('cbt_config')
+          .select('show_exam_result, enable_portrait_lock')
+          .eq('id', 'default')
+          .maybeSingle(),
         student.classroomId
           ? cbtDb
               .from('cbt_exams')
-              .select('*')
+              .select(
+                'id, title, category, status, subject_id, start_at, end_at, duration_minutes, timing_mode, grade_level, schedule_id, type_quotas, passing_grade, require_pin, show_result_to_student, anti_cheat_config, target_student_ids'
+              )
               .contains('classroom_ids', [student.classroomId])
               .in('status', ['ACTIVE', 'CLOSED'])
               .order('start_at', { ascending: false })
           : Promise.resolve({ data: [], error: null }),
         cbtDb
           .from('cbt_attempts')
-          .select('id, exam_id, status, started_at, ends_at, submitted_at, final_score, auto_score, essay_score, essay_graded_at, violation_count')
+          .select('id, exam_id, status, started_at, ends_at, submitted_at, final_score, essay_graded_at, violation_count')
           .eq('student_id', student.studentId),
         mainDb.from('subjects').select('id, name'),
         loadCbtKkmContext(mainDb),
       ]);
 
     if (examErr) {
-      return apiErrorResponse(examErr, 'Gagal memuat daftar ujian siswa.', 500, 'GET /api/cbt/student/exams');
+      return withNoStore(
+        apiErrorResponse(examErr, 'Gagal memuat daftar ujian siswa.', 500, 'GET /api/cbt/student/exams')
+      );
     }
 
     const subjectMap = new Map((subjects || []).map((s) => [s.id as string, s.name as string]));
     const attemptByExam = new Map((attempts || []).map((a) => [a.exam_id as string, a]));
     const globalShowResult = config?.show_exam_result ?? true;
+    const globalPortraitLock = Boolean(config?.enable_portrait_lock);
     const nowMs = Date.now();
 
     const eligibleExams = (exams || []).filter((ex) => {
@@ -132,36 +175,59 @@ export async function GET() {
           : [];
 
       const scheduleObj = ex.schedule_id ? scheduleMap.get(ex.schedule_id as string) || null : null;
-      // Jangan expose exam_pin ke siswa
-      const safeExam = { ...ex } as Record<string, unknown>;
-      delete safeExam.exam_pin;
+      const antiCheat =
+        ex.anti_cheat_config && typeof ex.anti_cheat_config === 'object'
+          ? (ex.anti_cheat_config as { enablePortraitLock?: boolean })
+          : null;
+      const requireLandscape = Boolean(antiCheat?.enablePortraitLock) || globalPortraitLock;
 
       return {
-        ...safeExam,
+        id: ex.id as string,
+        title: ex.title as string,
+        category: ex.category,
+        status: ex.status,
+        subject_id: ex.subject_id as string,
+        subject_name: subjectMap.get(ex.subject_id as string) || 'Mata Pelajaran',
+        start_at: ex.start_at as string,
+        end_at: ex.end_at as string,
+        duration_minutes: Number(ex.duration_minutes ?? 60),
         timing_mode: timingMode,
         grade_level: (ex.grade_level as string | null) ?? null,
+        schedule_id: (ex.schedule_id as string | null) ?? null,
         schedule: scheduleObj,
         section_durations: sectionDurations,
         passing_grade: effectiveKkm,
-        subject_name: subjectMap.get(ex.subject_id as string) || 'Mata Pelajaran',
+        require_pin: Boolean(ex.require_pin),
+        require_landscape: requireLandscape,
+        show_result_to_student: Boolean(ex.show_result_to_student),
         student_status: studentStatus,
         can_view_result: canViewScore,
         attempt: att
           ? {
-              ...att,
-              final_score: canViewScore ? att.final_score : null,
+              id: att.id as string,
+              exam_id: att.exam_id as string,
+              status: att.status as string,
+              started_at: (att.started_at as string | null) ?? null,
+              ends_at: (att.ends_at as string | null) ?? null,
+              submitted_at: (att.submitted_at as string | null) ?? null,
+              final_score: canViewScore ? ((att.final_score as number | null) ?? null) : null,
+              essay_graded_at: (att.essay_graded_at as string | null) ?? null,
+              violation_count: Number(att.violation_count ?? 0),
             }
           : null,
       };
     });
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
-      student,
+      serverNow: new Date(nowMs).toISOString(),
+      student: toPublicCbtStudent(student),
       globalShowResult,
       exams: enriched,
     });
   } catch (err) {
-    return apiErrorResponse(err, 'Gagal memuat dashboard ujian siswa.', 500, 'GET /api/cbt/student/exams');
+    return withNoStore(
+      apiErrorResponse(err, 'Gagal memuat dashboard ujian siswa.', 500, 'GET /api/cbt/student/exams')
+    );
   }
 }
