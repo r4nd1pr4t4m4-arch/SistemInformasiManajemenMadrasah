@@ -3,6 +3,11 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { buildVerificationUrl } from '@/lib/verification/document-verify';
+import {
+  buildGtkIdentityRows,
+  formatGtkCardFooterIdentity,
+} from '@/lib/domain/gtk-identity';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
 import { InstitutionLogo } from '@/components/ui/institution-logo';
 import {
   BookOpen,
@@ -28,36 +33,6 @@ import {
   renderStudentCardBackCanvas,
   renderStudentCardFrontCanvas,
 } from '@/lib/cards/card-png-renderer';
-
-const DEFAULT_INSTITUTION: CardInstitutionInfo = {
-  name: 'Madrasah / Sekolah Terpadu',
-  short_name: 'SiM-M',
-  institution_type: 'MADRASAH',
-  address: 'Alamat Lembaga Pendidikan',
-  head_title_label: 'Kepala Madrasah / Sekolah',
-  headmaster_name: 'Pimpinan Lembaga',
-};
-
-let cachedInstitutionPromise: Promise<CardInstitutionInfo> | null = null;
-
-function fetchInstitutionInfo(): Promise<CardInstitutionInfo> {
-  if (!cachedInstitutionPromise) {
-    cachedInstitutionPromise = fetch('/api/cms/settings')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (json?.settings) {
-          return json.settings as CardInstitutionInfo;
-        }
-        cachedInstitutionPromise = null;
-        return DEFAULT_INSTITUTION;
-      })
-      .catch(() => {
-        cachedInstitutionPromise = null;
-        return DEFAULT_INSTITUTION;
-      });
-  }
-  return cachedInstitutionPromise;
-}
 
 function formatDateId(dateStr?: string | null): string {
   if (!dateStr) return '-';
@@ -96,25 +71,13 @@ export function DigitalStudentCard({
   student: StudentCardData;
   institution?: CardInstitutionInfo | null;
 }) {
-  const [fetchedInstitution, setFetchedInstitution] =
-    useState<CardInstitutionInfo>(DEFAULT_INSTITUTION);
-  const institution = institutionProp || fetchedInstitution;
+  const settingsInstitution = useInstitutionSettings();
+  const institution: CardInstitutionInfo = institutionProp || settingsInstitution;
   const [viewMode, setViewMode] = useState<'both' | 'front' | 'back'>('both');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [downloading, setDownloading] = useState<'front' | 'back' | 'both' | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const hasProfilePhoto = Boolean(student.photo_url?.trim());
-
-  useEffect(() => {
-    if (institutionProp) return;
-    let active = true;
-    fetchInstitutionInfo().then((info) => {
-      if (active) setFetchedInstitution(info);
-    });
-    return () => {
-      active = false;
-    };
-  }, [institutionProp]);
 
   useEffect(() => {
     const payload = buildVerificationUrl({
@@ -429,9 +392,8 @@ export function DigitalLibraryCard({
   member: LibraryCardData;
   institution?: CardInstitutionInfo | null;
 }) {
-  const [fetchedInstitution, setFetchedInstitution] =
-    useState<CardInstitutionInfo>(DEFAULT_INSTITUTION);
-  const institution = institutionProp || fetchedInstitution;
+  const settingsInstitution = useInstitutionSettings();
+  const institution: CardInstitutionInfo = institutionProp || settingsInstitution;
   const [viewMode, setViewMode] = useState<'both' | 'front' | 'back'>('both');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [downloading, setDownloading] = useState<'front' | 'back' | 'both' | null>(null);
@@ -440,17 +402,6 @@ export function DigitalLibraryCard({
   const hasProfilePhoto = Boolean(profilePhotoUrl);
   const requiresProfilePhoto = member.member_type !== 'UMUM';
   const canDownloadCard = !requiresProfilePhoto || hasProfilePhoto;
-
-  useEffect(() => {
-    if (institutionProp) return;
-    let active = true;
-    fetchInstitutionInfo().then((info) => {
-      if (active) setFetchedInstitution(info);
-    });
-    return () => {
-      active = false;
-    };
-  }, [institutionProp]);
 
   useEffect(() => {
     let cancelled = false;
@@ -763,9 +714,8 @@ export function DigitalGtkCard({
   teacher: GtkCardData;
   institution?: CardInstitutionInfo | null;
 }) {
-  const [fetchedInstitution, setFetchedInstitution] =
-    useState<CardInstitutionInfo>(DEFAULT_INSTITUTION);
-  const institution = institutionProp || fetchedInstitution;
+  const settingsInstitution = useInstitutionSettings();
+  const institution: CardInstitutionInfo = institutionProp || settingsInstitution;
   const [viewMode, setViewMode] = useState<'both' | 'front' | 'back'>('both');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [downloading, setDownloading] = useState<'front' | 'back' | 'both' | null>(null);
@@ -778,19 +728,8 @@ export function DigitalGtkCard({
     downloadError?.teacherId === teacher.id ? downloadError.message : null;
 
   useEffect(() => {
-    if (institutionProp) return;
-    let active = true;
-    fetchInstitutionInfo().then((info) => {
-      if (active) setFetchedInstitution(info);
-    });
-    return () => {
-      active = false;
-    };
-  }, [institutionProp]);
-
-  useEffect(() => {
     let cancelled = false;
-    const payload = buildGtkCardQrPayload(teacher);
+    const payload = buildGtkCardQrPayload(teacher, institution.institution_type);
     QRCode.toDataURL(payload, {
       width: 280,
       margin: 3,
@@ -806,7 +745,7 @@ export function DigitalGtkCard({
     return () => {
       cancelled = true;
     };
-  }, [teacher]);
+  }, [teacher, institution.institution_type]);
 
   async function handleDownload(side: 'front' | 'back' | 'both') {
     if (downloading) return;
@@ -990,7 +929,7 @@ export function DigitalGtkCard({
 
               {/* Body */}
               <div className="p-3 sm:p-4 flex flex-col sm:flex-row gap-3.5 items-stretch sm:items-start min-w-0">
-                <div className="flex items-start gap-3 min-w-0 flex-1">
+                <div className="flex flex-col min-[380px]:flex-row items-center min-[380px]:items-start gap-3 min-w-0 flex-1">
                   <div className="shrink-0 space-y-1.5">
                     <div className="w-16 h-[84px] sm:w-20 sm:h-[104px] rounded-xl bg-gradient-to-br from-slate-800 to-emerald-800 text-white font-bold text-lg flex items-center justify-center overflow-hidden border-2 border-slate-200 shadow-inner">
                       {teacher.photo_url ? (
@@ -1028,18 +967,16 @@ export function DigitalGtkCard({
                       </span>
                     </div>
                     <div className="text-[11px] space-y-0.5 text-slate-700 pt-0.5 border-t border-slate-200/80 min-w-0">
-                      <p className="[overflow-wrap:anywhere]">
-                        <span className="text-slate-400">NIP:</span>{' '}
-                        <span className="font-mono font-semibold text-slate-900">
-                          {teacher.nip || '-'}
-                        </span>
-                      </p>
-                      <p className="[overflow-wrap:anywhere]">
-                        <span className="text-slate-400">NUPTK:</span>{' '}
-                        <span className="font-mono font-semibold text-slate-900">
-                          {teacher.nuptk || '-'}
-                        </span>
-                      </p>
+                      {buildGtkIdentityRows(teacher, institution.institution_type).map(
+                        ([label, val]) => (
+                          <p key={label} className="[overflow-wrap:anywhere]">
+                            <span className="text-slate-400">{label}:</span>{' '}
+                            <span className="font-mono font-semibold text-slate-900 break-all">
+                              {val}
+                            </span>
+                          </p>
+                        )
+                      )}
                       <p className="[overflow-wrap:anywhere]">
                         <span className="text-slate-400">Status:</span>{' '}
                         <span className="font-semibold text-slate-900">
@@ -1138,7 +1075,7 @@ export function DigitalGtkCard({
 
               <div className="bg-slate-900 text-emerald-200 px-3 sm:px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9px]">
                 <span className="min-w-0 [overflow-wrap:anywhere]">
-                  NIP/NUPTK: {teacher.nip || '-'} / {teacher.nuptk || '-'}
+                  {formatGtkCardFooterIdentity(teacher, institution.institution_type)}
                 </span>
                 <span className="min-w-0 truncate">
                   {institution.website_url || institution.email || 'SiM-M Digital ID GTK'}

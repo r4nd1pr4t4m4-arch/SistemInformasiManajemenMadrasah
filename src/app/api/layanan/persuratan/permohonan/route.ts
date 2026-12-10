@@ -98,10 +98,10 @@ const ReviewLetterRequestSchema = z.object({
 });
 
 const REQUEST_SELECT_QUERY =
-  '*, student:students(id, full_name, nis, nisn, gender, birth_place, birth_date, father_name, mother_name, address, status), teacher:teachers_staff(id, full_name, nip, nuptk, staff_type, employment_status, education_level, major), issued_letter:letters(*, student:students(id, full_name, nis, nisn, gender, birth_place, birth_date, father_name, mother_name, address, status), teacher:teachers_staff(id, full_name, nip, nuptk, staff_type, employment_status, education_level, major))';
+  '*, student:students(id, full_name, nis, nisn, gender, birth_place, birth_date, father_name, mother_name, address, status), teacher:teachers_staff(id, full_name, nip, npk, peg_id, nuptk, staff_type, employment_status, education_level, major), issued_letter:letters(*, student:students(id, full_name, nis, nisn, gender, birth_place, birth_date, father_name, mother_name, address, status), teacher:teachers_staff(id, full_name, nip, npk, peg_id, nuptk, staff_type, employment_status, education_level, major))';
 
 const LETTER_SELECT_QUERY =
-  '*, student:students(id, full_name, nis, nisn, gender, birth_place, birth_date, father_name, mother_name, address, status), teacher:teachers_staff(id, full_name, nip, nuptk, staff_type, employment_status, education_level, major)';
+  '*, student:students(id, full_name, nis, nisn, gender, birth_place, birth_date, father_name, mother_name, address, status), teacher:teachers_staff(id, full_name, nip, npk, peg_id, nuptk, staff_type, employment_status, education_level, major)';
 
 async function resolveUserContext(
   supabase: ReturnType<typeof createSupabaseAdminClient>,
@@ -178,6 +178,8 @@ async function resolveUserContext(
         id: resolved.id,
         full_name: resolved.full_name,
         nip: resolved.nip ?? null,
+        npk: resolved.npk ?? null,
+        peg_id: resolved.peg_id ?? null,
         nuptk: resolved.nuptk ?? null,
         staff_type: resolved.staff_type ?? null,
       };

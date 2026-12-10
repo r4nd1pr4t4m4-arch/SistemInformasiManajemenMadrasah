@@ -3,6 +3,14 @@
 import { useEffect, useRef, type FormEvent } from 'react';
 import { AlertTriangle, Loader2, Trash2, X } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
+import {
+  digitsOnly,
+  NPK_LENGTH,
+  NUPTK_LENGTH,
+  PEG_ID_LENGTH,
+} from '@/lib/validation/identity';
 import { AkademikModal } from '@/components/portal/akademik/akademik-ui';
 import type { ActiveAccount, GtkFormState, GtkItem } from './types';
 
@@ -29,6 +37,8 @@ export function GtkFormModal({
   onFormChange,
   onSubmit,
 }: GtkFormModalProps) {
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const containerRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const savingRef = useRef(saving);
@@ -171,7 +181,7 @@ export function GtkFormModal({
             </select>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label htmlFor="gtk-nip" className="block text-xs font-semibold text-slate-600 mb-1">
               NIP
             </label>
@@ -184,20 +194,81 @@ export function GtkFormModal({
             />
           </div>
 
-          <div>
+          {isMadrasah && (
+            <>
+              <div className="min-w-0">
+                <label htmlFor="gtk-peg-id" className="block text-xs font-semibold text-slate-600 mb-1">
+                  PegID <span className="text-[11px] font-normal text-slate-400">(14 digit angka)</span>
+                </label>
+                <input
+                  id="gtk-peg-id"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={PEG_ID_LENGTH}
+                  placeholder="14 digit angka (opsional)"
+                  value={form.peg_id}
+                  onChange={(e) =>
+                    onFormChange({ ...form, peg_id: digitsOnly(e.target.value, PEG_ID_LENGTH) })
+                  }
+                  className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+                {form.peg_id.length > 0 && form.peg_id.length !== PEG_ID_LENGTH && (
+                  <p className="text-[11px] text-amber-600 mt-1">
+                    PegID harus tepat {PEG_ID_LENGTH} digit ({form.peg_id.length}/{PEG_ID_LENGTH}).
+                  </p>
+                )}
+              </div>
+
+              <div className="min-w-0">
+                <label htmlFor="gtk-npk" className="block text-xs font-semibold text-slate-600 mb-1">
+                  NPK <span className="text-[11px] font-normal text-slate-400">(13 digit angka)</span>
+                </label>
+                <input
+                  id="gtk-npk"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={NPK_LENGTH}
+                  placeholder="13 digit angka (opsional)"
+                  value={form.npk}
+                  onChange={(e) =>
+                    onFormChange({ ...form, npk: digitsOnly(e.target.value, NPK_LENGTH) })
+                  }
+                  className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+                {form.npk.length > 0 && form.npk.length !== NPK_LENGTH && (
+                  <p className="text-[11px] text-amber-600 mt-1">
+                    NPK harus tepat {NPK_LENGTH} digit ({form.npk.length}/{NPK_LENGTH}).
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+
+          <div className="min-w-0">
             <label htmlFor="gtk-nuptk" className="block text-xs font-semibold text-slate-600 mb-1">
-              NUPTK
+              {isMadrasah ? 'NUPTK (Opsional)' : 'NUPTK'}{' '}
+              <span className="text-[11px] font-normal text-slate-400">(16 digit angka)</span>
             </label>
             <input
               id="gtk-nuptk"
               type="text"
+              inputMode="numeric"
+              maxLength={NUPTK_LENGTH}
+              placeholder={isMadrasah ? '16 digit angka jika memiliki NUPTK' : '16 digit angka (opsional)'}
               value={form.nuptk}
-              onChange={(e) => onFormChange({ ...form, nuptk: e.target.value })}
-              className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+              onChange={(e) =>
+                onFormChange({ ...form, nuptk: digitsOnly(e.target.value, NUPTK_LENGTH) })
+              }
+              className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
+            {form.nuptk.length > 0 && form.nuptk.length !== NUPTK_LENGTH && (
+              <p className="text-[11px] text-amber-600 mt-1">
+                NUPTK harus tepat {NUPTK_LENGTH} digit ({form.nuptk.length}/{NUPTK_LENGTH}).
+              </p>
+            )}
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label htmlFor="gtk-nik" className="block text-xs font-semibold text-slate-600 mb-1">
               NIK
             </label>

@@ -1194,6 +1194,8 @@ export async function GET(request: Request) {
             id: teacherRow.id,
             full_name: teacherRow.full_name,
             nip: teacherRow.nip,
+            npk: teacherRow.npk,
+            peg_id: teacherRow.peg_id,
             nuptk: teacherRow.nuptk,
             staff_type: teacherRow.staff_type,
             employment_status: teacherRow.employment_status,

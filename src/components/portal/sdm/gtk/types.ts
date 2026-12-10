@@ -11,6 +11,8 @@ export type GtkItem = {
   staff_type: 'GURU' | 'TATA_USAHA' | 'LAINNYA';
   full_name: string;
   nip: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
   nuptk: string | null;
   nik: string | null;
   gender: 'L' | 'P' | null;
@@ -38,6 +40,8 @@ export type GtkFormState = {
   full_name: string;
   staff_type: 'GURU' | 'TATA_USAHA' | 'LAINNYA';
   nip: string;
+  npk: string;
+  peg_id: string;
   nuptk: string;
   nik: string;
   gender: 'L' | 'P';
@@ -72,6 +76,8 @@ export const EMPTY_FORM: GtkFormState = {
   full_name: '',
   staff_type: 'GURU',
   nip: '',
+  npk: '',
+  peg_id: '',
   nuptk: '',
   nik: '',
   gender: 'L',

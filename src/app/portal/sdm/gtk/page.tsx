@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import Link from 'next/link';
 import { Lock, LogIn, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
 import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution, validateGtkIdentityInput } from '@/lib/domain/gtk-identity';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
   AkademikErrorBanner,
@@ -37,6 +39,8 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
 
 export default function ManajemenGtkPage() {
   const { hasPermission } = usePortalSession();
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const sessionCanManage = hasPermission(PERMISSIONS.SDM_MANAGE);
   const [serverCanManage, setServerCanManage] = useState<boolean | null>(null);
   const canManage = serverCanManage ?? sessionCanManage;
@@ -150,11 +154,13 @@ export default function ManajemenGtkPage() {
       return (
         item.full_name.toLowerCase().includes(q) ||
         (item.nip || '').toLowerCase().includes(q) ||
+        (isMadrasah && (item.npk || '').toLowerCase().includes(q)) ||
+        (isMadrasah && (item.peg_id || '').toLowerCase().includes(q)) ||
         (item.nuptk || '').toLowerCase().includes(q) ||
         (item.email || '').toLowerCase().includes(q)
       );
     });
-  }, [items, search, filterType, filterActive]);
+  }, [items, search, filterType, filterActive, isMadrasah]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -204,6 +210,8 @@ export default function ManajemenGtkPage() {
       full_name: item.full_name || '',
       staff_type: item.staff_type || 'GURU',
       nip: item.nip || '',
+      npk: item.npk || '',
+      peg_id: item.peg_id || '',
       nuptk: item.nuptk || '',
       nik: item.nik || '',
       gender: item.gender || 'L',
@@ -252,6 +260,21 @@ export default function ManajemenGtkPage() {
       return;
     }
 
+    const trimmedPegId = form.peg_id.trim();
+    const trimmedNpk = form.npk.trim();
+    const trimmedNuptk = form.nuptk.trim();
+
+    const identityErr = validateGtkIdentityInput({
+      peg_id: trimmedPegId,
+      npk: trimmedNpk,
+      nuptk: trimmedNuptk,
+      isMadrasah,
+    });
+    if (identityErr) {
+      setModalError(identityErr);
+      return;
+    }
+
     const gradYearTrimmed = form.graduation_year.trim();
     let parsedGradYear: number | null = null;
     if (gradYearTrimmed) {
@@ -279,30 +302,39 @@ export default function ManajemenGtkPage() {
     setModalError(null);
 
     try {
+      const payload: Record<string, unknown> = {
+        ...form,
+        scope: 'gtk',
+        ...(editingId ? { id: editingId } : {}),
+        full_name: trimmedName,
+        nip: form.nip.trim(),
+        nuptk: trimmedNuptk,
+        nik: form.nik.trim(),
+        birth_place: form.birth_place.trim(),
+        phone: form.phone.trim(),
+        email: form.email.trim(),
+        address: form.address.trim(),
+        education_level: form.education_level.trim(),
+        major: form.major.trim(),
+        last_campus: form.last_campus.trim(),
+        graduation_year: parsedGradYear,
+        thesis_title: form.thesis_title.trim(),
+        thesis_abstract: form.thesis_abstract.trim(),
+        thesis_keywords: parsedKeywords,
+        thesis_article_url: trimmedArticleUrl,
+      };
+      if (isMadrasah) {
+        payload.npk = trimmedNpk;
+        payload.peg_id = trimmedPegId;
+      } else {
+        delete payload.npk;
+        delete payload.peg_id;
+      }
+
       const res = await fetch('/api/sdm', {
         method: editingId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scope: 'gtk',
-          ...(editingId ? { id: editingId } : {}),
-          ...form,
-          full_name: trimmedName,
-          nip: form.nip.trim(),
-          nuptk: form.nuptk.trim(),
-          nik: form.nik.trim(),
-          birth_place: form.birth_place.trim(),
-          phone: form.phone.trim(),
-          email: form.email.trim(),
-          address: form.address.trim(),
-          education_level: form.education_level.trim(),
-          major: form.major.trim(),
-          last_campus: form.last_campus.trim(),
-          graduation_year: parsedGradYear,
-          thesis_title: form.thesis_title.trim(),
-          thesis_abstract: form.thesis_abstract.trim(),
-          thesis_keywords: parsedKeywords,
-          thesis_article_url: trimmedArticleUrl,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await parseJsonSafe(res);
 

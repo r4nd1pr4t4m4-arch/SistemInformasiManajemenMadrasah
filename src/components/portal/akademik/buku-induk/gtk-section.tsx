@@ -22,6 +22,14 @@ import {
   exportTeachersEmisDapodikXlsx,
   parseTeacherImportXlsx,
 } from '@/lib/domain/emis-dapodik-excel';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution, validateGtkIdentityInput } from '@/lib/domain/gtk-identity';
+import {
+  digitsOnly,
+  NPK_LENGTH,
+  NUPTK_LENGTH,
+  PEG_ID_LENGTH,
+} from '@/lib/validation/identity';
 import { AkademikEmptyState, AkademikModal } from '../akademik-ui';
 import {
   STUDENT_PAGE_SIZE,
@@ -49,6 +57,8 @@ export function GtkSection({
   submitEntity,
   showToast,
 }: GtkSectionProps) {
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const [importingExcel, setImportingExcel] = useState(false);
   const teacherFileInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -62,6 +72,8 @@ export function GtkSection({
     profile_id: null as string | null,
     full_name: '',
     staff_type: 'GURU' as 'GURU' | 'TATA_USAHA' | 'LAINNYA',
+    peg_id: '',
+    npk: '',
     nuptk: '',
     nip: '',
     gender: 'L' as 'L' | 'P',
@@ -147,11 +159,13 @@ export function GtkSection({
       return (
         t.full_name.toLowerCase().includes(q) ||
         (t.nip || '').toLowerCase().includes(q) ||
+        (isMadrasah && (t.npk || '').toLowerCase().includes(q)) ||
+        (isMadrasah && (t.peg_id || '').toLowerCase().includes(q)) ||
         (t.nuptk || '').toLowerCase().includes(q) ||
         (t.email || '').toLowerCase().includes(q)
       );
     });
-  }, [teachers, searchQuery, staffTypeFilter, employmentFilter]);
+  }, [teachers, searchQuery, staffTypeFilter, employmentFilter, isMadrasah]);
 
   const totalTeacherPages = Math.max(1, Math.ceil(filteredTeachers.length / STUDENT_PAGE_SIZE));
   const safeTeacherPage = Math.min(teacherPage, totalTeacherPages);
@@ -202,7 +216,9 @@ export function GtkSection({
             <button
               type="button"
               disabled={filteredTeachers.length === 0}
-              onClick={() => exportTeachersEmisDapodikXlsx(filteredTeachers)}
+              onClick={() =>
+                exportTeachersEmisDapodikXlsx(filteredTeachers, school.institution_type)
+              }
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 disabled:opacity-40 text-xs font-semibold text-emerald-800 transition"
               title="Ekspor data GTK ke format Excel standar EMIS / Dapodik"
             >
@@ -213,7 +229,7 @@ export function GtkSection({
               <>
                 <button
                   type="button"
-                  onClick={() => downloadTeacherTemplateXlsx()}
+                  onClick={() => downloadTeacherTemplateXlsx(school.institution_type)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
                   title="Unduh template Excel impor GTK EMIS / Dapodik"
                 >
@@ -284,13 +300,33 @@ export function GtkSection({
                 showToast('error', 'Nama lengkap GTK minimal 2 karakter.');
                 return;
               }
+              const trimmedPegId = teacherForm.peg_id.trim();
+              const trimmedNpk = teacherForm.npk.trim();
+              const trimmedNuptk = teacherForm.nuptk.trim();
+              const identityErr = validateGtkIdentityInput({
+                peg_id: trimmedPegId,
+                npk: trimmedNpk,
+                nuptk: trimmedNuptk,
+                isMadrasah,
+              });
+              if (identityErr) {
+                showToast('error', identityErr);
+                return;
+              }
+
               const ok = await submitEntity(
                 {
                   type: 'TEACHER',
                   profile_id: teacherForm.profile_id,
                   full_name: trimmedName,
                   staff_type: teacherForm.staff_type,
-                  nuptk: teacherForm.nuptk.trim() || null,
+                  ...(isMadrasah
+                    ? {
+                        peg_id: trimmedPegId || null,
+                        npk: trimmedNpk || null,
+                      }
+                    : {}),
+                  nuptk: trimmedNuptk || null,
                   nip: teacherForm.nip.trim() || null,
                   gender: teacherForm.gender,
                   employment_status: teacherForm.employment_status.trim() || 'GTY',
@@ -305,6 +341,8 @@ export function GtkSection({
                   profile_id: null,
                   full_name: '',
                   staff_type: 'GURU',
+                  peg_id: '',
+                  npk: '',
                   nuptk: '',
                   nip: '',
                   gender: 'L',
@@ -403,20 +441,75 @@ export function GtkSection({
               </select>
             </div>
 
-            <div>
+            {isMadrasah && (
+              <>
+                <div className="min-w-0">
+                  <label
+                    htmlFor="gtk-peg-id"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
+                    PegID (Opsional, 14 Digit)
+                  </label>
+                  <input
+                    id="gtk-peg-id"
+                    inputMode="numeric"
+                    maxLength={PEG_ID_LENGTH}
+                    placeholder="14 digit angka PegID"
+                    value={teacherForm.peg_id}
+                    onChange={(e) =>
+                      setTeacherForm({
+                        ...teacherForm,
+                        peg_id: digitsOnly(e.target.value, PEG_ID_LENGTH),
+                      })
+                    }
+                    className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label
+                    htmlFor="gtk-npk"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
+                    NPK (Opsional, 13 Digit)
+                  </label>
+                  <input
+                    id="gtk-npk"
+                    inputMode="numeric"
+                    maxLength={NPK_LENGTH}
+                    placeholder="13 digit angka NPK"
+                    value={teacherForm.npk}
+                    onChange={(e) =>
+                      setTeacherForm({
+                        ...teacherForm,
+                        npk: digitsOnly(e.target.value, NPK_LENGTH),
+                      })
+                    }
+                    className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="min-w-0">
               <label
                 htmlFor="gtk-nuptk"
                 className="block text-[11px] font-semibold text-slate-700 mb-1"
               >
-                NUPTK (Opsional)
+                NUPTK (Opsional, 16 Digit)
               </label>
               <input
                 id="gtk-nuptk"
-                maxLength={40}
-                placeholder="Nomor Unik Pendidik"
+                inputMode="numeric"
+                maxLength={NUPTK_LENGTH}
+                placeholder={isMadrasah ? '16 digit angka (jika memiliki)' : '16 digit angka NUPTK'}
                 value={teacherForm.nuptk}
-                onChange={(e) => setTeacherForm({ ...teacherForm, nuptk: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                onChange={(e) =>
+                  setTeacherForm({
+                    ...teacherForm,
+                    nuptk: digitsOnly(e.target.value, NUPTK_LENGTH),
+                  })
+                }
+                className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
               />
             </div>
 
@@ -499,7 +592,11 @@ export function GtkSection({
                 setSearchQuery(e.target.value);
                 setTeacherPage(1);
               }}
-              placeholder="Cari nama, NIP, NUPTK, atau email GTK..."
+              placeholder={
+                isMadrasah
+                  ? 'Cari nama, NIP, PegID, NPK, NUPTK, atau email GTK...'
+                  : 'Cari nama, NIP, NUPTK, atau email GTK...'
+              }
               className="w-full pl-8 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
             {searchQuery && (
@@ -606,11 +703,36 @@ export function GtkSection({
                           {staffLabel}
                         </span>
                       </div>
-                      <p className="text-slate-500 break-words">
-                        NUPTK: <span className="font-mono text-slate-700">{t.nuptk || '-'}</span> •
-                        NIP: <span className="font-mono text-slate-700">{t.nip || '-'}</span>
-                        {t.email ? ` • ${t.email}` : ''}
-                      </p>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-500 min-w-0">
+                        {isMadrasah ? (
+                          <>
+                            <span className="break-all">
+                              PegID: <span className="font-mono text-slate-700">{t.peg_id || '-'}</span>
+                            </span>
+                            <span className="break-all">
+                              NPK: <span className="font-mono text-slate-700">{t.npk || '-'}</span>
+                            </span>
+                            {t.nuptk && (
+                              <span className="break-all">
+                                NUPTK: <span className="font-mono text-slate-700">{t.nuptk}</span>
+                              </span>
+                            )}
+                            <span className="break-all">
+                              NIP: <span className="font-mono text-slate-700">{t.nip || '-'}</span>
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="break-all">
+                              NUPTK: <span className="font-mono text-slate-700">{t.nuptk || '-'}</span>
+                            </span>
+                            <span className="break-all">
+                              NIP: <span className="font-mono text-slate-700">{t.nip || '-'}</span>
+                            </span>
+                          </>
+                        )}
+                        {t.email && <span className="break-all">{t.email}</span>}
+                      </div>
                     </div>
                     <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                       <span className="px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-700 font-semibold">
@@ -696,7 +818,23 @@ export function GtkSection({
             </div>
 
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div className="p-2.5 rounded-xl border border-slate-100 bg-white">
+              {isMadrasah && (
+                <>
+                  <div className="p-2.5 rounded-xl border border-slate-100 bg-white min-w-0">
+                    <dt className="text-[11px] text-slate-400">PegID</dt>
+                    <dd className="font-semibold text-slate-800 font-mono break-all">
+                      {detailTeacher.peg_id || '-'}
+                    </dd>
+                  </div>
+                  <div className="p-2.5 rounded-xl border border-slate-100 bg-white min-w-0">
+                    <dt className="text-[11px] text-slate-400">NPK</dt>
+                    <dd className="font-semibold text-slate-800 font-mono break-all">
+                      {detailTeacher.npk || '-'}
+                    </dd>
+                  </div>
+                </>
+              )}
+              <div className="p-2.5 rounded-xl border border-slate-100 bg-white min-w-0">
                 <dt className="text-[11px] text-slate-400">NUPTK</dt>
                 <dd className="font-semibold text-slate-800 font-mono break-all">
                   {detailTeacher.nuptk || '-'}

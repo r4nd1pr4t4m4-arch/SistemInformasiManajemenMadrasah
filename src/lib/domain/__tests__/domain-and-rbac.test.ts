@@ -52,6 +52,19 @@ import {
   getReviewTargetMeta,
   isValidReviewTarget,
 } from '../../sdm/biodata-review-registry';
+import {
+  formatGtkDuplicateKeyError,
+  npkSchema,
+  nuptkSchema,
+  pegIdSchema,
+} from '../../validation/identity';
+import {
+  buildGtkIdentityRows,
+  formatGtkCardFooterIdentity,
+  formatGtkNpkNuptkRow,
+  resolveGtkQrReference,
+  validateGtkIdentityInput,
+} from '../gtk-identity';
 
 describe('Domain: Tabungan Fee & Pembulatan (tabungan-fee.ts)', () => {
   it('membulatkan fee ratusan < 330 ke ribuan bawah (000)', () => {
@@ -485,6 +498,8 @@ describe('SDM Biodata & Dokumen Reviews: Registry & RBAC', () => {
     assert.equal(isValidReviewTarget('GTK', 'BIODATA_FIELD', 'education_level'), true);
     assert.equal(isValidReviewTarget('GTK', 'DOCUMENT_TYPE', 'SK_PENGANGKATAN'), true);
     assert.equal(isValidReviewTarget('GTK', 'BIODATA_FIELD', 'nip'), false);
+    assert.equal(isValidReviewTarget('GTK', 'BIODATA_FIELD', 'npk'), false);
+    assert.equal(isValidReviewTarget('GTK', 'BIODATA_FIELD', 'peg_id'), false);
     assert.equal(isValidReviewTarget('GTK', 'BIODATA_FIELD', 'nuptk'), false);
 
     assert.equal(isValidReviewTarget('ORANG_TUA', 'BIODATA_FIELD', 'occupation'), true);
@@ -619,5 +634,194 @@ describe('Keamanan Autentikasi: Signed OTP Token, Action Token & Step-Up Cookie'
         process.env.CAPTCHA_SIGNING_SECRET = prevSecret;
       }
     }
+  });
+});
+
+describe('Identitas Dinamis GTK (NPK, PegID, NUPTK)', () => {
+  it('memvalidasi format NPK (13 digit), PegID (14 digit), dan NUPTK (16 digit) secara ketat', () => {
+    assert.equal(npkSchema.parse('1234567890123'), '1234567890123');
+    assert.equal(npkSchema.parse(''), null);
+    assert.equal(npkSchema.parse(null), null);
+    assert.equal(npkSchema.parse(undefined), undefined);
+    assert.equal(npkSchema.safeParse('123456789012').success, false);
+    assert.equal(npkSchema.safeParse('12345678901234').success, false);
+    assert.equal(npkSchema.safeParse('123456789012A').success, false);
+
+    assert.equal(pegIdSchema.parse('12345678901234'), '12345678901234');
+    assert.equal(pegIdSchema.parse('  '), null);
+    assert.equal(pegIdSchema.parse(undefined), undefined);
+    assert.equal(pegIdSchema.safeParse('1234567890123').success, false);
+    assert.equal(pegIdSchema.safeParse('123456789012345').success, false);
+    assert.equal(pegIdSchema.safeParse('1234567890123X').success, false);
+
+    assert.equal(nuptkSchema.parse('1234567890123456'), '1234567890123456');
+    assert.equal(nuptkSchema.parse(''), null);
+    assert.equal(nuptkSchema.parse(undefined), undefined);
+    assert.equal(nuptkSchema.safeParse('123456789012345').success, false);
+    assert.equal(nuptkSchema.safeParse('12345678901234567').success, false);
+    assert.equal(nuptkSchema.safeParse('123456789012345B').success, false);
+  });
+
+  it('memetakan error unique constraint (23505) menjadi pesan duplikat yang jelas', () => {
+    assert.equal(
+      formatGtkDuplicateKeyError({ code: '23505', message: 'duplicate key value violates unique constraint "idx_teachers_staff_npk_unique"' }),
+      'NPK sudah digunakan oleh GTK lain.'
+    );
+    assert.equal(
+      formatGtkDuplicateKeyError({ code: '23505', message: 'duplicate key value violates unique constraint "idx_teachers_staff_peg_id_unique"' }),
+      'PegID sudah digunakan oleh GTK lain.'
+    );
+    assert.equal(
+      formatGtkDuplicateKeyError({ code: '23505', message: 'duplicate key value violates unique constraint "idx_teachers_staff_nuptk_unique"' }),
+      'NUPTK sudah digunakan oleh GTK lain.'
+    );
+    assert.equal(formatGtkDuplicateKeyError({ code: '23514', message: 'check constraint' }), null);
+  });
+
+  it('menyusun baris identitas dinamis untuk Madrasah (dengan/tanpa NUPTK) dan Sekolah Umum', () => {
+    assert.deepEqual(
+      formatGtkNpkNuptkRow({ npk: '1234567890123', nuptk: null }, 'MADRASAH'),
+      { label: 'NPK', value: '1234567890123' }
+    );
+    assert.deepEqual(
+      formatGtkNpkNuptkRow({ npk: '1234567890123', nuptk: '1234567890123456' }, 'MADRASAH'),
+      { label: 'NPK / NUPTK', value: '1234567890123 / 1234567890123456' }
+    );
+    assert.deepEqual(
+      formatGtkNpkNuptkRow({ npk: null, nuptk: '1234567890123456' }, 'MADRASAH'),
+      { label: 'NPK / NUPTK', value: '- / 1234567890123456' }
+    );
+    assert.deepEqual(
+      formatGtkNpkNuptkRow({ npk: '1234567890123', nuptk: '1234567890123456' }, 'SEKOLAH'),
+      { label: 'NUPTK', value: '1234567890123456' }
+    );
+
+    assert.deepEqual(
+      buildGtkIdentityRows(
+        { nip: '19800101', peg_id: '12345678901234', npk: '1234567890123', nuptk: '1234567890123456' },
+        'MADRASAH'
+      ),
+      [
+        ['NIP', '19800101'],
+        ['PegID', '12345678901234'],
+        ['NPK / NUPTK', '1234567890123 / 1234567890123456'],
+      ]
+    );
+
+    assert.equal(
+      formatGtkCardFooterIdentity(
+        { nip: '19800101', peg_id: '12345678901234', npk: '1234567890123', nuptk: '1234567890123456' },
+        'MADRASAH'
+      ),
+      'NIP: 19800101 • PegID: 12345678901234 • NPK / NUPTK: 1234567890123 / 1234567890123456'
+    );
+    assert.equal(
+      formatGtkCardFooterIdentity(
+        { nip: '19800101', peg_id: '12345678901234', npk: '1234567890123', nuptk: '1234567890123456' },
+        'SEKOLAH'
+      ),
+      'NIP / NUPTK: 19800101 / 1234567890123456'
+    );
+  });
+
+  it('menentukan prioritas referensi QR GTK: NIP -> NPK -> PegID -> NUPTK -> ID', () => {
+    assert.equal(
+      resolveGtkQrReference({
+        id: 'uuid-1',
+        nip: 'NIP1',
+        npk: '1234567890123',
+        peg_id: '12345678901234',
+        nuptk: '1234567890123456',
+      }),
+      'NIP1'
+    );
+    assert.equal(
+      resolveGtkQrReference({
+        id: 'uuid-1',
+        nip: '',
+        npk: '1234567890123',
+        peg_id: '12345678901234',
+        nuptk: '1234567890123456',
+      }),
+      '1234567890123'
+    );
+    assert.equal(
+      resolveGtkQrReference({
+        id: 'uuid-1',
+        nip: null,
+        npk: null,
+        peg_id: '12345678901234',
+        nuptk: '1234567890123456',
+      }),
+      '12345678901234'
+    );
+    assert.equal(
+      resolveGtkQrReference({
+        id: 'uuid-1',
+        nip: null,
+        npk: null,
+        peg_id: null,
+        nuptk: '1234567890123456',
+      }),
+      '1234567890123456'
+    );
+    assert.equal(
+      resolveGtkQrReference({
+        id: 'uuid-1',
+        nip: null,
+        npk: null,
+        peg_id: null,
+        nuptk: null,
+      }),
+      'uuid-1'
+    );
+    // Saat SEKOLAH, NPK/PegID tersembunyi tidak boleh bocor ke QR
+    assert.equal(
+      resolveGtkQrReference(
+        {
+          id: 'uuid-1',
+          nip: null,
+          npk: '1234567890123',
+          peg_id: '12345678901234',
+          nuptk: '1234567890123456',
+        },
+        'SEKOLAH'
+      ),
+      '1234567890123456'
+    );
+  });
+
+  it('memvalidasi input client-side GTK secara konsisten untuk Madrasah & Sekolah Umum', () => {
+    assert.equal(
+      validateGtkIdentityInput({
+        peg_id: '12345678901234',
+        npk: '1234567890123',
+        nuptk: '1234567890123456',
+        isMadrasah: true,
+      }),
+      null
+    );
+    assert.equal(
+      validateGtkIdentityInput({ peg_id: '123', npk: '', nuptk: '', isMadrasah: true }),
+      'PegID harus terdiri dari tepat 14 digit angka.'
+    );
+    assert.equal(
+      validateGtkIdentityInput({ peg_id: '', npk: '123', nuptk: '', isMadrasah: true }),
+      'NPK harus terdiri dari tepat 13 digit angka.'
+    );
+    assert.equal(
+      validateGtkIdentityInput({ peg_id: '', npk: '', nuptk: '123', isMadrasah: false }),
+      'NUPTK harus terdiri dari tepat 16 digit angka.'
+    );
+    // Saat SEKOLAH, nilai peg_id/npk lama yang tersembunyi diabaikan oleh validasi UI
+    assert.equal(
+      validateGtkIdentityInput({
+        peg_id: 'invalid',
+        npk: 'invalid',
+        nuptk: '1234567890123456',
+        isMadrasah: false,
+      }),
+      null
+    );
   });
 });

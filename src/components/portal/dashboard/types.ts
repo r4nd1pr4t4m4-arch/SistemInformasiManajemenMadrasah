@@ -58,6 +58,8 @@ export interface DashboardPayload {
     id: string;
     full_name: string;
     nip: string | null;
+    npk?: string | null;
+    peg_id?: string | null;
     nuptk: string | null;
     staff_type: string;
     employment_status: string | null;

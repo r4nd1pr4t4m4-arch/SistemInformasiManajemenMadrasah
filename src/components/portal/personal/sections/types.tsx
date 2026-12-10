@@ -114,6 +114,8 @@ export interface PersonalPayload {
     id: string;
     full_name: string;
     nip?: string | null;
+    npk?: string | null;
+    peg_id?: string | null;
     nuptk?: string | null;
     staff_type?: string | null;
     home_distance_km?: number | null;

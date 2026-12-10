@@ -18,6 +18,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 import {
   AkademikErrorBanner,
   AkademikModal,
@@ -32,6 +34,8 @@ interface TeacherOpt {
   id: string;
   full_name: string;
   nip: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
   nuptk: string | null;
   staff_type: string;
   employment_status: string | null;
@@ -113,6 +117,8 @@ export default function SdmGtkModernPage() {
   const [myTeacherId, setMyTeacherId] = useState<string | null>(null);
 
   const { toast, showToast, dismissToast } = useAkademikToast();
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
 
   const [teachers, setTeachers] = useState<TeacherOpt[]>([]);
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
@@ -241,10 +247,12 @@ export default function SdmGtkModernPage() {
       (t) =>
         t.full_name.toLowerCase().includes(q) ||
         (t.nip || '').toLowerCase().includes(q) ||
+        (isMadrasah && (t.npk || '').toLowerCase().includes(q)) ||
+        (isMadrasah && (t.peg_id || '').toLowerCase().includes(q)) ||
         (t.nuptk || '').toLowerCase().includes(q) ||
         (t.position_label || '').toLowerCase().includes(q)
     );
-  }, [teachers, cardTeacherSearch]);
+  }, [teachers, cardTeacherSearch, isMadrasah]);
 
   const activeCardTeacher =
     filteredCardTeachers.find((t) => t.id === selectedCardTeacherId) ||
@@ -902,7 +910,11 @@ export default function SdmGtkModernPage() {
                       aria-label="Cari nama atau NIP GTK"
                       value={cardTeacherSearch}
                       onChange={(e) => setCardTeacherSearch(e.target.value)}
-                      placeholder="Cari nama, NIP, NUPTK, jabatan..."
+                      placeholder={
+                        isMadrasah
+                          ? 'Cari nama, NIP, PegID, NPK, NUPTK, jabatan...'
+                          : 'Cari nama, NIP, NUPTK, jabatan...'
+                      }
                       className="w-full min-w-0 min-h-[38px] rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-sm sm:text-xs"
                     />
                   </div>

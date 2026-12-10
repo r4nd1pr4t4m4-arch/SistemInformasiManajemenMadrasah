@@ -16,6 +16,8 @@ import {
 import { PermissionDeniedState } from '@/components/ui/state-views';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 import { NIK_MAX } from '@/lib/validation/identity';
 import { GtkBiodataSection } from './self-sdm/gtk-biodata-section';
 import { GuardianBiodataSection } from './self-sdm/guardian-biodata-section';
@@ -56,6 +58,8 @@ export function SelfSdmWorkspace({
 }) {
   const pathname = usePathname() || `/portal/${roleScope}/biodata-dokumen/${section}`;
   const { user: sessionUser, loading: sessionLoading } = usePortalSession();
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const requiredRoles =
     roleScope === 'gtk' ? PERMISSIONS.GTK_BIODATA_VIEW : PERMISSIONS.ORTU_BIODATA_VIEW;
   const isClientAuthorized = useMemo(
@@ -90,7 +94,15 @@ export function SelfSdmWorkspace({
     Record<string, BiodataReviewItem[]>
   >({});
   const [teachersList, setTeachersList] = useState<
-    Array<{ id: string; full_name: string; nip?: string | null; nuptk?: string | null; staff_type?: string | null }>
+    Array<{
+      id: string;
+      full_name: string;
+      nip?: string | null;
+      npk?: string | null;
+      peg_id?: string | null;
+      nuptk?: string | null;
+      staff_type?: string | null;
+    }>
   >([]);
   const [guardiansList, setGuardiansList] = useState<
     Array<{
@@ -280,7 +292,13 @@ export function SelfSdmWorkspace({
       return teachersList.map((t) => ({
         id: t.id,
         label: t.full_name,
-        sublabel: [t.staff_type, t.nip ? `NIP: ${t.nip}` : t.nuptk ? `NUPTK: ${t.nuptk}` : '']
+        sublabel: [
+          t.staff_type,
+          t.nip ? `NIP: ${t.nip}` : '',
+          isMadrasah && t.peg_id ? `PegID: ${t.peg_id}` : '',
+          isMadrasah && t.npk ? `NPK: ${t.npk}` : '',
+          t.nuptk ? `NUPTK: ${t.nuptk}` : '',
+        ]
           .filter(Boolean)
           .join(' • '),
       }));
@@ -298,7 +316,7 @@ export function SelfSdmWorkspace({
           .join(' • '),
       };
     });
-  }, [guardiansList, roleScope, teachersList]);
+  }, [guardiansList, isMadrasah, roleScope, teachersList]);
 
   useEffect(() => {
     if (sessionLoading || !sessionUser || !isClientAuthorized) return;
@@ -518,7 +536,9 @@ export function SelfSdmWorkspace({
           }
           placeholder={
             roleScope === 'gtk'
-              ? 'Cari nama GTK / NIP / NUPTK...'
+              ? isMadrasah
+                ? 'Cari nama GTK / NIP / PegID / NPK / NUPTK...'
+                : 'Cari nama GTK / NIP / NUPTK...'
               : 'Cari nama orang tua / siswa...'
           }
           options={selectorOptions}

@@ -64,7 +64,7 @@ const UpdateLetterPayloadSchema = BaseLetterPayloadSchema.extend({
 });
 
 const LETTER_SELECT_QUERY =
-  '*, student:students(id, full_name, nis, nisn, nik, gender, birth_place, birth_date, father_name, mother_name, address, status), teacher:teachers_staff(id, full_name, nip, nuptk, gender, staff_type, employment_status, education_level, major)';
+  '*, student:students(id, full_name, nis, nisn, nik, gender, birth_place, birth_date, father_name, mother_name, address, status), teacher:teachers_staff(id, full_name, nip, npk, peg_id, nuptk, gender, staff_type, employment_status, education_level, major)';
 
 function normalizeOptionalUuid(value?: string | null): string | null {
   const trimmed = value?.trim();

@@ -61,7 +61,7 @@ export async function GET() {
   const [tRes, lRes, hRes, eRes, activeYearRes] = await Promise.all([
     supabase
       .from('teachers_staff')
-      .select('id, profile_id, full_name, nip, nuptk, staff_type, employment_status, join_date, photo_url, is_active')
+      .select('id, profile_id, full_name, nip, npk, peg_id, nuptk, staff_type, employment_status, join_date, photo_url, is_active')
       .eq('is_active', true)
       .order('full_name'),
     supabase

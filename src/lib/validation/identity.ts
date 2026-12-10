@@ -4,6 +4,12 @@ import { z } from 'zod';
 export const NIK_MAX = 16;
 /** Hanya digit, maksimal 12 (No. HP / WhatsApp). */
 export const PHONE_MAX = 12;
+/** Panjang tepat NPK (13 digit angka murni). */
+export const NPK_LENGTH = 13;
+/** Panjang tepat PegID (14 digit angka murni). */
+export const PEG_ID_LENGTH = 14;
+/** Panjang tepat NUPTK (16 digit angka murni). */
+export const NUPTK_LENGTH = 16;
 /** Jeda perubahan Nama Lengkap (hari). */
 export const NAME_CHANGE_COOLDOWN_DAYS = 30;
 
@@ -18,9 +24,44 @@ const optionalDigits = (max: number, label: string) =>
     .optional()
     .nullable();
 
+const optionalExactDigits = (length: number, label: string) =>
+  z.preprocess(
+    (val) => {
+      if (val === undefined) return undefined;
+      if (val === null) return null;
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        return trimmed === '' ? null : trimmed;
+      }
+      return val;
+    },
+    z
+      .string()
+      .regex(new RegExp(`^\\d{${length}}$`), `${label} harus terdiri dari tepat ${length} digit angka.`)
+      .nullable()
+      .optional()
+  );
+
 export const nikSchema = optionalDigits(NIK_MAX, 'NIK');
 export const kkSchema = optionalDigits(NIK_MAX, 'Nomor KK');
 export const phoneSchema = optionalDigits(PHONE_MAX, 'Nomor HP');
+export const npkSchema = optionalExactDigits(NPK_LENGTH, 'NPK');
+export const pegIdSchema = optionalExactDigits(PEG_ID_LENGTH, 'PegID');
+export const nuptkSchema = optionalExactDigits(NUPTK_LENGTH, 'NUPTK');
+
+/**
+ * Mengubah error constraint unik PostgreSQL (23505) pada teachers_staff menjadi pesan ramah pengguna.
+ */
+export function formatGtkDuplicateKeyError(
+  err: { code?: string; message?: string; details?: string } | null | undefined
+): string | null {
+  if (!err || err.code !== '23505') return null;
+  const combined = `${err.message || ''} ${err.details || ''}`.toLowerCase();
+  if (combined.includes('npk')) return 'NPK sudah digunakan oleh GTK lain.';
+  if (combined.includes('peg_id')) return 'PegID sudah digunakan oleh GTK lain.';
+  if (combined.includes('nuptk')) return 'NUPTK sudah digunakan oleh GTK lain.';
+  return null;
+}
 
 export const RELIGION_OPTIONS = [
   'Islam',

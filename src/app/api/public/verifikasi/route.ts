@@ -5,6 +5,7 @@ import { extractVerificationParams } from '@/lib/verification/document-verify';
 import { UUID_RE } from '@/lib/domain/qr-gate';
 import { parseCaptchaHeader, verifyCaptchaToken } from '@/lib/security/captcha-server';
 import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
+import { buildGtkIdentityRows } from '@/lib/domain/gtk-identity';
 
 const RECEIPT_TICKET_REGEX = /^SM-\d{8}-[A-Z0-9]{4,}$/i;
 
@@ -254,71 +255,57 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // 4b. KARTU IDENTITAS DIGITAL GTK (teachers_staff: nip, nuptk, id)
+  // 4b. KARTU IDENTITAS DIGITAL GTK (teachers_staff: nip, npk, peg_id, nuptk, id)
   if ((!docType || docType === 'KARTU_GTK') && /^[A-Za-z0-9._\- ]{2,80}$/.test(ref)) {
     const cleanGtkRef = ref.replace(/\s+/g, ' ').trim();
     const compactGtkRef = cleanGtkRef.replace(/\s+/g, '');
     if (cleanGtkRef.length >= 2) {
       const isUuidGtk = UUID_RE.test(cleanGtkRef);
+      const gtkSel = 'id, full_name, nip, npk, peg_id, nuptk, staff_type, employment_status, is_active';
 
       const gtkLookups = [
-        supabase
-          .from('teachers_staff')
-          .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
-          .eq('nip', cleanGtkRef)
-          .limit(1)
-          .maybeSingle(),
-        supabase
-          .from('teachers_staff')
-          .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
-          .eq('nuptk', cleanGtkRef)
-          .limit(1)
-          .maybeSingle(),
+        supabase.from('teachers_staff').select(gtkSel).eq('nip', cleanGtkRef).limit(1).maybeSingle(),
+        supabase.from('teachers_staff').select(gtkSel).eq('npk', cleanGtkRef).limit(1).maybeSingle(),
+        supabase.from('teachers_staff').select(gtkSel).eq('peg_id', cleanGtkRef).limit(1).maybeSingle(),
+        supabase.from('teachers_staff').select(gtkSel).eq('nuptk', cleanGtkRef).limit(1).maybeSingle(),
       ];
       if (compactGtkRef !== cleanGtkRef) {
         gtkLookups.push(
-          supabase
-            .from('teachers_staff')
-            .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
-            .eq('nip', compactGtkRef)
-            .limit(1)
-            .maybeSingle(),
-          supabase
-            .from('teachers_staff')
-            .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
-            .eq('nuptk', compactGtkRef)
-            .limit(1)
-            .maybeSingle()
+          supabase.from('teachers_staff').select(gtkSel).eq('nip', compactGtkRef).limit(1).maybeSingle(),
+          supabase.from('teachers_staff').select(gtkSel).eq('npk', compactGtkRef).limit(1).maybeSingle(),
+          supabase.from('teachers_staff').select(gtkSel).eq('peg_id', compactGtkRef).limit(1).maybeSingle(),
+          supabase.from('teachers_staff').select(gtkSel).eq('nuptk', compactGtkRef).limit(1).maybeSingle()
         );
       }
       if (isUuidGtk) {
         gtkLookups.push(
-          supabase
-            .from('teachers_staff')
-            .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
-            .eq('id', cleanGtkRef)
-            .limit(1)
-            .maybeSingle()
+          supabase.from('teachers_staff').select(gtkSel).eq('id', cleanGtkRef).limit(1).maybeSingle()
         );
       }
 
-      const gtkResults = await Promise.all(gtkLookups);
+      const [gtkResults, instSettingsRes] = await Promise.all([
+        Promise.all(gtkLookups),
+        supabase.from('institution_settings').select('institution_type').limit(1).maybeSingle(),
+      ]);
       let teacher = gtkResults.find((r) => Boolean(r.data))?.data || null;
 
       if (!teacher && /^\d{8,24}$/.test(compactGtkRef)) {
         const { data: activeTeachers } = await supabase
           .from('teachers_staff')
-          .select('id, full_name, nip, nuptk, staff_type, employment_status, is_active')
+          .select(gtkSel)
           .limit(500);
         teacher =
           (activeTeachers || []).find(
             (t) =>
               t.nip?.replace(/\s+/g, '') === compactGtkRef ||
+              t.npk?.replace(/\s+/g, '') === compactGtkRef ||
+              t.peg_id?.replace(/\s+/g, '') === compactGtkRef ||
               t.nuptk?.replace(/\s+/g, '') === compactGtkRef
           ) || null;
       }
 
       if (teacher) {
+        const institutionType = instSettingsRes.data?.institution_type || 'MADRASAH';
         const categoryLabel =
           teacher.staff_type === 'GURU'
             ? 'Guru / Pendidik'
@@ -334,8 +321,10 @@ export async function GET(request: NextRequest) {
           details: [
             { label: 'Nama Lengkap', value: teacher.full_name },
             { label: 'Kategori GTK', value: categoryLabel },
-            { label: 'NIP', value: teacher.nip || '-' },
-            { label: 'NUPTK', value: teacher.nuptk || '-' },
+            ...buildGtkIdentityRows(teacher, institutionType).map(([label, value]) => ({
+              label,
+              value,
+            })),
             { label: 'Status Kepegawaian', value: teacher.employment_status || '-' },
             { label: 'Status Keaktifan', value: teacher.is_active ? 'AKTIF' : 'NONAKTIF' },
           ],

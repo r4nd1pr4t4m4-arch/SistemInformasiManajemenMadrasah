@@ -61,6 +61,8 @@ export interface GtkFormState {
   id: string;
   full_name: string;
   nip: string;
+  npk: string;
+  peg_id: string;
   nuptk: string;
   nik: string;
   gender: string;
@@ -108,6 +110,8 @@ export const INITIAL_GTK_FORM: GtkFormState = {
   id: '',
   full_name: '',
   nip: '',
+  npk: '',
+  peg_id: '',
   nuptk: '',
   nik: '',
   gender: 'L',
@@ -136,6 +140,8 @@ export function mapTeacherToGtkForm(teacher: Record<string, unknown>): GtkFormSt
     id: String(teacher.id || ''),
     full_name: String(teacher.full_name || ''),
     nip: String(teacher.nip || ''),
+    npk: String(teacher.npk || ''),
+    peg_id: String(teacher.peg_id || ''),
     nuptk: String(teacher.nuptk || ''),
     nik: String(teacher.nik || ''),
     gender: teacher.gender === 'P' ? 'P' : 'L',

@@ -98,6 +98,8 @@ interface TeacherOpt {
   id: string;
   full_name: string;
   nip: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
   nuptk?: string | null;
   gender?: string | null;
   staff_type?: string | null;

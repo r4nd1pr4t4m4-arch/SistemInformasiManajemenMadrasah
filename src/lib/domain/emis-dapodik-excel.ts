@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import type { InstitutionType } from '@/types/database';
 
 export interface EmisDapodikStudentRecord {
   full_name: string;
@@ -20,6 +21,8 @@ export interface EmisDapodikTeacherRecord {
   full_name: string;
   staff_type: 'GURU' | 'TATA_USAHA' | 'LAINNYA';
   nip?: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
   nuptk?: string | null;
   nik?: string | null;
   gender: 'L' | 'P';
@@ -36,6 +39,11 @@ function normalizeHeaderKey(rawKey: string): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
+}
+
+function normalizeExcelNumericId(raw: string): string | null {
+  const cleaned = raw.replace(/^'+/, '').replace(/\s+/g, '').trim();
+  return cleaned || null;
 }
 
 function getRowField(row: Record<string, unknown>, aliases: string[]): string {
@@ -251,6 +259,8 @@ export function exportTeachersEmisDapodikXlsx(
     full_name: string;
     staff_type?: string | null;
     nip?: string | null;
+    npk?: string | null;
+    peg_id?: string | null;
     nuptk?: string | null;
     nik?: string | null;
     gender?: 'L' | 'P' | null;
@@ -259,22 +269,31 @@ export function exportTeachersEmisDapodikXlsx(
     major?: string | null;
     phone?: string | null;
     email?: string | null;
-  }>
+  }>,
+  institutionType?: InstitutionType | string | null
 ) {
-  const rows = teachers.map((t, idx) => ({
-    No: idx + 1,
-    'Nama Lengkap & Gelar': t.full_name,
-    'Jenis GTK': t.staff_type || 'GURU',
-    'L/P': t.gender || 'L',
-    NIP: t.nip || '',
-    NUPTK: t.nuptk || '',
-    NIK: t.nik || '',
-    'Status Kepegawaian': t.employment_status || 'GTY',
-    'Pendidikan Terakhir': t.education_level || '',
-    'Jurusan / Prodi': t.major || '',
-    'No. HP / WA': t.phone || '',
-    Email: t.email || '',
-  }));
+  const isMadrasah = institutionType === 'MADRASAH';
+  const rows = teachers.map((t, idx) => {
+    const base: Record<string, string | number> = {
+      No: idx + 1,
+      'Nama Lengkap & Gelar': t.full_name,
+      'Jenis GTK': t.staff_type || 'GURU',
+      'L/P': t.gender || 'L',
+      NIP: t.nip || '',
+    };
+    if (isMadrasah) {
+      base.PegID = t.peg_id || '';
+      base.NPK = t.npk || '';
+    }
+    base.NUPTK = t.nuptk || '';
+    base.NIK = t.nik || '';
+    base['Status Kepegawaian'] = t.employment_status || 'GTY';
+    base['Pendidikan Terakhir'] = t.education_level || '';
+    base['Jurusan / Prodi'] = t.major || '';
+    base['No. HP / WA'] = t.phone || '';
+    base.Email = t.email || '';
+    return base;
+  });
 
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
@@ -286,37 +305,75 @@ export function exportTeachersEmisDapodikXlsx(
 /**
  * Unduh Template Excel Impor GTK standar EMIS / Simpatika / Dapodik.
  */
-export function downloadTeacherTemplateXlsx() {
-  const sampleRows = [
-    {
-      'Nama Lengkap & Gelar': 'Drs. Budi Santoso, M.Pd.',
-      'Jenis GTK (GURU/TATA_USAHA/LAINNYA)': 'GURU',
-      'L/P': 'L',
-      NIP: '198001012005011001',
-      NUPTK: '1234567890123456',
-      NIK: '3201010101800001',
-      'Status Kepegawaian (GTY/GTT/PNS/PPPK/PTY/PTT)': 'GTY',
-      'Pendidikan Terakhir': 'S2',
-      'Jurusan / Prodi': 'Pendidikan Matematika',
-      'No. HP / WA': '081234567891',
-      Email: 'budi.santoso@madrasah.sch.id',
-      'Jabatan Awal': 'Guru Mata Pelajaran',
-    },
-    {
-      'Nama Lengkap & Gelar': 'Rina Kartika, S.E.',
-      'Jenis GTK (GURU/TATA_USAHA/LAINNYA)': 'TATA_USAHA',
-      'L/P': 'P',
-      NIP: '',
-      NUPTK: '',
-      NIK: '3201014202900002',
-      'Status Kepegawaian (GTY/GTT/PNS/PPPK/PTY/PTT)': 'PTY',
-      'Pendidikan Terakhir': 'S1',
-      'Jurusan / Prodi': 'Manajemen',
-      'No. HP / WA': '081298765433',
-      Email: 'rina.tu@madrasah.sch.id',
-      'Jabatan Awal': 'Staf Tata Usaha',
-    },
-  ];
+export function downloadTeacherTemplateXlsx(
+  institutionType?: InstitutionType | string | null
+) {
+  const isMadrasah = institutionType === 'MADRASAH';
+  const sampleRows = isMadrasah
+    ? [
+        {
+          'Nama Lengkap & Gelar': 'Drs. Budi Santoso, M.Pd.',
+          'Jenis GTK (GURU/TATA_USAHA/LAINNYA)': 'GURU',
+          'L/P': 'L',
+          NIP: '198001012005011001',
+          PegID: '12345678901234',
+          NPK: '1234567890123',
+          NUPTK: '1234567890123456',
+          NIK: '3201010101800001',
+          'Status Kepegawaian (GTY/GTT/PNS/PPPK/PTY/PTT)': 'GTY',
+          'Pendidikan Terakhir': 'S2',
+          'Jurusan / Prodi': 'Pendidikan Matematika',
+          'No. HP / WA': '081234567891',
+          Email: 'budi.santoso@madrasah.sch.id',
+          'Jabatan Awal': 'Guru Mata Pelajaran',
+        },
+        {
+          'Nama Lengkap & Gelar': 'Rina Kartika, S.E.',
+          'Jenis GTK (GURU/TATA_USAHA/LAINNYA)': 'TATA_USAHA',
+          'L/P': 'P',
+          NIP: '',
+          PegID: '98765432109876',
+          NPK: '',
+          NUPTK: '',
+          NIK: '3201014202900002',
+          'Status Kepegawaian (GTY/GTT/PNS/PPPK/PTY/PTT)': 'PTY',
+          'Pendidikan Terakhir': 'S1',
+          'Jurusan / Prodi': 'Manajemen',
+          'No. HP / WA': '081298765433',
+          Email: 'rina.tu@madrasah.sch.id',
+          'Jabatan Awal': 'Staf Tata Usaha',
+        },
+      ]
+    : [
+        {
+          'Nama Lengkap & Gelar': 'Drs. Budi Santoso, M.Pd.',
+          'Jenis GTK (GURU/TATA_USAHA/LAINNYA)': 'GURU',
+          'L/P': 'L',
+          NIP: '198001012005011001',
+          NUPTK: '1234567890123456',
+          NIK: '3201010101800001',
+          'Status Kepegawaian (GTY/GTT/PNS/PPPK/PTY/PTT)': 'GTY',
+          'Pendidikan Terakhir': 'S2',
+          'Jurusan / Prodi': 'Pendidikan Matematika',
+          'No. HP / WA': '081234567891',
+          Email: 'budi.santoso@sekolah.sch.id',
+          'Jabatan Awal': 'Guru Mata Pelajaran',
+        },
+        {
+          'Nama Lengkap & Gelar': 'Rina Kartika, S.E.',
+          'Jenis GTK (GURU/TATA_USAHA/LAINNYA)': 'TATA_USAHA',
+          'L/P': 'P',
+          NIP: '',
+          NUPTK: '',
+          NIK: '3201014202900002',
+          'Status Kepegawaian (GTY/GTT/PNS/PPPK/PTY/PTT)': 'PTY',
+          'Pendidikan Terakhir': 'S1',
+          'Jurusan / Prodi': 'Manajemen',
+          'No. HP / WA': '081298765433',
+          Email: 'rina.tu@sekolah.sch.id',
+          'Jabatan Awal': 'Staf Tata Usaha',
+        },
+      ];
 
   const ws = XLSX.utils.json_to_sheet(sampleRows);
   const wb = XLSX.utils.book_new();
@@ -365,7 +422,15 @@ export async function parseTeacherImportXlsx(
     ]);
     const genderRaw = getRowField(row, ['L/P', 'JK', 'Jenis Kelamin', 'Gender']);
     const nip = getRowField(row, ['NIP', 'Nomor Induk Pegawai']) || null;
-    const nuptk = getRowField(row, ['NUPTK', 'Nomor Unik Pendidik dan Tenaga Kependidikan']) || null;
+    const pegId = normalizeExcelNumericId(
+      getRowField(row, ['PegID', 'Peg ID', 'PEGID', 'ID Pegawai', 'peg_id'])
+    );
+    const npk = normalizeExcelNumericId(
+      getRowField(row, ['NPK', 'Nomor Pendidik Kemenag', 'npk'])
+    );
+    const nuptk = normalizeExcelNumericId(
+      getRowField(row, ['NUPTK', 'Nomor Unik Pendidik dan Tenaga Kependidikan'])
+    );
     const nik = getRowField(row, ['NIK', 'Nomor Induk Kependudukan']) || null;
     const empStatus =
       getRowField(row, [
@@ -387,6 +452,8 @@ export async function parseTeacherImportXlsx(
       full_name: fullName,
       staff_type: normalizeStaffType(staffTypeRaw),
       nip,
+      npk,
+      peg_id: pegId,
       nuptk,
       nik,
       gender: normalizeGender(genderRaw),

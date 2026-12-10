@@ -19,7 +19,7 @@ export interface NormalizedGateRef {
 
 /**
  * Menormalkan kode QR / nomor induk dari scanner kamera maupun USB scanner.
- * Mendukung URL `/verifikasi?ref=...&type=...`, payload legacy `SIMMS:...`, maupun NIP/NUPTK/NIS/NISN mentah.
+ * Mendukung URL `/verifikasi?ref=...&type=...`, payload legacy `SIMMS:...`, maupun NIP/NPK/PegID/NUPTK/NIS/NISN mentah.
  */
 export function normalizeGateRef(rawCode: string): NormalizedGateRef {
   const { ref, type } = extractVerificationParams(rawCode);

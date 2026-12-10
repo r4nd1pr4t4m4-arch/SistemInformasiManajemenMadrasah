@@ -3,7 +3,14 @@ import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { hasAnyRole } from '@/lib/auth/session';
-import { normalizeThesisKeywords, thesisArticleUrlSchema } from '@/lib/validation/identity';
+import {
+  formatGtkDuplicateKeyError,
+  normalizeThesisKeywords,
+  npkSchema,
+  nuptkSchema,
+  pegIdSchema,
+  thesisArticleUrlSchema,
+} from '@/lib/validation/identity';
 import { sanitizeApiError } from '@/lib/security/api-error';
 import {
   ALL_ALUMNI_ACTIVITIES,
@@ -17,7 +24,9 @@ const GtkCreateSchema = z.object({
   full_name: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter.').max(160),
   staff_type: z.enum(['GURU', 'TATA_USAHA', 'LAINNYA']).default('GURU'),
   nip: z.string().optional().nullable(),
-  nuptk: z.string().optional().nullable(),
+  npk: npkSchema,
+  peg_id: pegIdSchema,
+  nuptk: nuptkSchema,
   nik: z.string().optional().nullable(),
   gender: z.enum(['L', 'P']).optional().nullable(),
   birth_place: z.string().optional().nullable(),
@@ -342,7 +351,11 @@ export async function POST(request: NextRequest) {
         .insert(insertPayload)
         .select('*')
         .single();
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (error) {
+        const dupMsg = formatGtkDuplicateKeyError(error);
+        if (dupMsg) return NextResponse.json({ error: dupMsg }, { status: 409 });
+        return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      }
       return NextResponse.json({ item: data }, { status: 201 });
     }
 
@@ -482,7 +495,11 @@ export async function PATCH(request: NextRequest) {
         .eq('id', id)
         .select('*')
         .maybeSingle();
-      if (error) return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      if (error) {
+        const dupMsg = formatGtkDuplicateKeyError(error);
+        if (dupMsg) return NextResponse.json({ error: dupMsg }, { status: 409 });
+        return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      }
       if (!data) return NextResponse.json({ error: 'Data GTK tidak ditemukan.' }, { status: 404 });
       return NextResponse.json({ item: data });
     }

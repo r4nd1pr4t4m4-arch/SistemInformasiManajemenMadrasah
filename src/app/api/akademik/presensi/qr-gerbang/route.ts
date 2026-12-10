@@ -169,6 +169,8 @@ interface MatchedTeacher {
   profile_id: string | null;
   full_name: string;
   nip: string | null;
+  npk: string | null;
+  peg_id: string | null;
   nuptk: string | null;
   staff_type: string;
 }
@@ -375,13 +377,27 @@ export async function POST(request: Request) {
 
     const gtkQueries: Array<PromiseLike<{ data: MatchedTeacher | null }>> = [];
     if (shouldSearchGtk) {
-      const sel = 'id, profile_id, full_name, nip, nuptk, staff_type';
+      const sel = 'id, profile_id, full_name, nip, npk, peg_id, nuptk, staff_type';
       gtkQueries.push(
         supabase
           .from('teachers_staff')
           .select(sel)
           .eq('is_active', true)
           .eq('nip', cleanRef)
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('teachers_staff')
+          .select(sel)
+          .eq('is_active', true)
+          .eq('npk', cleanRef)
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('teachers_staff')
+          .select(sel)
+          .eq('is_active', true)
+          .eq('peg_id', cleanRef)
           .limit(1)
           .maybeSingle(),
         supabase
@@ -399,6 +415,20 @@ export async function POST(request: Request) {
             .select(sel)
             .eq('is_active', true)
             .eq('nip', compactRef)
+            .limit(1)
+            .maybeSingle(),
+          supabase
+            .from('teachers_staff')
+            .select(sel)
+            .eq('is_active', true)
+            .eq('npk', compactRef)
+            .limit(1)
+            .maybeSingle(),
+          supabase
+            .from('teachers_staff')
+            .select(sel)
+            .eq('is_active', true)
+            .eq('peg_id', compactRef)
             .limit(1)
             .maybeSingle(),
           supabase
@@ -431,17 +461,19 @@ export async function POST(request: Request) {
     const student = studentResList.find((r) => Boolean(r.data))?.data || null;
     let teacher = gtkResList.find((r) => Boolean(r.data))?.data || null;
 
-    // Fallback aman jika NIP/NUPTK GTK tersimpan dengan spasi berbeda di DB
+    // Fallback aman jika NIP/NPK/PegID/NUPTK GTK tersimpan dengan spasi berbeda di DB
     if (!student && !teacher && shouldSearchGtk && /^\d{8,24}$/.test(compactRef)) {
       const { data: activeTeachers } = await supabase
         .from('teachers_staff')
-        .select('id, profile_id, full_name, nip, nuptk, staff_type')
+        .select('id, profile_id, full_name, nip, npk, peg_id, nuptk, staff_type')
         .eq('is_active', true)
         .limit(500);
       teacher =
         (activeTeachers || []).find(
           (t) =>
             t.nip?.replace(/\s+/g, '') === compactRef ||
+            t.npk?.replace(/\s+/g, '') === compactRef ||
+            t.peg_id?.replace(/\s+/g, '') === compactRef ||
             t.nuptk?.replace(/\s+/g, '') === compactRef
         ) || null;
     }

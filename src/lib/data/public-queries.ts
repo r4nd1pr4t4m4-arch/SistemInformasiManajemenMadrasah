@@ -91,7 +91,7 @@ export async function getPublicDirectoryData() {
       supabase
         .from('teachers_staff')
         .select(
-          'id, full_name, staff_type, nip, nuptk, employment_status, join_date, education_level, major, last_campus, graduation_year, thesis_title, thesis_abstract, thesis_keywords, thesis_article_url, photo_url'
+          'id, full_name, staff_type, nip, npk, peg_id, nuptk, employment_status, join_date, education_level, major, last_campus, graduation_year, thesis_title, thesis_abstract, thesis_keywords, thesis_article_url, photo_url'
         )
         .eq('is_active', true)
         .eq('show_in_public_directory', true)

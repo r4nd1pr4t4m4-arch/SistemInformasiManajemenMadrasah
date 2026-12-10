@@ -1,5 +1,10 @@
 import QRCode from 'qrcode';
 import { buildVerificationUrl } from '@/lib/verification/document-verify';
+import {
+  buildGtkIdentityRows,
+  formatGtkCardFooterIdentity,
+  resolveGtkQrReference,
+} from '@/lib/domain/gtk-identity';
 
 export interface CardInstitutionInfo {
   name: string;
@@ -49,6 +54,8 @@ export interface GtkCardData {
   id: string;
   full_name: string;
   nip?: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
   nuptk?: string | null;
   staff_type: 'GURU' | 'TATA_USAHA' | 'LAINNYA' | string;
   employment_status?: string | null;
@@ -59,9 +66,10 @@ export interface GtkCardData {
 }
 
 export function buildGtkCardQrPayload(
-  teacher: Pick<GtkCardData, 'id' | 'nip' | 'nuptk'>
+  teacher: Pick<GtkCardData, 'id' | 'nip' | 'npk' | 'peg_id' | 'nuptk'>,
+  institutionType?: CardInstitutionInfo['institution_type']
 ): string {
-  const ref = teacher.nip?.trim() || teacher.nuptk?.trim() || teacher.id;
+  const ref = resolveGtkQrReference(teacher, institutionType);
   return buildVerificationUrl({ ref, type: 'KARTU_GTK' });
 }
 
@@ -930,7 +938,7 @@ export async function renderGtkCardFrontCanvas(
   canvas.height = CARD_HEIGHT;
   const ctx = canvas.getContext('2d')!;
 
-  const qrPayload = buildGtkCardQrPayload(teacher);
+  const qrPayload = buildGtkCardQrPayload(teacher, institution.institution_type);
   const [logoImg, photoImg, qrImg] = await Promise.all([
     loadImageSafe(institution.logo_url),
     loadImageSafe(teacher.photo_url),
@@ -1103,13 +1111,13 @@ export async function renderGtkCardFrontCanvas(
 
   const tmtValue = teacher.join_date ? formatDateId(teacher.join_date) : '-';
   const rows: Array<[string, string]> = [
-    ['NIP', teacher.nip || '-'],
-    ['NUPTK', teacher.nuptk || '-'],
+    ...buildGtkIdentityRows(teacher, institution.institution_type),
     ['Status Pegawai', `${teacher.employment_status || 'GTY'} • ${staffCategory}`],
     ['TMT Bergabung', tmtValue],
   ];
 
-  let rowY = divY + 18;
+  const rowStep = rows.length > 4 ? 32 : 38;
+  let rowY = divY + (rows.length > 4 ? 14 : 18);
   ctx.textBaseline = 'top';
   for (const [label, val] of rows) {
     ctx.fillStyle = '#64748b';
@@ -1119,7 +1127,7 @@ export async function renderGtkCardFrontCanvas(
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 17px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(`:  ${val}`, infoX + 148, rowY, 326);
-    rowY += 38;
+    rowY += rowStep;
   }
 
   // High-contrast QR box on right for fast gate scanner recognition
@@ -1172,7 +1180,10 @@ export async function renderGtkCardBackCanvas(
   canvas.height = CARD_HEIGHT;
   const ctx = canvas.getContext('2d')!;
 
-  const qrImg = await generateQrImage(buildGtkCardQrPayload(teacher), { margin: 3, width: 240 });
+  const qrImg = await generateQrImage(
+    buildGtkCardQrPayload(teacher, institution.institution_type),
+    { margin: 3, width: 240 }
+  );
 
   drawCardShell(ctx, CARD_WIDTH, CARD_HEIGHT, '#ffffff');
   drawDecorativePattern(ctx, '#064e3b', CARD_WIDTH, CARD_HEIGHT);
@@ -1256,7 +1267,12 @@ export async function renderGtkCardBackCanvas(
   ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`NIP / NUPTK: ${teacher.nip || '-'} / ${teacher.nuptk || '-'}`, 44, CARD_HEIGHT - 22);
+  ctx.fillText(
+    formatGtkCardFooterIdentity(teacher, institution.institution_type),
+    44,
+    CARD_HEIGHT - 22,
+    620
+  );
   ctx.fillStyle = '#a7f3d0';
   ctx.textAlign = 'right';
   ctx.fillText(institution.website_url || institution.email || 'SiM-M Digital ID GTK', CARD_WIDTH - 44, CARD_HEIGHT - 22);

@@ -12,6 +12,8 @@ import {
   type BiodataReviewItem,
 } from '@/components/sdm/biodata-reviews/types';
 import { digitsOnly, NIK_MAX } from '@/lib/validation/identity';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 import type { GtkFormState, GtkSelfPayload } from './types';
 
 interface GtkBiodataSectionProps {
@@ -41,6 +43,8 @@ export function GtkBiodataSection({
   onReviewSaved,
   onNotifyToast,
 }: GtkBiodataSectionProps) {
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const teacherId = String(gtkData.teacher.id || '');
   const reviewMap = useMemo(() => buildReviewMap(reviews), [reviews]);
   const getFieldReview = (key: string) =>
@@ -126,6 +130,40 @@ export function GtkBiodataSection({
               placeholder="-"
             />
           </div>
+          {isMadrasah && (
+            <>
+              <div className="min-w-0">
+                <label
+                  htmlFor="gtk-peg-id"
+                  className="block text-[11px] font-semibold text-slate-600 mb-1"
+                >
+                  PegID <span className="text-[10px] text-slate-400">(Dikelola Admin/TU)</span>
+                </label>
+                <input
+                  id="gtk-peg-id"
+                  value={gtkForm.peg_id}
+                  disabled
+                  className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-slate-100 text-slate-500 font-mono cursor-not-allowed px-3 py-2 text-sm sm:text-xs"
+                  placeholder="-"
+                />
+              </div>
+              <div className="min-w-0">
+                <label
+                  htmlFor="gtk-npk"
+                  className="block text-[11px] font-semibold text-slate-600 mb-1"
+                >
+                  NPK <span className="text-[10px] text-slate-400">(Dikelola Admin/TU)</span>
+                </label>
+                <input
+                  id="gtk-npk"
+                  value={gtkForm.npk}
+                  disabled
+                  className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-slate-100 text-slate-500 font-mono cursor-not-allowed px-3 py-2 text-sm sm:text-xs"
+                  placeholder="-"
+                />
+              </div>
+            </>
+          )}
           <div className="min-w-0">
             <label
               htmlFor="gtk-nuptk"
@@ -137,7 +175,7 @@ export function GtkBiodataSection({
               id="gtk-nuptk"
               value={gtkForm.nuptk}
               disabled
-              className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed px-3 py-2 text-sm sm:text-xs"
+              className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-slate-100 text-slate-500 font-mono cursor-not-allowed px-3 py-2 text-sm sm:text-xs"
               placeholder="-"
             />
           </div>

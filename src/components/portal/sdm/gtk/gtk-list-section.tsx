@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { PAGE_SIZE, STAFF_TYPE_LABELS, type GtkItem, type GtkStats } from './types';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 
 type GtkListSectionProps = {
   stats: GtkStats;
@@ -69,6 +71,8 @@ export function GtkListSection({
   onOpenEdit,
   onRequestDelete,
 }: GtkListSectionProps) {
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   return (
     <>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -118,7 +122,11 @@ export function GtkListSection({
               type="text"
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Cari nama, NIP, NUPTK, atau email..."
+              placeholder={
+                isMadrasah
+                  ? 'Cari nama, NIP, PegID, NPK, NUPTK, atau email...'
+                  : 'Cari nama, NIP, NUPTK, atau email...'
+              }
               aria-label="Cari data GTK"
               className="w-full pl-9 pr-8 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
@@ -252,9 +260,32 @@ export function GtkListSection({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 bg-white rounded-xl p-2 border border-slate-100">
-                      <div className="truncate">NIP: {item.nip || '-'}</div>
-                      <div className="truncate">NUPTK: {item.nuptk || '-'}</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-600 bg-white rounded-xl p-2.5 border border-slate-100 min-w-0">
+                      <div className="min-w-0 break-all font-mono">
+                        <span className="font-sans text-slate-400">NIP:</span> {item.nip || '-'}
+                      </div>
+                      {isMadrasah ? (
+                        <>
+                          <div className="min-w-0 break-all font-mono">
+                            <span className="font-sans text-slate-400">PegID:</span>{' '}
+                            {item.peg_id || '-'}
+                          </div>
+                          <div className="min-w-0 break-all font-mono">
+                            <span className="font-sans text-slate-400">NPK:</span>{' '}
+                            {item.npk || '-'}
+                          </div>
+                          {item.nuptk && (
+                            <div className="min-w-0 break-all font-mono">
+                              <span className="font-sans text-slate-400">NUPTK:</span> {item.nuptk}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="min-w-0 break-all font-mono">
+                          <span className="font-sans text-slate-400">NUPTK:</span>{' '}
+                          {item.nuptk || '-'}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-slate-200/70">
@@ -299,7 +330,9 @@ export function GtkListSection({
                   <tr className="border-b border-slate-200 text-left text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">
                     <th className="py-3 px-3">Nama &amp; Kontak</th>
                     <th className="py-3 px-3">Jenis &amp; Status Pegawai</th>
-                    <th className="py-3 px-3">NIP / NUPTK</th>
+                    <th className="py-3 px-3">
+                      {isMadrasah ? 'NIP / PegID / NPK' : 'NIP / NUPTK'}
+                    </th>
                     <th className="py-3 px-3">Akun Portal</th>
                     <th className="py-3 px-3">Status</th>
                     <th className="py-3 px-3 text-right">Aksi</th>
@@ -324,9 +357,33 @@ export function GtkListSection({
                             {item.employment_status || '-'} · {item.education_level || '-'}
                           </p>
                         </td>
-                        <td className="py-3 px-3 text-xs text-slate-600 tabular-nums">
-                          <div>NIP: {item.nip || '-'}</div>
-                          <div>NUPTK: {item.nuptk || '-'}</div>
+                        <td className="py-3 px-3 text-xs text-slate-600 tabular-nums space-y-0.5 max-w-[230px]">
+                          <div className="break-all font-mono">
+                            <span className="font-sans text-slate-400">NIP:</span> {item.nip || '-'}
+                          </div>
+                          {isMadrasah ? (
+                            <>
+                              <div className="break-all font-mono">
+                                <span className="font-sans text-slate-400">PegID:</span>{' '}
+                                {item.peg_id || '-'}
+                              </div>
+                              <div className="break-all font-mono">
+                                <span className="font-sans text-slate-400">NPK:</span>{' '}
+                                {item.npk || '-'}
+                              </div>
+                              {item.nuptk && (
+                                <div className="break-all font-mono">
+                                  <span className="font-sans text-slate-400">NUPTK:</span>{' '}
+                                  {item.nuptk}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div className="break-all font-mono">
+                              <span className="font-sans text-slate-400">NUPTK:</span>{' '}
+                              {item.nuptk || '-'}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-3 text-xs">
                           {item.profile ? (

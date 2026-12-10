@@ -29,6 +29,8 @@ export interface TeacherRow {
   staff_type: string;
   full_name: string;
   nip: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
   nuptk: string | null;
   nik?: string | null;
   gender?: 'L' | 'P' | null;

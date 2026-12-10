@@ -801,6 +801,8 @@ export async function GET(request: NextRequest) {
         id: activeTeacher.id,
         full_name: activeTeacher.full_name,
         nip: activeTeacher.nip ?? null,
+        npk: activeTeacher.npk ?? null,
+        peg_id: activeTeacher.peg_id ?? null,
         nuptk: activeTeacher.nuptk ?? null,
         staff_type: activeTeacher.staff_type ?? null,
         home_distance_km: activeTeacher.home_distance_km ?? null,

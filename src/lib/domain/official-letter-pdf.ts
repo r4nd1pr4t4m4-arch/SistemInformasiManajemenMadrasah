@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import QRCode from 'qrcode';
 import { buildVerificationUrl } from '@/lib/verification/document-verify';
 import { drawLogoInBox, loadInstitutionLogoForPdf } from './pdf-logo-helper';
+import { buildGtkIdentityRows, isMadrasahInstitution } from './gtk-identity';
 import {
   extractLinkedStudent,
   extractLinkedTeacher,
@@ -327,6 +328,8 @@ export async function generateOfficialLetterPdf(params: {
 
   const teacher = extractLinkedTeacher(letter) as
     | (ReturnType<typeof extractLinkedTeacher> & {
+        npk?: string | null;
+        peg_id?: string | null;
         nuptk?: string | null;
         gender?: string | null;
         employment_status?: string | null;
@@ -460,11 +463,21 @@ export async function generateOfficialLetterPdf(params: {
       );
       cursorY += 3;
     } else if (teacher?.full_name) {
+      const identityRows: Array<[string, string]> = isMadrasahInstitution(
+        institution?.institution_type
+      )
+        ? buildGtkIdentityRows(teacher, institution?.institution_type)
+        : [
+            [
+              'NIP / NUPTK',
+              `${teacher.nip || '-'}${teacher.nuptk ? ` / ${teacher.nuptk}` : ''}`,
+            ],
+          ];
       cursorY = drawKeyValueBlock(
         doc,
         [
           ['Nama Lengkap', teacher.full_name],
-          ['NIP / NUPTK', `${teacher.nip || '-'}${teacher.nuptk ? ` / ${teacher.nuptk}` : ''}`],
+          ...identityRows,
           [
             'Jabatan / Status',
             `${teacher.staff_type === 'TATA_USAHA' ? 'Tenaga Administrasi / TU' : 'Pendidik / Guru'}${

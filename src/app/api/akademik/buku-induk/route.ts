@@ -5,6 +5,12 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { getWibTodayDateString } from '@/lib/domain/jtm-late-penalty';
 import { hasAnyRole } from '@/lib/auth/session';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import {
+  formatGtkDuplicateKeyError,
+  npkSchema,
+  nuptkSchema,
+  pegIdSchema,
+} from '@/lib/validation/identity';
 
 const CreateStudentSchema = z.object({
   type: z.literal('STUDENT'),
@@ -28,7 +34,9 @@ const CreateTeacherSchema = z.object({
   staff_type: z.enum(['GURU', 'TATA_USAHA', 'LAINNYA']).default('GURU'),
   full_name: z.string().trim().min(2).max(150),
   nip: z.string().trim().max(40).optional().nullable(),
-  nuptk: z.string().trim().max(40).optional().nullable(),
+  npk: npkSchema,
+  peg_id: pegIdSchema,
+  nuptk: nuptkSchema,
   nik: z.string().trim().max(40).optional().nullable(),
   gender: z.enum(['L', 'P']),
   employment_status: z.string().trim().max(50).optional().default('GTY'),
@@ -84,7 +92,9 @@ const BulkImportTeachersSchema = z.object({
         full_name: z.string().trim().min(2).max(150),
         staff_type: z.enum(['GURU', 'TATA_USAHA', 'LAINNYA']).default('GURU'),
         nip: z.string().trim().max(40).optional().nullable(),
-        nuptk: z.string().trim().max(40).optional().nullable(),
+        npk: npkSchema,
+        peg_id: pegIdSchema,
+        nuptk: nuptkSchema,
         nik: z.string().trim().max(40).optional().nullable(),
         gender: z.enum(['L', 'P']).default('L'),
         employment_status: z.string().trim().max(50).optional().default('GTY'),
@@ -349,7 +359,10 @@ export async function POST(request: Request) {
       const parsed = CreateTeacherSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
-          { error: 'Data GTK tidak valid.', details: parsed.error.flatten() },
+          {
+            error: parsed.error.issues[0]?.message || 'Data GTK tidak valid.',
+            details: parsed.error.flatten(),
+          },
           { status: 400 }
         );
       }
@@ -389,6 +402,8 @@ export async function POST(request: Request) {
         .single();
 
       if (error || !teacher) {
+        const dupMsg = formatGtkDuplicateKeyError(error);
+        if (dupMsg) return NextResponse.json({ error: dupMsg }, { status: 409 });
         return NextResponse.json(
           { error: sanitizeApiError(error, 'Gagal menyimpan GTK.') },
           { status: 500 }
@@ -744,16 +759,71 @@ export async function POST(request: Request) {
     if (body.type === 'BULK_IMPORT_TEACHERS') {
       const parsed = BulkImportTeachersSchema.safeParse(body);
       if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0];
+        const rowIdx =
+          firstIssue && firstIssue.path[0] === 'records' && typeof firstIssue.path[1] === 'number'
+            ? firstIssue.path[1]
+            : null;
+        const baseMsg = firstIssue?.message || 'Format data impor GTK tidak valid.';
+        const formattedError = rowIdx !== null ? `Baris ${rowIdx + 1}: ${baseMsg}` : baseMsg;
         return NextResponse.json(
-          { error: 'Format data impor GTK tidak valid.', details: parsed.error.flatten() },
+          {
+            error: formattedError,
+            details: parsed.error.flatten(),
+          },
           { status: 400 }
         );
+      }
+
+      const seenNpk = new Map<string, number>();
+      const seenPegId = new Map<string, number>();
+      const seenNuptk = new Map<string, number>();
+
+      for (let i = 0; i < parsed.data.records.length; i++) {
+        const rowNum = i + 1;
+        const r = parsed.data.records[i];
+        const npkVal = r.npk?.trim() || null;
+        const pegIdVal = r.peg_id?.trim() || null;
+        const nuptkVal = r.nuptk?.trim() || null;
+
+        if (npkVal) {
+          const prev = seenNpk.get(npkVal);
+          if (prev) {
+            return NextResponse.json(
+              { error: `Duplikat NPK "${npkVal}" ditemukan pada baris ${prev} dan ${rowNum}.` },
+              { status: 400 }
+            );
+          }
+          seenNpk.set(npkVal, rowNum);
+        }
+        if (pegIdVal) {
+          const prev = seenPegId.get(pegIdVal);
+          if (prev) {
+            return NextResponse.json(
+              { error: `Duplikat PegID "${pegIdVal}" ditemukan pada baris ${prev} dan ${rowNum}.` },
+              { status: 400 }
+            );
+          }
+          seenPegId.set(pegIdVal, rowNum);
+        }
+        if (nuptkVal) {
+          const prev = seenNuptk.get(nuptkVal);
+          if (prev) {
+            return NextResponse.json(
+              { error: `Duplikat NUPTK "${nuptkVal}" ditemukan pada baris ${prev} dan ${rowNum}.` },
+              { status: 400 }
+            );
+          }
+          seenNuptk.set(nuptkVal, rowNum);
+        }
       }
 
       const payloadRows = parsed.data.records.map((r) => ({
         full_name: r.full_name.trim(),
         staff_type: r.staff_type,
         nip: r.nip?.trim() || null,
+        npk: r.npk?.trim() || null,
+        peg_id: r.peg_id?.trim() || null,
         nuptk: r.nuptk?.trim() || null,
         nik: r.nik?.trim() || null,
         gender: r.gender,
@@ -770,6 +840,8 @@ export async function POST(request: Request) {
         .select('id, full_name, phone, email');
 
       if (bulkTeacherErr || !insertedTeachers) {
+        const dupMsg = formatGtkDuplicateKeyError(bulkTeacherErr);
+        if (dupMsg) return NextResponse.json({ error: dupMsg }, { status: 409 });
         return NextResponse.json(
           { error: sanitizeApiError(bulkTeacherErr, 'Gagal mengimpor data GTK secara massal.') },
           { status: 500 }

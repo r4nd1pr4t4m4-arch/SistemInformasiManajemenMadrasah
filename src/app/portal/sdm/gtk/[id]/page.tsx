@@ -18,6 +18,8 @@ import {
   User,
 } from 'lucide-react';
 import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { buildGtkIdentityRows, isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { SdmDocumentSection, type SdmDocumentItem } from '@/components/sdm/sdm-document-section';
 
@@ -34,6 +36,8 @@ type GtkDetailRecord = {
   full_name: string;
   staff_type?: string | null;
   nip?: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
   nuptk?: string | null;
   nik?: string | null;
   gender?: 'L' | 'P' | string | null;
@@ -117,6 +121,8 @@ export default function DetailGtkPage() {
   const id = typeof params?.id === 'string' ? params.id : '';
 
   const { hasPermission } = usePortalSession();
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const sessionCanManage = hasPermission(PERMISSIONS.SDM_MANAGE);
   const [serverCanManage, setServerCanManage] = useState<boolean | null>(null);
   const canManage = serverCanManage ?? sessionCanManage;
@@ -403,10 +409,23 @@ export default function DetailGtkPage() {
                 {teacher.full_name || '-'}
               </dd>
 
-              <dt className="text-slate-500">NIP / NUPTK</dt>
-              <dd className="text-slate-800 min-w-0 break-words tabular-nums">
-                {formatPair(teacher.nip, teacher.nuptk)}
-              </dd>
+              {isMadrasah ? (
+                buildGtkIdentityRows(teacher, school.institution_type).map(([label, val]) => (
+                  <div key={label} className="contents">
+                    <dt className="text-slate-500">{label}</dt>
+                    <dd className="text-slate-800 min-w-0 break-all tabular-nums font-mono">
+                      {val}
+                    </dd>
+                  </div>
+                ))
+              ) : (
+                <>
+                  <dt className="text-slate-500">NIP / NUPTK</dt>
+                  <dd className="text-slate-800 min-w-0 break-all tabular-nums font-mono">
+                    {formatPair(teacher.nip, teacher.nuptk)}
+                  </dd>
+                </>
+              )}
 
               <dt className="text-slate-500">NIK</dt>
               <dd className="text-slate-800 min-w-0 break-words tabular-nums">

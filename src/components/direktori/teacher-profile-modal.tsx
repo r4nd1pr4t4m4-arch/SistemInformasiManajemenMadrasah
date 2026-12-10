@@ -22,6 +22,8 @@ import {
 import type { PublicTeacherItem } from './direktori-view';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 
 interface TeacherProfileModalProps {
   teacher: PublicTeacherItem;
@@ -147,6 +149,8 @@ export function TeacherProfileModal({
   onClose,
   onOpenAbstract,
 }: TeacherProfileModalProps) {
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const [copiedId, setCopiedId] = useState(false);
   const modalRef = useRef<HTMLDivElement | null>(null);
   const backdropPointerDownRef = useRef(false);
@@ -180,9 +184,13 @@ export function TeacherProfileModal({
 
   const primaryIdentifier = teacher.nip?.trim()
     ? { label: 'NIP', value: teacher.nip.trim() }
-    : teacher.nuptk?.trim()
-      ? { label: 'NUPTK', value: teacher.nuptk.trim() }
-      : null;
+    : isMadrasah && teacher.npk?.trim()
+      ? { label: 'NPK', value: teacher.npk.trim() }
+      : isMadrasah && teacher.peg_id?.trim()
+        ? { label: 'PegID', value: teacher.peg_id.trim() }
+        : teacher.nuptk?.trim()
+          ? { label: 'NUPTK', value: teacher.nuptk.trim() }
+          : null;
 
   const badgeTitle =
     teacher.staff_type === 'GURU' && subjects.length > 0
@@ -324,11 +332,21 @@ export function TeacherProfileModal({
                   </button>
                 )}
               </div>
-              <p className="text-xs sm:text-sm font-mono font-semibold text-slate-800 truncate">
+              <p className="text-xs sm:text-sm font-mono font-semibold text-slate-800 break-all">
                 {primaryIdentifier ? primaryIdentifier.value : 'Terdaftar di GTK'}
               </p>
-              {teacher.nip?.trim() && teacher.nuptk?.trim() && (
-                <p className="text-[11px] font-mono text-slate-500 truncate">
+              {isMadrasah && teacher.peg_id?.trim() && primaryIdentifier?.label !== 'PegID' && (
+                <p className="text-[11px] font-mono text-slate-500 break-all">
+                  PegID: {teacher.peg_id.trim()}
+                </p>
+              )}
+              {isMadrasah && teacher.npk?.trim() && primaryIdentifier?.label !== 'NPK' && (
+                <p className="text-[11px] font-mono text-slate-500 break-all">
+                  NPK: {teacher.npk.trim()}
+                </p>
+              )}
+              {teacher.nuptk?.trim() && primaryIdentifier?.label !== 'NUPTK' && (
+                <p className="text-[11px] font-mono text-slate-500 break-all">
                   NUPTK: {teacher.nuptk.trim()}
                 </p>
               )}

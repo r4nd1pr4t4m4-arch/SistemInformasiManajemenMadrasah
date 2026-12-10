@@ -20,6 +20,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 
 const QR_SCAN_ROLES = Array.from(
@@ -157,6 +159,8 @@ function playBeepTone(audioCtx: AudioContext | null, kind: 'ok' | 'warn' | 'err'
 
 export default function QrGerbangPage() {
   const { hasPermission } = usePortalSession();
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const canScan = hasPermission(QR_SCAN_ROLES);
   const [scanType, setScanType] = useState<'MASUK' | 'PULANG'>('MASUK');
   const [manualCode, setManualCode] = useState('');
@@ -814,8 +818,16 @@ export default function QrGerbangPage() {
                       value={manualCode}
                       onChange={(e) => setManualCode(e.target.value)}
                       maxLength={512}
-                      aria-label="Kode QR atau NIS/NISN/NIP/NUPTK manual"
-                      placeholder="Scan USB barcode atau ketik NIS / NISN / NIP / NUPTK..."
+                      aria-label={
+                        isMadrasah
+                          ? 'Kode QR atau NIS/NISN/NIP/NPK/PegID/NUPTK manual'
+                          : 'Kode QR atau NIS/NISN/NIP/NUPTK manual'
+                      }
+                      placeholder={
+                        isMadrasah
+                          ? 'Scan USB barcode atau ketik NIS / NISN / NIP / NPK / PegID / NUPTK...'
+                          : 'Scan USB barcode atau ketik NIS / NISN / NIP / NUPTK...'
+                      }
                       className="w-full min-w-0 min-h-[42px] rounded-xl border border-slate-300 bg-white pl-3 pr-9 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
                     />
                     {manualCode && (

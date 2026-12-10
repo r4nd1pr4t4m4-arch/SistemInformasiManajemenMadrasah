@@ -21,6 +21,8 @@ import {
 import { TeacherProfileModal } from './teacher-profile-modal';
 import { normalizeSafeImageUrl } from '@/lib/storage/r2-url-helper';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 
 export interface PublicEmploymentHistoryItem {
   id: string;
@@ -35,6 +37,8 @@ export interface PublicTeacherItem {
   full_name: string;
   staff_type: string | null;
   nip?: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
   nuptk?: string | null;
   employment_status: string | null;
   join_date?: string | null;
@@ -155,9 +159,15 @@ function getTeacherBadgeLabel(t: PublicTeacherItem): string {
   return formatEnumLabel(t.staff_type, 'GTK');
 }
 
-function getTeacherIdentifierLabel(t: PublicTeacherItem): string {
+function getTeacherIdentifierLabel(t: PublicTeacherItem, isMadrasah: boolean): string {
   const nip = (t.nip || '').trim();
   if (nip) return `NIP: ${nip}`;
+  if (isMadrasah) {
+    const npk = (t.npk || '').trim();
+    if (npk) return `NPK: ${npk}`;
+    const pegId = (t.peg_id || '').trim();
+    if (pegId) return `PegID: ${pegId}`;
+  }
   const nuptk = (t.nuptk || '').trim();
   if (nuptk) return `NUPTK: ${nuptk}`;
   return `Status: ${formatEnumLabel(t.employment_status, 'Aktif')}`;
@@ -177,6 +187,8 @@ export function DirektoriView({
   teachers: PublicTeacherItem[];
   achievements: PublicAchievementItem[];
 }) {
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const [activeView, setActiveView] = useState<'ALL' | 'GTK' | 'PRESTASI'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRumpun, setSelectedRumpun] = useState<string>('ALL');
@@ -287,6 +299,8 @@ export function DirektoriView({
         (t.major || '').toLowerCase().includes(q) ||
         (t.last_campus || '').toLowerCase().includes(q) ||
         (t.nip || '').toLowerCase().includes(q) ||
+        (isMadrasah && (t.npk || '').toLowerCase().includes(q)) ||
+        (isMadrasah && (t.peg_id || '').toLowerCase().includes(q)) ||
         (t.nuptk || '').toLowerCase().includes(q) ||
         (t.staff_type || '').toLowerCase().includes(q) ||
         (t.employment_status || '').toLowerCase().includes(q) ||
@@ -296,7 +310,7 @@ export function DirektoriView({
         (t.subjects || []).some((s) => s.toLowerCase().includes(q))
       );
     });
-  }, [teachers, effectiveRumpun, searchQuery]);
+  }, [teachers, effectiveRumpun, searchQuery, isMadrasah]);
 
   const filteredAchievements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -589,7 +603,7 @@ export function DirektoriView({
                               {t.full_name || 'Nama GTK'}
                             </h3>
                             <p className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">
-                              {getTeacherIdentifierLabel(t)}
+                              {getTeacherIdentifierLabel(t, isMadrasah)}
                             </p>
                           </div>
                         </div>

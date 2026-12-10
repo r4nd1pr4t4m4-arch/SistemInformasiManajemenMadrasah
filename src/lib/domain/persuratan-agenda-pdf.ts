@@ -33,6 +33,9 @@ export interface LetterTeacherRef {
   id?: string;
   full_name: string;
   nip?: string | null;
+  npk?: string | null;
+  peg_id?: string | null;
+  nuptk?: string | null;
   staff_type?: string | null;
 }
 
@@ -61,6 +64,7 @@ export interface LetterRecord {
 }
 
 export interface InstitutionInfoForLetter {
+  institution_type?: 'MADRASAH' | 'SEKOLAH' | string | null;
   name?: string | null;
   short_name?: string | null;
   address?: string | null;

@@ -14,6 +14,8 @@ import {
   clearPortalSessionCache,
   usePortalSession,
 } from '@/lib/hooks/use-portal-session';
+import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
+import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 import { LoadingState, PermissionDeniedState } from '@/components/ui/state-views';
 import { SavingsSlipModal } from '@/components/portal/keuangan/savings-slip-modal';
 import type { SavingsSlipData } from '@/lib/cards/savings-slip-png';
@@ -78,6 +80,8 @@ export function PersonalWorkspace({
 }) {
   const pathname = usePathname();
   const { user: sessionUser, roles: sessionRoles, loading: sessionLoading } = usePortalSession();
+  const school = useInstitutionSettings();
+  const isMadrasah = isMadrasahInstitution(school.institution_type);
   const [data, setData] = useState<PersonalPayload | null>(null);
   const [cachedChildren, setCachedChildren] = useState<PersonalPayload['children']>([]);
   const [selectedChildId, setSelectedChildId] = useState<string>('');
@@ -289,9 +293,13 @@ export function PersonalWorkspace({
                   {data.teacher.full_name}
                   {data.teacher.nip
                     ? ` (NIP: ${data.teacher.nip})`
-                    : data.teacher.nuptk
-                      ? ` (NUPTK: ${data.teacher.nuptk})`
-                      : ''}
+                    : isMadrasah && data.teacher.npk
+                      ? ` (NPK: ${data.teacher.npk})`
+                      : isMadrasah && data.teacher.peg_id
+                        ? ` (PegID: ${data.teacher.peg_id})`
+                        : data.teacher.nuptk
+                          ? ` (NUPTK: ${data.teacher.nuptk})`
+                          : ''}
                 </span>
               </span>
             </div>

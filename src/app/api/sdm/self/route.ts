@@ -162,7 +162,7 @@ export async function GET(request: NextRequest) {
         .maybeSingle(),
       supabase
         .from('teachers_staff')
-        .select('id, full_name, nip, nuptk, staff_type, profile_id')
+        .select('id, full_name, nip, npk, peg_id, nuptk, staff_type, profile_id')
         .order('full_name', { ascending: true }),
     ]);
 
@@ -317,7 +317,7 @@ export async function GET(request: NextRequest) {
     canReview && (!requestedScope || requestedScope === 'gtk')
       ? supabase
           .from('teachers_staff')
-          .select('id, full_name, nip, nuptk, staff_type, profile_id')
+          .select('id, full_name, nip, npk, peg_id, nuptk, staff_type, profile_id')
           .order('full_name', { ascending: true })
       : Promise.resolve({ data: [] as Record<string, unknown>[] }),
     canReview && (!requestedScope || requestedScope === 'orang-tua')
