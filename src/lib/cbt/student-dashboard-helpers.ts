@@ -197,7 +197,7 @@ export function shouldRequireMobileLandscapeGate(params: {
   return shortSide < 768 && params.viewportHeight > params.viewportWidth;
 }
 
-export const CBT_EXAM_PIN_MAX_LENGTH = 32;
+export const CBT_EXAM_PIN_LENGTH = 6;
 
 export function validateExamPinInput(rawPin: string | null | undefined): {
   valid: boolean;
@@ -212,7 +212,7 @@ export function validateExamPinInput(rawPin: string | null | undefined): {
       error: 'PIN ujian mengandung karakter yang tidak valid.',
     };
   }
-  const normalizedPin = raw.trim().toUpperCase();
+  const normalizedPin = raw.trim();
   if (!normalizedPin) {
     return {
       valid: false,
@@ -220,11 +220,11 @@ export function validateExamPinInput(rawPin: string | null | undefined): {
       error: 'PIN sesi ujian wajib diisi.',
     };
   }
-  if (normalizedPin.length > CBT_EXAM_PIN_MAX_LENGTH) {
+  if (!/^\d{6}$/.test(normalizedPin)) {
     return {
       valid: false,
       normalizedPin: '',
-      error: `PIN ujian maksimal ${CBT_EXAM_PIN_MAX_LENGTH} karakter.`,
+      error: `PIN ujian harus berupa tepat ${CBT_EXAM_PIN_LENGTH} digit angka.`,
     };
   }
   return {

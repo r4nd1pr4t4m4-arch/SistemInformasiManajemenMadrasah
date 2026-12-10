@@ -146,6 +146,151 @@ export function buildPasswordOtpEmail(params: {
   };
 }
 
+export function buildMfaResetOtpEmail(params: {
+  institutionName: string;
+  institutionAddress?: string | null;
+  institutionEmail?: string | null;
+  recipientName: string;
+  recipientEmail: string;
+  otpCode: string;
+  requestedAtWib: string;
+}) {
+  const safeName = escapeHtml(params.recipientName);
+  const safeEmail = escapeHtml(params.recipientEmail);
+  const safeOtp = escapeHtml(params.otpCode);
+  const safeTime = escapeHtml(params.requestedAtWib);
+
+  const html = wrapEmailLayout({
+    institutionName: params.institutionName,
+    institutionAddress: params.institutionAddress,
+    institutionEmail: params.institutionEmail,
+    preheader: `Kode OTP Reset MFA Anda adalah ${params.otpCode} (berlaku 10 menit).`,
+    badgeText: 'Keamanan MFA',
+    title: 'Kode Verifikasi Reset Semua MFA',
+    bodyHtml: `
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#334155;">
+        Assalamu'alaikum / Salam sejahtera, <strong>${safeName}</strong>,
+      </p>
+      <p style="margin:0 0 20px;font-size:14px;line-height:1.65;color:#475569;">
+        Kami menerima permintaan untuk mereset seluruh perangkat Authenticator MFA pada akun portal Anda. Masukkan kode OTP 6 digit berikut pada halaman <strong>Manajemen MFA</strong> untuk melanjutkan:
+      </p>
+
+      <div style="background-color:#fff1f2;border:1.5px dashed #e11d48;border-radius:16px;padding:20px;text-align:center;margin:0 0 22px;">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:#be123c;margin-bottom:6px;">
+          Kode OTP Reset MFA
+        </div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:34px;font-weight:800;letter-spacing:10px;color:#881337;">
+          ${safeOtp}
+        </div>
+        <div style="font-size:12px;color:#be123c;margin-top:8px;">
+          Berlaku selama <strong>10 menit</strong> • Sekali pakai
+        </div>
+      </div>
+
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:20px;">
+        <tr>
+          <td style="padding:14px 16px;font-size:12px;color:#475569;line-height:1.7;">
+            <div><strong>Akun Email:</strong> ${safeEmail}</div>
+            <div><strong>Waktu Permintaan:</strong> ${safeTime}</div>
+            <div><strong>Aktivitas:</strong> Reset Seluruh Faktor MFA</div>
+          </td>
+        </tr>
+      </table>
+
+      <div style="background-color:#fef2f2;border-left:4px solid #ef4444;border-radius:8px;padding:12px 14px;font-size:12px;color:#991b1b;line-height:1.6;">
+        <strong>Peringatan Keamanan:</strong> Jangan bagikan kode ini kepada siapa pun. Jika Anda tidak meminta reset MFA, segera ganti kata sandi akun Anda.
+      </div>
+    `,
+  });
+
+  const text = [
+    `Halo ${params.recipientName},`,
+    '',
+    `Kode OTP Anda untuk mereset seluruh perangkat MFA di ${params.institutionName}: ${params.otpCode}`,
+    `Berlaku selama 10 menit (Waktu permintaan: ${params.requestedAtWib}).`,
+    '',
+    'Jangan bagikan kode ini kepada siapa pun.',
+  ].join('\n');
+
+  return {
+    subject: `[${params.institutionName}] Kode OTP Reset MFA: ${params.otpCode}`,
+    html,
+    text,
+  };
+}
+
+export function buildTteOtpEmail(params: {
+  institutionName: string;
+  institutionAddress?: string | null;
+  institutionEmail?: string | null;
+  recipientName: string;
+  recipientEmail: string;
+  otpCode: string;
+  requestedAtWib: string;
+}) {
+  const safeName = escapeHtml(params.recipientName);
+  const safeEmail = escapeHtml(params.recipientEmail);
+  const safeOtp = escapeHtml(params.otpCode);
+  const safeTime = escapeHtml(params.requestedAtWib);
+
+  const html = wrapEmailLayout({
+    institutionName: params.institutionName,
+    institutionAddress: params.institutionAddress,
+    institutionEmail: params.institutionEmail,
+    preheader: `Kode OTP Persetujuan TTE Anda adalah ${params.otpCode} (berlaku 10 menit).`,
+    badgeText: 'Tanda Tangan Elektronik',
+    title: 'Kode OTP Persetujuan TTE',
+    bodyHtml: `
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#334155;">
+        Halo <strong>${safeName}</strong>,
+      </p>
+      <p style="margin:0 0 20px;font-size:14px;line-height:1.65;color:#475569;">
+        Gunakan kode OTP 6 digit berikut untuk mengonfirmasi persetujuan dan pembubuhan Tanda Tangan Elektronik (TTE) pada dokumen resmi:
+      </p>
+
+      <div style="background-color:#ecfdf5;border:1.5px dashed #059669;border-radius:16px;padding:20px;text-align:center;margin:0 0 22px;">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;color:#047857;margin-bottom:6px;">
+          Kode OTP Persetujuan TTE
+        </div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:34px;font-weight:800;letter-spacing:10px;color:#064e3b;">
+          ${safeOtp}
+        </div>
+        <div style="font-size:12px;color:#047857;margin-top:8px;">
+          Berlaku selama <strong>10 menit</strong> • Sekali pakai
+        </div>
+      </div>
+
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:20px;">
+        <tr>
+          <td style="padding:14px 16px;font-size:12px;color:#475569;line-height:1.7;">
+            <div><strong>Pejabat Penandatangan:</strong> ${safeEmail}</div>
+            <div><strong>Waktu Permintaan:</strong> ${safeTime}</div>
+            <div><strong>Aktivitas:</strong> Konfirmasi Persetujuan TTE</div>
+          </td>
+        </tr>
+      </table>
+
+      <div style="background-color:#fffbeb;border-left:4px solid #f59e0b;border-radius:8px;padding:12px 14px;font-size:12px;color:#92400e;line-height:1.6;">
+        <strong>Peringatan Keamanan:</strong> Jangan pernah membagikan kode OTP ini kepada siapa pun.
+      </div>
+    `,
+  });
+
+  const text = [
+    `Halo ${params.recipientName},`,
+    '',
+    `Kode OTP Persetujuan TTE Anda di ${params.institutionName}: ${params.otpCode}`,
+    `Berlaku selama 10 menit (dikirim pada ${params.requestedAtWib}).`,
+    'Jangan bagikan kode ini kepada siapa pun.',
+  ].join('\n');
+
+  return {
+    subject: `Kode OTP Persetujuan TTE (${params.otpCode}) — ${params.institutionName}`,
+    html,
+    text,
+  };
+}
+
 export function buildPasswordChangedEmail(params: {
   institutionName: string;
   institutionAddress?: string | null;

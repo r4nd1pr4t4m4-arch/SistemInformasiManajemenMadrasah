@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { sanitizeApiError } from '@/lib/security/api-error';
+import { escapeLikePattern } from '@/lib/sdm/sync';
 import { dispatchNotification } from '@/lib/notifications/dispatcher';
 import {
   buildTteVerificationLink,
@@ -23,13 +24,35 @@ import {
   type StampSignerDescriptor,
 } from '@/lib/tte/pdf-stamper';
 
-const ApproveSchema = z.object({
-  method: z.enum(['PASSWORD', 'OTP', 'MFA', 'PASSPHRASE']),
-  credential: z.string().min(1, 'Kredensial verifikasi wajib diisi.'),
-  approvalNotes: z.string().trim().max(500).optional().nullable(),
-  allowPublicPdfDownload: z.boolean().optional(),
-  signerId: z.string().uuid().optional().nullable(),
-});
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
+const ApproveSchema = z
+  .object({
+    method: z.enum(['PASSWORD', 'OTP', 'MFA', 'PASSPHRASE']),
+    credential: z
+      .string()
+      .min(1, 'Kredensial verifikasi wajib diisi.')
+      .max(128, 'Kredensial verifikasi terlalu panjang.'),
+    approvalNotes: z.string().trim().max(500).optional().nullable(),
+    allowPublicPdfDownload: z.boolean().optional(),
+    signerId: z.string().uuid().optional().nullable(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.method === 'OTP' && !/^\d{6}$/.test(val.credential.trim())) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['credential'],
+        message: 'Kode OTP harus berupa 6 digit angka.',
+      });
+    }
+    if (val.method === 'MFA' && !/^\d{6}$/.test(val.credential.replace(/\s+/g, ''))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['credential'],
+        message: 'Kode MFA Authenticator harus berupa 6 digit angka.',
+      });
+    }
+  });
 
 interface SignerRow {
   id: string;
@@ -62,12 +85,20 @@ export async function POST(
   }
 
   try {
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: 'Format payload JSON tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
     const parsed = ApproveSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Input persetujuan tidak valid.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -89,15 +120,23 @@ export async function POST(
       );
     }
 
-    // Cek daftar multi-penandatangan di tte_document_signers (jika ada)
+    // Cek daftar multi-penandatangan di tte_document_signers (fail closed jika query gagal)
     const { data: signerRowsRaw, error: signerFetchErr } = await supabase
       .from('tte_document_signers')
       .select('*')
       .eq('tte_document_id', doc.id)
       .order('signer_order', { ascending: true });
 
-    const signersList: SignerRow[] =
-      !signerFetchErr && Array.isArray(signerRowsRaw) ? (signerRowsRaw as SignerRow[]) : [];
+    if (signerFetchErr) {
+      return NextResponse.json(
+        { error: sanitizeApiError(signerFetchErr, 'Gagal memuat daftar penandatangan dokumen TTE.') },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const signersList: SignerRow[] = Array.isArray(signerRowsRaw)
+      ? (signerRowsRaw as SignerRow[])
+      : [];
 
     let targetSigner: SignerRow | null = null;
     if (signersList.length > 0) {
@@ -177,6 +216,20 @@ export async function POST(
     });
 
     if (!verifyResult.ok) {
+      if (verifyResult.rateLimited) {
+        return NextResponse.json(
+          { error: verifyResult.error || 'Terlalu banyak percobaan verifikasi gagal.' },
+          {
+            status: 429,
+            headers: {
+              ...NO_STORE_HEADERS,
+              ...(verifyResult.retryAfterSeconds
+                ? { 'Retry-After': String(verifyResult.retryAfterSeconds) }
+                : {}),
+            },
+          }
+        );
+      }
       await recordTteActivity({
         session,
         request,
@@ -192,7 +245,7 @@ export async function POST(
       });
       return NextResponse.json(
         { error: verifyResult.error || 'Verifikasi identitas gagal.' },
-        { status: 401 }
+        { status: 401, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -384,7 +437,7 @@ export async function POST(
         .from('letters')
         .select('id')
         .eq('direction', 'KELUAR')
-        .ilike('letter_number', doc.letter_number)
+        .ilike('letter_number', escapeLikePattern(doc.letter_number))
         .maybeSingle();
 
       if (existingLetter?.id) {
@@ -517,11 +570,14 @@ export async function POST(
       }).catch(() => {});
     }
 
-    const response = NextResponse.json({
-      document: { ...updated, signers: latestSigners },
-      partiallyApproved: false,
-      verificationUrl,
-    });
+    const response = NextResponse.json(
+      {
+        document: { ...updated, signers: latestSigners },
+        partiallyApproved: false,
+        verificationUrl,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
     if (parsed.data.method === 'OTP') {
       response.cookies.delete(TTE_OTP_COOKIE_NAME);
     }

@@ -825,7 +825,7 @@ export default function CbtExamsPage() {
     setTimingMode(exam.timing_mode === 'PER_TYPE' ? 'PER_TYPE' : 'GLOBAL');
     setDurationMinutes(exam.duration_minutes);
     setRequirePin(Boolean(exam.require_pin));
-    setExamPin(exam.exam_pin || makeRandom6Pin());
+    setExamPin(exam.exam_pin && /^\d{6}$/.test(exam.exam_pin) ? exam.exam_pin : makeRandom6Pin());
     setShuffleQuestions(Boolean(exam.shuffle_config?.shuffleQuestions ?? true));
     setShuffleOptions(Boolean(exam.shuffle_config?.shuffleOptions ?? true));
     setShuffleTrueFalseStatements(Boolean(exam.shuffle_config?.shuffleTrueFalseStatements ?? false));
@@ -918,7 +918,7 @@ export default function CbtExamsPage() {
           timing_mode: timingMode,
           duration_minutes: effectiveDuration,
           require_pin: requirePin,
-          exam_pin: examPin.trim() || null,
+          exam_pin: requirePin ? (/^\d{6}$/.test(examPin.trim()) ? examPin.trim() : makeRandom6Pin()) : null,
           shuffle_config: {
             shuffleQuestions,
             shuffleOptions,
@@ -2345,7 +2345,6 @@ export default function CbtExamsPage() {
         requirePin={requirePin}
         onChangeRequirePin={setRequirePin}
         examPin={examPin}
-        onChangeExamPin={setExamPin}
         onRegenerateRandomPin={() => setExamPin(makeRandom6Pin())}
         shuffleQuestions={shuffleQuestions}
         onChangeShuffleQuestions={setShuffleQuestions}

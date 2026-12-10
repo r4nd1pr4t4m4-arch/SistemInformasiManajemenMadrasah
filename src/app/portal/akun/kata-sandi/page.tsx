@@ -17,6 +17,7 @@ import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabas
 import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
 import { PasswordInput } from '@/components/auth/password-strength-input';
+import { CodeBoxInput } from '@/components/ui/code-box-input';
 import { Modal } from '@/components/ui/primitives';
 
 interface MfaFactor {
@@ -141,7 +142,11 @@ export default function GantiKataSandiPage() {
     setFeedback(null);
     setSendingOtp(true);
     try {
-      const res = await fetch('/api/akun/otp/send', { method: 'POST' });
+      const res = await fetch('/api/akun/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purpose: 'change_password' }),
+      });
       if (!isMountedRef.current) return;
       if (res.status === 401) {
         handleSessionExpired();
@@ -153,6 +158,7 @@ export default function GantiKataSandiPage() {
         setFeedback({ type: 'error', text: data.error || 'Gagal mengirim kode OTP.' });
       } else {
         setOtpSent(true);
+        setVerificationCode('');
         setResendCooldown(60);
         setFeedback({
           type: 'success',
@@ -244,7 +250,7 @@ export default function GantiKataSandiPage() {
         body: JSON.stringify({
           method,
           currentPassword,
-          otpCode: verificationCode.trim(),
+          ...(method === 'otp' ? { otpCode: verificationCode.trim() } : {}),
           newPassword,
         }),
       });
@@ -304,7 +310,7 @@ export default function GantiKataSandiPage() {
   }
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
+    <div className="max-w-3xl mx-auto space-y-6 min-w-0 overflow-x-clip">
       <div className="glass-card rounded-3xl p-4 sm:p-6 lg:p-7 space-y-6 min-w-0">
         <div className="space-y-1">
           <h1 className="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
@@ -408,7 +414,7 @@ export default function GantiKataSandiPage() {
           />
 
           {method === 'otp' ? (
-            <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3 min-w-0">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-800">Email Tujuan OTP</p>
@@ -436,21 +442,18 @@ export default function GantiKataSandiPage() {
                 </button>
               </div>
               <div>
-                <label htmlFor="pwd-otp-code" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Kode OTP Email
+                <label htmlFor="pwd-otp-code" className="block text-xs font-semibold text-slate-700 mb-2">
+                  Kode OTP Email (6 Digit)
                 </label>
-                <input
+                <CodeBoxInput
                   id="pwd-otp-code"
+                  value={verificationCode}
+                  onChange={setVerificationCode}
                   required
                   disabled={submitting}
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  value={verificationCode}
-                  onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="Masukkan kode OTP 6 digit dari email"
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
+                  align="start"
+                  size="md"
+                  ariaLabel="Kode OTP Email 6 digit"
                 />
               </div>
             </div>
@@ -465,7 +468,7 @@ export default function GantiKataSandiPage() {
               </Link>
             </div>
           ) : (
-            <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3 min-w-0">
               <div>
                 <label htmlFor="pwd-mfa-factor" className="block text-xs font-semibold text-slate-700 mb-1">
                   Pilih Faktor MFA
@@ -485,21 +488,18 @@ export default function GantiKataSandiPage() {
                 </select>
               </div>
               <div>
-                <label htmlFor="pwd-mfa-code" className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="pwd-mfa-code" className="block text-xs font-semibold text-slate-700 mb-2">
                   Kode 6 Digit Authenticator
                 </label>
-                <input
+                <CodeBoxInput
                   id="pwd-mfa-code"
+                  value={verificationCode}
+                  onChange={setVerificationCode}
                   required
                   disabled={submitting}
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  value={verificationCode}
-                  onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="000000"
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 disabled:bg-slate-100"
+                  align="start"
+                  size="md"
+                  ariaLabel="Kode 6 digit Authenticator"
                 />
               </div>
             </div>
@@ -556,6 +556,7 @@ export default function GantiKataSandiPage() {
               sendingOtp ||
               !currentPassword.trim() ||
               (method === 'mfa' && factors.length === 0) ||
+              verificationCode.trim().length !== 6 ||
               !newPassword.trim() ||
               !confirmPassword.trim()
             }

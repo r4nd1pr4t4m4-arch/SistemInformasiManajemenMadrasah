@@ -4,7 +4,6 @@ import { useEffect, useId, useRef, type FormEvent } from 'react';
 import {
   AlertTriangle,
   IdCard,
-  KeyRound,
   Loader2,
   Lock,
   RefreshCw,
@@ -13,12 +12,10 @@ import {
   X,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { CodeBoxInput } from '@/components/ui/code-box-input';
 import { CbtStudentExamCard } from '@/components/cbt/cbt-student-exam-card';
 import type { ResolveStudentExamCardResult } from '@/lib/cbt/exam-card-access';
-import {
-  CBT_EXAM_PIN_MAX_LENGTH,
-  type CbtStudentExamItem,
-} from '@/lib/cbt/student-dashboard-helpers';
+import { type CbtStudentExamItem } from '@/lib/cbt/student-dashboard-helpers';
 
 function useModalDialogBehavior(
   active: boolean,
@@ -85,9 +82,12 @@ interface CbtExamPinModalProps {
   exam: CbtStudentExamItem | null;
   pinInput: string;
   pinError: string | null;
+  pinErrorNonce?: number;
   starting: boolean;
   online: boolean;
   onPinInputChange: (value: string) => void;
+  onCompletePin?: (code: string) => void;
+  onAutoResetPin?: () => void;
   onSubmit: (e: FormEvent) => void;
   onClose: () => void;
 }
@@ -96,9 +96,12 @@ function CbtExamPinModalBody({
   exam,
   pinInput,
   pinError,
+  pinErrorNonce = 0,
   starting,
   online,
   onPinInputChange,
+  onCompletePin,
+  onAutoResetPin,
   onSubmit,
   onClose,
 }: Omit<CbtExamPinModalProps, 'exam'> & { exam: CbtStudentExamItem }) {
@@ -109,7 +112,7 @@ function CbtExamPinModalBody({
   useFocusTrap(dialogRef, true);
   useModalDialogBehavior(true, starting, onClose);
 
-  const canSubmit = !starting && online && pinInput.trim().length > 0;
+  const canSubmit = !starting && online && pinInput.replace(/\D/g, '').length === 6;
 
   return (
     <div
@@ -126,7 +129,7 @@ function CbtExamPinModalBody({
         onClick={(e) => e.stopPropagation()}
         className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm max-h-[90dvh] flex flex-col overflow-hidden"
       >
-        <div className="shrink-0 flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+        <div className="shrink-0 flex items-center justify-between gap-3 border-b border-slate-100 px-4 sm:px-5 py-3.5 sm:py-4">
           <div className="min-w-0">
             <h3 id={titleId} className="text-sm font-extrabold text-slate-900">
               Masukkan PIN Sesi Ujian
@@ -144,7 +147,7 @@ function CbtExamPinModalBody({
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
           <PerTypeScheduleBreakdown
             exam={exam}
             title="Rincian Waktu Per Tipe Soal (Berurutan & Terkunci)"
@@ -168,32 +171,35 @@ function CbtExamPinModalBody({
               className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800 flex items-center gap-2"
             >
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span className="break-words">{pinError}</span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{pinError}</span>
             </div>
           )}
 
           <form onSubmit={onSubmit} noValidate className="space-y-3.5">
-            <div className="space-y-1.5">
-              <label htmlFor="cbt-exam-pin-input" className="block text-xs font-semibold text-slate-700">
-                Kode PIN Sesi
+            <div className="space-y-2">
+              <label
+                htmlFor="cbt-exam-pin-input"
+                className="block text-xs font-semibold text-slate-700 text-center"
+              >
+                Kode PIN Sesi (6 Digit Angka)
               </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="cbt-exam-pin-input"
-                  type="text"
-                  required
-                  autoComplete="one-time-code"
-                  maxLength={CBT_EXAM_PIN_MAX_LENGTH}
-                  aria-invalid={Boolean(pinError) || undefined}
-                  aria-describedby={pinError ? errorId : undefined}
-                  disabled={starting}
-                  value={pinInput}
-                  onChange={(e) => onPinInputChange(e.target.value.toUpperCase())}
-                  placeholder="Contoh: 482910"
-                  className="w-full min-h-[46px] text-center tracking-[0.22em] text-lg font-mono font-extrabold rounded-xl border border-slate-300 pl-9 pr-3 py-2 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:bg-slate-50"
-                />
-              </div>
+              <CodeBoxInput
+                id="cbt-exam-pin-input"
+                value={pinInput}
+                onChange={onPinInputChange}
+                onComplete={onCompletePin}
+                onAutoReset={onAutoResetPin}
+                autoFocus
+                required
+                invalid={Boolean(pinError)}
+                shakeTrigger={pinErrorNonce}
+                autoResetOnShake
+                disabled={starting || !online}
+                align="center"
+                size="lg"
+                ariaLabel="Kode PIN Sesi Ujian 6 digit"
+                ariaDescribedBy={pinError ? errorId : undefined}
+              />
             </div>
 
             <div className="flex flex-col-reverse sm:flex-row gap-2 pt-1">

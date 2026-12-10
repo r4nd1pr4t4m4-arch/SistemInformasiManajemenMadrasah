@@ -52,6 +52,8 @@ interface LoginFormViewProps {
   otpVerified: boolean;
   otpSending: boolean;
   otpVerifying: boolean;
+  otpVerifyFailed?: boolean;
+  otpErrorNonce?: number;
   resendCooldown: number;
   lockoutSeconds: number;
   activeMessage: StatusMessage | null;
@@ -61,8 +63,9 @@ interface LoginFormViewProps {
   onPasswordChange: (value: string) => void;
   onConfirmPasswordChange: (value: string) => void;
   onOtpCodeChange: (value: string) => void;
+  onAutoResetOtp?: () => void;
   onSendRegisterOtp: (isResend?: boolean) => void;
-  onVerifyRegisterOtp: () => void;
+  onVerifyRegisterOtp: (overrideCode?: string) => void;
   onSubmit: (e: FormEvent) => void;
 }
 
@@ -79,6 +82,8 @@ export function LoginFormView({
   otpVerified,
   otpSending,
   otpVerifying,
+  otpVerifyFailed = false,
+  otpErrorNonce = 0,
   resendCooldown,
   lockoutSeconds,
   activeMessage,
@@ -88,6 +93,7 @@ export function LoginFormView({
   onPasswordChange,
   onConfirmPasswordChange,
   onOtpCodeChange,
+  onAutoResetOtp,
   onSendRegisterOtp,
   onVerifyRegisterOtp,
   onSubmit,
@@ -283,8 +289,11 @@ export function LoginFormView({
             otpVerified={otpVerified}
             otpSending={otpSending}
             otpVerifying={otpVerifying}
+            otpVerifyFailed={otpVerifyFailed}
+            otpErrorNonce={otpErrorNonce}
             resendCooldown={resendCooldown}
             onOtpCodeChange={onOtpCodeChange}
+            onAutoResetOtp={onAutoResetOtp}
             onVerifyOtp={onVerifyRegisterOtp}
             onResendOtp={() => onSendRegisterOtp(true)}
           />

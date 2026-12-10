@@ -15,6 +15,7 @@ import {
 import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
 import { PasswordInput } from '@/components/auth/password-strength-input';
+import { CodeBoxInput } from '@/components/ui/code-box-input';
 import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
 
 interface MfaFactor {
@@ -141,6 +142,7 @@ export default function ResetKataSandiPage() {
         return;
       }
       setOtpSent(true);
+      setVerificationCode('');
       setResendCooldown(60);
       setFeedback({
         type: 'success',
@@ -289,7 +291,7 @@ export default function ResetKataSandiPage() {
           <span>Kembali ke Halaman Masuk</span>
         </Link>
 
-        <div className="glass-card rounded-3xl p-5 sm:p-8 space-y-5 sm:space-y-6">
+        <div className="glass-card rounded-3xl p-4 sm:p-8 space-y-5 sm:space-y-6 min-w-0">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs">
               <KeyRound className="w-5 h-5" />
@@ -440,9 +442,9 @@ export default function ResetKataSandiPage() {
               </div>
             ) : (
               email && (
-                <div className="p-3 rounded-2xl bg-slate-50/90 border border-slate-200/80 text-xs text-slate-600 flex items-center justify-between gap-2">
-                  <span>Akun sesi aktif:</span>
-                  <strong className="text-slate-900 truncate">{email}</strong>
+                <div className="p-3 rounded-2xl bg-slate-50/90 border border-slate-200/80 text-xs text-slate-600 flex items-center justify-between gap-2 min-w-0">
+                  <span className="shrink-0">Akun sesi aktif:</span>
+                  <strong className="text-slate-900 truncate min-w-0">{email}</strong>
                 </div>
               )
             )}
@@ -486,24 +488,19 @@ export default function ResetKataSandiPage() {
               <div>
                 <label
                   htmlFor="reset-verification-code"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 mb-2"
                 >
                   {method === 'otp' ? 'Kode OTP Email (6 Digit)' : 'Kode 6 Digit Authenticator MFA'}
                 </label>
-                <input
+                <CodeBoxInput
                   id="reset-verification-code"
+                  value={verificationCode}
+                  onChange={setVerificationCode}
                   required
                   disabled={isBusy}
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  value={verificationCode}
-                  onChange={(e) =>
-                    setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                  }
-                  placeholder="000000"
-                  className="w-full rounded-xl border border-slate-300/90 bg-white/95 px-3.5 py-2.5 text-sm font-mono tracking-widest text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 disabled:bg-slate-100 disabled:cursor-not-allowed transition"
+                  align="start"
+                  size="md"
+                  ariaLabel={method === 'otp' ? 'Kode OTP Email 6 digit' : 'Kode 6 digit Authenticator MFA'}
                 />
               </div>
             )}

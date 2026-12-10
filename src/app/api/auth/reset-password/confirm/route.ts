@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { RESET_OTP_COOKIE_NAME, verifySignedOtpToken } from '@/lib/auth/otp-token';
+import { STEP_UP_COOKIE } from '@/lib/auth/step-up';
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
 import { getInstitutionSettings } from '@/lib/data/public-queries';
 import {
@@ -19,6 +20,7 @@ import {
 } from '@/lib/security/rate-limit';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 const LOGIN_ATTEMPTS_COOKIE = 'simms_login_attempts';
 
 const ConfirmResetSchema = z.object({
@@ -32,60 +34,99 @@ const ConfirmResetSchema = z.object({
 
 export async function POST(request: Request) {
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Layanan autentikasi belum siap.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Layanan autentikasi belum siap.' },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
   }
 
   try {
-    const clientIp = getRequestClientIp(request) || 'unknown';
-    const ipRateKey = `auth:reset:confirm:ip:${clientIp}`;
-    const currentLimit = await getRateLimitState(ipRateKey);
-    if (currentLimit.lockedUntil && currentLimit.lockedUntil > Date.now()) {
-      const retryAfter = Math.max(1, Math.ceil((currentLimit.lockedUntil - Date.now()) / 1000));
+    const clientIp = getRequestClientIp(request);
+    const ipRateKey = clientIp && clientIp !== 'unknown' ? `auth:reset:confirm:ip:${clientIp}` : null;
+    if (ipRateKey) {
+      const currentLimit = await getRateLimitState(ipRateKey);
+      if (currentLimit.lockedUntil && currentLimit.lockedUntil > Date.now()) {
+        const retryAfter = Math.max(1, Math.ceil((currentLimit.lockedUntil - Date.now()) / 1000));
+        return NextResponse.json(
+          { error: 'Terlalu banyak percobaan reset kata sandi. Silakan tunggu beberapa menit.' },
+          { status: 429, headers: { ...NO_STORE_HEADERS, 'Retry-After': String(retryAfter) } }
+        );
+      }
+    }
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
       return NextResponse.json(
-        { error: 'Terlalu banyak percobaan reset kata sandi. Silakan tunggu beberapa menit.' },
-        { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+        { error: 'Format payload JSON tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
-    const body = await request.json();
     const parsed = ConfirmResetSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Email, kode OTP, dan kata sandi baru wajib diisi.' },
-        { status: 400 }
-      );
-    }
-
-    const nextLimit = await incrementRateLimit(ipRateKey, {
-      ttlSeconds: 300,
-      lockoutThreshold: 15,
-      lockoutDurationMs: 300_000,
-    });
-    if (nextLimit.lockedUntil && nextLimit.lockedUntil > Date.now()) {
-      return NextResponse.json(
-        { error: 'Terlalu banyak percobaan reset kata sandi. Silakan tunggu beberapa menit.' },
-        { status: 429, headers: { 'Retry-After': '300' } }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
     const email = parsed.data.email.trim().toLowerCase();
+    const emailRateKey = `auth:reset:confirm:email:${email}`;
+    const emailLimit = await getRateLimitState(emailRateKey);
+    if (emailLimit.lockedUntil && emailLimit.lockedUntil > Date.now()) {
+      const retryAfter = Math.max(1, Math.ceil((emailLimit.lockedUntil - Date.now()) / 1000));
+      return NextResponse.json(
+        { error: 'Terlalu banyak percobaan reset kata sandi untuk email ini. Silakan tunggu beberapa menit.' },
+        { status: 429, headers: { ...NO_STORE_HEADERS, 'Retry-After': String(retryAfter) } }
+      );
+    }
+
+    const recordFailure = async () => {
+      await Promise.all([
+        incrementRateLimit(emailRateKey, {
+          ttlSeconds: 900,
+          lockoutThreshold: 5,
+          lockoutDurationMs: 900_000,
+        }),
+        ipRateKey
+          ? incrementRateLimit(ipRateKey, {
+              ttlSeconds: 300,
+              lockoutThreshold: 15,
+              lockoutDurationMs: 300_000,
+            })
+          : Promise.resolve(),
+      ]);
+    };
+
     const supabase = createSupabaseAdminClient();
 
     const { data: profile } = await supabase
       .from('profiles')
-      .select('id, full_name, email')
+      .select('id, full_name, email, is_active, account_status')
       .ilike('email', email.replace(/[\\%_]/g, '\\$&'))
       .maybeSingle();
 
-    if (!profile || profile.email?.trim().toLowerCase() !== email) {
-      return NextResponse.json({ error: 'Akun tidak ditemukan.' }, { status: 404 });
+    const isActiveAccount =
+      Boolean(profile) &&
+      profile?.email?.trim().toLowerCase() === email &&
+      Boolean(profile.is_active) &&
+      (!profile.account_status || profile.account_status === 'AKTIF');
+
+    if (!isActiveAccount || !profile) {
+      await recordFailure();
+      return NextResponse.json(
+        { error: 'Kode OTP tidak valid atau sudah kedaluwarsa.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
     }
 
     const pwdCheck = validatePasswordStrength(parsed.data.newPassword, profile.full_name);
     if (!pwdCheck.isValid) {
       return NextResponse.json(
         { error: `Kata sandi belum memenuhi syarat: ${pwdCheck.errors[0]}` },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -94,15 +135,21 @@ export async function POST(request: Request) {
     if (!token) {
       return NextResponse.json(
         { error: 'Kode OTP belum dikirim atau sudah kedaluwarsa.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
-    const check = await verifySignedOtpToken(token, profile.id, parsed.data.otpCode);
+    const check = await verifySignedOtpToken(
+      token,
+      profile.id,
+      parsed.data.otpCode,
+      'reset_password'
+    );
     if (!check.valid) {
+      await recordFailure();
       return NextResponse.json(
         { error: check.reason || 'Kode OTP tidak valid.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -111,7 +158,10 @@ export async function POST(request: Request) {
     });
 
     if (error) {
-      return NextResponse.json({ error: sanitizeApiError(error) }, { status: 500 });
+      return NextResponse.json(
+        { error: sanitizeApiError(error) },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
     }
 
     if (isGmailSmtpConfigured()) {
@@ -135,20 +185,27 @@ export async function POST(request: Request) {
       }
     }
 
-    // Bersihkan lockout login agar pengguna bisa langsung masuk dengan kata sandi baru
+    // Bersihkan lockout per-email (jangan hapus login:ip agar pembatasan IP login tidak bisa diakali)
     await Promise.all([
       clearRateLimit(`login:email:${email}`),
-      clientIp !== 'unknown' ? clearRateLimit(`login:ip:${clientIp}`) : Promise.resolve(),
+      clearRateLimit(emailRateKey),
     ]);
 
-    const response = NextResponse.json({
-      ok: true,
-      message: 'Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru.',
-    });
+    const response = NextResponse.json(
+      {
+        ok: true,
+        message: 'Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru.',
+      },
+      { headers: NO_STORE_HEADERS }
+    );
     response.cookies.delete(RESET_OTP_COOKIE_NAME);
     response.cookies.delete(LOGIN_ATTEMPTS_COOKIE);
+    response.cookies.delete(STEP_UP_COOKIE);
     return response;
   } catch {
-    return NextResponse.json({ error: 'Gagal mereset kata sandi.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal mereset kata sandi.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }

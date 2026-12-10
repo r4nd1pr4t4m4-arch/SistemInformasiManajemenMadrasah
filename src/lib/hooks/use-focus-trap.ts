@@ -28,12 +28,15 @@ export function useFocusTrap(
     const container = containerRef.current;
     if (!container) return;
 
-    // Pindahkan fokus ke elemen interaktif pertama di dalam modal
+    // Pindahkan fokus ke target autofocus pilihan (jika ada) atau elemen interaktif pertama di dalam modal
+    const preferred = container.querySelector<HTMLElement>('[data-autofocus="true"]:not([disabled])');
     const focusables = Array.from(
       container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
     ).filter((el) => el.offsetParent !== null);
 
-    if (focusables.length > 0) {
+    if (preferred && preferred.offsetParent !== null) {
+      preferred.focus();
+    } else if (focusables.length > 0) {
       focusables[0].focus();
     } else {
       container.setAttribute('tabindex', '-1');

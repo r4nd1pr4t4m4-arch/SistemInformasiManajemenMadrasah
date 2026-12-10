@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 
 import {
   calculateDailyTransportAllowance,
@@ -38,6 +39,13 @@ import {
   parseDecimalInput,
   roundDecimal,
 } from '../../validation/decimal';
+import {
+  createSignedActionToken,
+  createSignedOtpToken,
+  verifySignedActionToken,
+  verifySignedOtpToken,
+} from '../../auth/otp-token';
+import { signStepUpCookie, verifyStepUpCookie } from '../../auth/step-up';
 import { decimalNumber } from '../../validation/decimal-schema';
 import {
   getReviewTargetLabel,
@@ -500,5 +508,116 @@ describe('SDM Biodata & Dokumen Reviews: Registry & RBAC', () => {
     assert.equal(canAccessPortalPath('/portal/akun/monitoring-pwa', ['KEPALA_TU']), false);
     assert.equal(canAccessPortalPath('/portal/akun/monitoring-pwa', ['GURU']), false);
     assert.equal(canAccessPortalPath('/portal/akun/monitoring-pwa', ['SISWA']), false);
+  });
+});
+
+describe('Keamanan Autentikasi: Signed OTP Token, Action Token & Step-Up Cookie', () => {
+  it('menyimpan otpHash berbasis HMAC berkunci (bukan SHA-256 polos), menegakkan purpose scoping & single-use', async () => {
+    const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key-for-otp-hmac-unit-test';
+    try {
+      const otp = '482910';
+      const token = createSignedOtpToken('user-123', otp, 'change_password');
+      const [encoded] = token.split('.');
+      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+        v: number;
+        jti: string;
+        purpose: string;
+        otpHash: string;
+      };
+
+      const rawSha256 = crypto.createHash('sha256').update(otp).digest('hex');
+      assert.equal(payload.v, 2);
+      assert.equal(payload.purpose, 'change_password');
+      assert.notEqual(payload.otpHash, rawSha256);
+
+      // Menolak format non-6-digit
+      const badFmt = await verifySignedOtpToken(token, 'user-123', '12345', 'change_password');
+      assert.equal(badFmt.valid, false);
+      const nonDigit = await verifySignedOtpToken(token, 'user-123', 'abcdef', 'change_password');
+      assert.equal(nonDigit.valid, false);
+
+      // Menolak cross-purpose token reuse
+      const wrongPurpose = await verifySignedOtpToken(token, 'user-123', otp, 'reset_mfa');
+      assert.equal(wrongPurpose.valid, false);
+      const wrongTte = await verifySignedOtpToken(token, 'user-123', otp, 'tte_approve');
+      assert.equal(wrongTte.valid, false);
+
+      // Menolak subject yang berbeda
+      const wrongSubject = await verifySignedOtpToken(token, 'user-999', otp, 'change_password');
+      assert.equal(wrongSubject.valid, false);
+
+      // Menerima OTP valid sekali pakai & menolak replay
+      const ok = await verifySignedOtpToken(token, 'user-123', otp, 'change_password');
+      assert.equal(ok.valid, true);
+      const replay = await verifySignedOtpToken(token, 'user-123', otp, 'change_password');
+      assert.equal(replay.valid, false);
+    } finally {
+      if (prevKey === undefined) {
+        delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      } else {
+        process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+      }
+    }
+  });
+
+  it('memvalidasi Signed Action Token (register_verified) sekali pakai dan terikat ke subjek', async () => {
+    const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key-for-otp-hmac-unit-test';
+    try {
+      const actionToken = createSignedActionToken('siswa@madrasah.sch.id', 'register_verified');
+
+      const wrongEmail = await verifySignedActionToken(
+        actionToken,
+        'lain@madrasah.sch.id',
+        'register_verified'
+      );
+      assert.equal(wrongEmail.valid, false);
+
+      const validRes = await verifySignedActionToken(
+        actionToken,
+        'siswa@madrasah.sch.id',
+        'register_verified'
+      );
+      assert.equal(validRes.valid, true);
+
+      const replayRes = await verifySignedActionToken(
+        actionToken,
+        'siswa@madrasah.sch.id',
+        'register_verified'
+      );
+      assert.equal(replayRes.valid, false);
+    } finally {
+      if (prevKey === undefined) {
+        delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      } else {
+        process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+      }
+    }
+  });
+
+  it('memverifikasi tanda tangan Step-Up cookie dan menolak method yang dimodifikasi', () => {
+    const prevSecret = process.env.CAPTCHA_SIGNING_SECRET;
+    process.env.CAPTCHA_SIGNING_SECRET = 'test-step-up-secret-for-unit-test';
+    try {
+      const { token } = signStepUpCookie('user-abc', 'mfa');
+      const verified = verifyStepUpCookie(token, 'user-abc');
+      assert.ok(verified);
+      assert.equal(verified.method, 'mfa');
+
+      assert.equal(verifyStepUpCookie(token, 'user-other'), null);
+
+      const fakePayload = Buffer.from(
+        JSON.stringify({ uid: 'user-abc', method: 'otp', exp: Date.now() + 60_000 })
+      ).toString('base64url');
+      const [, sig] = token.split('.');
+      assert.equal(verifyStepUpCookie(`${fakePayload}.${sig}`, 'user-abc'), null);
+    } finally {
+      if (prevSecret === undefined) {
+        delete process.env.CAPTCHA_SIGNING_SECRET;
+      } else {
+        process.env.CAPTCHA_SIGNING_SECRET = prevSecret;
+      }
+    }
   });
 });

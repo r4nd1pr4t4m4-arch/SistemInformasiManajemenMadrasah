@@ -21,6 +21,7 @@ import {
 import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import { PasswordInput } from '@/components/auth/password-strength-input';
+import { CodeBoxInput } from '@/components/ui/code-box-input';
 import { Modal } from '@/components/ui/primitives';
 
 interface TotpFactor {
@@ -41,6 +42,8 @@ export default function ManajemenMfaPage() {
   } | null>(null);
   const [friendlyName, setFriendlyName] = useState('SiM-M Authenticator');
   const [verifyCode, setVerifyCode] = useState('');
+  const [verifyFailed, setVerifyFailed] = useState(false);
+  const [verifyErrorNonce, setVerifyErrorNonce] = useState(0);
   const [busy, setBusy] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -238,6 +241,7 @@ export default function ManajemenMfaPage() {
         secret: data.totp.secret,
       });
       setVerifyCode('');
+      setVerifyFailed(false);
     } catch {
       if (isMountedRef.current) {
         setFeedback({ type: 'error', text: 'Terjadi kesalahan saat menyiapkan QR Code MFA.' });
@@ -254,6 +258,7 @@ export default function ManajemenMfaPage() {
     const current = enrolling;
     setEnrolling(null);
     setVerifyCode('');
+    setVerifyFailed(false);
     setCopiedSecret(false);
     if (current && isSupabaseConfigured()) {
       try {
@@ -321,11 +326,12 @@ export default function ManajemenMfaPage() {
     }, 2500);
   }
 
-  async function handleVerifyEnroll(e: React.FormEvent) {
-    e.preventDefault();
+  async function submitVerifyEnroll(overrideCode?: string) {
     if (!enrolling || busy) return;
-    const cleanCode = verifyCode.replace(/\D/g, '');
+    const cleanCode = (overrideCode ?? verifyCode).replace(/\D/g, '');
     if (cleanCode.length !== 6) {
+      setVerifyFailed(true);
+      setVerifyErrorNonce((n) => n + 1);
       setFeedback({
         type: 'error',
         text: 'Masukkan 6 digit kode verifikasi dari aplikasi Authenticator.',
@@ -333,6 +339,7 @@ export default function ManajemenMfaPage() {
       return;
     }
     setFeedback(null);
+    setVerifyFailed(false);
     setBusy(true);
     try {
       const supabase = createSupabaseBrowserClient();
@@ -342,6 +349,8 @@ export default function ManajemenMfaPage() {
       });
       if (!isMountedRef.current) return;
       if (error) {
+        setVerifyFailed(true);
+        setVerifyErrorNonce((n) => n + 1);
         setFeedback({
           type: 'error',
           text: 'Kode verifikasi tidak valid atau sudah kedaluwarsa. Periksa kembali aplikasi Authenticator Anda.',
@@ -349,12 +358,15 @@ export default function ManajemenMfaPage() {
       } else {
         setEnrolling(null);
         setVerifyCode('');
+        setVerifyFailed(false);
         setCopiedSecret(false);
         setFeedback({ type: 'success', text: 'MFA Authenticator berhasil diaktifkan.' });
         await loadFactors();
       }
     } catch {
       if (isMountedRef.current) {
+        setVerifyFailed(true);
+        setVerifyErrorNonce((n) => n + 1);
         setFeedback({ type: 'error', text: 'Terjadi kesalahan saat memverifikasi kode MFA.' });
       }
     } finally {
@@ -362,6 +374,11 @@ export default function ManajemenMfaPage() {
         setBusy(false);
       }
     }
+  }
+
+  async function handleVerifyEnroll(e: React.FormEvent) {
+    e.preventDefault();
+    await submitVerifyEnroll();
   }
 
   async function handleUnenroll(factorId: string) {
@@ -399,7 +416,11 @@ export default function ManajemenMfaPage() {
     setFeedback(null);
     setSendingResetOtp(true);
     try {
-      const res = await fetch('/api/akun/otp/send', { method: 'POST' });
+      const res = await fetch('/api/akun/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purpose: 'reset_mfa' }),
+      });
       if (!isMountedRef.current) return;
       if (res.status === 401) {
         handleSessionExpired();
@@ -411,6 +432,7 @@ export default function ManajemenMfaPage() {
         setFeedback({ type: 'error', text: data.error || 'Gagal mengirim OTP.' });
       } else {
         setResetOtpSent(true);
+        setResetOtp('');
         setResetOtpCooldown(60);
         setFeedback({ type: 'success', text: data.message || 'Kode OTP dikirim ke email Anda.' });
       }
@@ -508,9 +530,9 @@ export default function ManajemenMfaPage() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-5 sm:space-y-6">
+    <div className="max-w-5xl mx-auto space-y-5 sm:space-y-6 min-w-0 overflow-x-clip">
       {/* Status Ringkas Keamanan MFA */}
-      <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="glass-card rounded-3xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start sm:items-center gap-3.5 min-w-0">
           <div
             className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
@@ -583,7 +605,7 @@ export default function ManajemenMfaPage() {
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6">
         {/* Tambah Faktor MFA */}
-        <div className="md:col-span-6 min-w-0 glass-card rounded-3xl p-5 sm:p-6 space-y-4 h-fit">
+        <div className="md:col-span-6 min-w-0 glass-card rounded-3xl p-4 sm:p-6 space-y-4 h-fit">
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Smartphone className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -634,10 +656,10 @@ export default function ManajemenMfaPage() {
                   alt="QR Code MFA"
                   className="w-44 h-44 max-w-full rounded-lg border border-slate-100"
                 />
-                <div className="w-full text-center space-y-1.5">
+                <div className="w-full min-w-0 text-center space-y-1.5">
                   <p className="text-[11px] text-slate-500">Atau masukkan secret manual:</p>
-                  <div className="flex items-center justify-center gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
-                    <p className="font-mono text-xs font-bold text-slate-800 break-all select-all">
+                  <div className="flex items-center justify-center gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 min-w-0">
+                    <p className="font-mono text-xs font-bold text-slate-800 break-all select-all min-w-0">
                       {enrolling.secret}
                     </p>
                     <button
@@ -660,29 +682,34 @@ export default function ManajemenMfaPage() {
               <div>
                 <label
                   htmlFor="mfa-verify-code"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 mb-2"
                 >
                   Kode 6 Digit dari Aplikasi Authenticator
                 </label>
-                <input
+                <CodeBoxInput
                   id="mfa-verify-code"
-                  required
-                  disabled={busy}
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
                   value={verifyCode}
-                  onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="000000"
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition disabled:bg-slate-100"
+                  onChange={(val) => {
+                    setVerifyCode(val);
+                    if (val.length > 0 && verifyFailed) setVerifyFailed(false);
+                  }}
+                  onComplete={(code) => void submitVerifyEnroll(code)}
+                  onAutoReset={() => setVerifyCode('')}
+                  required
+                  invalid={verifyFailed}
+                  shakeTrigger={verifyErrorNonce}
+                  autoResetOnShake
+                  disabled={busy}
+                  align="start"
+                  size="md"
+                  ariaLabel="Kode 6 digit dari aplikasi Authenticator"
                 />
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || verifyCode.trim().length !== 6}
                   aria-busy={busy || undefined}
                   className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold py-2.5 px-4 rounded-xl text-xs transition"
                 >
@@ -704,7 +731,7 @@ export default function ManajemenMfaPage() {
 
         {/* Daftar Faktor MFA + Reset MFA */}
         <div className="md:col-span-6 min-w-0 space-y-5 sm:space-y-6">
-          <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+          <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4">
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>Perangkat MFA Terdaftar ({factors.length})</span>
@@ -752,7 +779,7 @@ export default function ManajemenMfaPage() {
           </div>
 
           {/* Kartu Reset MFA */}
-          <form onSubmit={handleResetMfa} className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+          <form onSubmit={handleResetMfa} className="glass-card rounded-3xl p-4 sm:p-6 space-y-4">
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <RotateCcw className="w-4 h-4 text-rose-600 shrink-0" />
@@ -774,33 +801,20 @@ export default function ManajemenMfaPage() {
               placeholder="Masukkan kata sandi sekarang"
             />
 
-            <div>
-              <label
-                htmlFor="mfa-reset-otp"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
-                Kode OTP Email
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="mfa-reset-otp"
-                  required
-                  disabled={resettingMfa}
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  value={resetOtp}
-                  onChange={(e) => setResetOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="000000"
-                  className="flex-1 min-w-0 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-mono tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600 transition disabled:bg-slate-100"
-                />
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="mfa-reset-otp"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Kode OTP Email (6 Digit)
+                </label>
                 <button
                   type="button"
                   disabled={sendingResetOtp || resettingMfa || resetOtpCooldown > 0}
                   aria-busy={sendingResetOtp || undefined}
                   onClick={handleSendResetOtp}
-                  className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-60 text-white px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0"
+                  className="min-h-[34px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 disabled:opacity-60 text-white px-3.5 py-1.5 rounded-xl text-xs font-semibold transition shrink-0"
                 >
                   {sendingResetOtp ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -818,6 +832,16 @@ export default function ManajemenMfaPage() {
                   </span>
                 </button>
               </div>
+              <CodeBoxInput
+                id="mfa-reset-otp"
+                value={resetOtp}
+                onChange={setResetOtp}
+                required
+                disabled={resettingMfa}
+                align="start"
+                size="sm"
+                ariaLabel="Kode OTP Email 6 digit"
+              />
             </div>
 
             <button

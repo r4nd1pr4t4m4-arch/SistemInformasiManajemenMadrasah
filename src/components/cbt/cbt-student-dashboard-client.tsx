@@ -100,6 +100,7 @@ export function CbtStudentDashboardClient({
   const [pinExam, setPinExam] = useState<CbtStudentExamItem | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
+  const [pinErrorNonce, setPinErrorNonce] = useState(0);
   const [preStartExam, setPreStartExam] = useState<CbtStudentExamItem | null>(null);
   const [preStartError, setPreStartError] = useState<string | null>(null);
   const [startErrorMessage, setStartErrorMessage] = useState<string | null>(null);
@@ -430,6 +431,7 @@ export function CbtStudentDashboardClient({
             setPinExam(exam);
             setPinInput(pin || '');
             setPinError(errMsg);
+            setPinErrorNonce((n) => n + 1);
           } else if (exam.timing_mode === 'PER_TYPE') {
             setPreStartExam(exam);
             setPreStartError(errMsg);
@@ -450,6 +452,7 @@ export function CbtStudentDashboardClient({
           setPinExam(exam);
           setPinInput(pin || '');
           setPinError(errMsg);
+          setPinErrorNonce((n) => n + 1);
         } else if (exam.timing_mode === 'PER_TYPE') {
           setPreStartExam(exam);
           setPreStartError(errMsg);
@@ -552,12 +555,12 @@ export function CbtStudentDashboardClient({
     await startExam(preStartExam);
   }
 
-  async function handleSubmitPin(e: FormEvent) {
-    e.preventDefault();
+  async function submitPin(rawPin: string) {
     if (!pinExam || startingRef.current) return;
-    const validation = validateExamPinInput(pinInput);
+    const validation = validateExamPinInput(rawPin);
     if (!validation.valid) {
       setPinError(validation.error);
+      setPinErrorNonce((n) => n + 1);
       return;
     }
 
@@ -577,6 +580,11 @@ export function CbtStudentDashboardClient({
     }
 
     await startExam(pinExam, validation.normalizedPin);
+  }
+
+  async function handleSubmitPin(e: FormEvent) {
+    e.preventDefault();
+    await submitPin(pinInput);
   }
 
   if (redirectingToLogin) {
@@ -1032,12 +1040,15 @@ export function CbtStudentDashboardClient({
         exam={pinExam}
         pinInput={pinInput}
         pinError={pinError}
+        pinErrorNonce={pinErrorNonce}
         starting={starting}
         online={online}
         onPinInputChange={(value) => {
           setPinInput(value);
-          if (pinError) setPinError(null);
+          if (value.length > 0 && pinError) setPinError(null);
         }}
+        onCompletePin={(code) => void submitPin(code)}
+        onAutoResetPin={() => setPinInput('')}
         onSubmit={handleSubmitPin}
         onClose={() => {
           if (starting) return;

@@ -30,6 +30,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { CodeBoxDisplay } from '@/components/ui/code-box-input';
 import {
   CBT_EXAM_CATEGORY_LABELS,
   type CbtAdminLogRow,
@@ -1509,10 +1510,10 @@ export default function CbtDashboardPage() {
               </div>
 
               {selectedExam.require_pin && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-bold text-amber-900">
-                      <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+                      <KeyRound className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                       PIN Akses Ujian
                     </span>
                     <span className="text-[10px] font-medium text-amber-700">
@@ -1520,19 +1521,16 @@ export default function CbtDashboardPage() {
                     </span>
                   </div>
                   {selectedExam.exam_pin ? (
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        readOnly
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                      <CodeBoxDisplay
                         value={selectedExam.exam_pin}
-                        onFocus={(e) => e.currentTarget.select()}
-                        aria-label="Kode PIN ujian"
-                        className="flex-1 min-w-0 min-h-[40px] px-3 py-2 rounded-xl border border-amber-200 bg-white font-mono text-sm font-extrabold tracking-widest text-amber-950 focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+                        tone="amber"
+                        ariaLabel="Kode PIN ujian"
                       />
                       <button
                         type="button"
                         onClick={() => void handleCopyPinInModal(selectedExam.exam_pin!)}
-                        className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 transition"
+                        className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 transition"
                       >
                         {modalPinCopied ? (
                           <>

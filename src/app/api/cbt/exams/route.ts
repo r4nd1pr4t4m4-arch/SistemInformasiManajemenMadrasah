@@ -28,7 +28,7 @@ import {
   CBT_QUESTION_TYPE_ORDER,
   type CbtQuestionType,
 } from '@/lib/cbt/types';
-import { isValidUuid } from '@/lib/cbt/dashboard-helpers';
+import { canExposeCbtExamPin, isValidUuid } from '@/lib/cbt/dashboard-helpers';
 import { toWibDateString } from '@/lib/cbt/exams-helpers';
 
 const NO_STORE_HEADERS = {
@@ -61,7 +61,14 @@ const ExamPayloadSchema = z.object({
     .min(CBT_MIN_DURATION_MINUTES)
     .max(CBT_MAX_DURATION_MINUTES),
   require_pin: z.boolean().default(true),
-  exam_pin: z.string().trim().max(12).nullable().optional(),
+  exam_pin: z
+    .string()
+    .trim()
+    .refine((val) => val === '' || /^\d{6}$/.test(val), {
+      message: 'PIN ujian harus berupa 6 digit angka.',
+    })
+    .nullable()
+    .optional(),
   shuffle_config: z.record(z.string(), z.unknown()).optional(),
   type_quotas: z.record(z.string(), z.unknown()).optional(),
   anti_cheat_config: z.record(z.string(), z.unknown()).optional(),
@@ -79,8 +86,12 @@ const QuickPatchSchema = z.object({
   end_at: z.string().optional(),
 });
 
+const CBT_EXAMS_GET_ROLES = Array.from(
+  new Set([...PERMISSIONS.CBT_TEACHER_MANAGE, ...PERMISSIONS.CBT_ADMIN_MANAGE])
+);
+
 export async function GET() {
-  const { session, errorResponse } = await requireApiRoles(PERMISSIONS.CBT_TEACHER_MANAGE);
+  const { session, errorResponse } = await requireApiRoles(CBT_EXAMS_GET_ROLES);
   if (errorResponse || !session) {
     return errorResponse ? withNoStore(errorResponse) : jsonNoStore({ error: 'Unauthorized' }, 401);
   }
@@ -157,7 +168,9 @@ export async function GET() {
     ]);
 
     if (examErr) {
-      return apiErrorResponse(examErr, 'Gagal memuat jadwal ujian CBT.', 500, 'GET /api/cbt/exams');
+      return withNoStore(
+        apiErrorResponse(examErr, 'Gagal memuat jadwal ujian CBT.', 500, 'GET /api/cbt/exams')
+      );
     }
 
     const subjectMap = new Map((subjects || []).map((s) => [s.id as string, s.name as string]));
@@ -232,6 +245,12 @@ export async function GET() {
 
         return {
           ...e,
+          exam_pin: canExposeCbtExamPin({
+            requirePin: Boolean(e.require_pin),
+            examPin: (e.exam_pin as string | null) ?? null,
+            status: String(e.status || ''),
+            canManageExam: isAdmin,
+          }),
           timing_mode: (e.timing_mode as string | null) || 'GLOBAL',
           grade_level: (e.grade_level as string | null) || null,
           schedule_id: (e.schedule_id as string | null) || null,
@@ -430,7 +449,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const pin = v.require_pin ? v.exam_pin?.trim() || generateExamPin(6) : null;
+    const rawPin = v.exam_pin?.trim() || '';
+    const pin = v.require_pin ? (/^\d{6}$/.test(rawPin) ? rawPin : generateExamPin(6)) : null;
     const effectiveKkm = await resolveSingleExamKkm(mainDb, {
       academicYearId: (schedule.academic_year_id as string | null) ?? null,
       subjectId: v.subject_id,
@@ -534,6 +554,30 @@ export async function PUT(request: NextRequest) {
     const quick = QuickPatchSchema.safeParse(body);
     if (quick.success) {
       if (quick.data.action === 'REGENERATE_PIN') {
+        const { data: targetExam, error: findErr } = await cbtDb
+          .from('cbt_exams')
+          .select('id, title, require_pin, status')
+          .eq('id', quick.data.id)
+          .maybeSingle();
+        if (findErr) {
+          return apiErrorResponse(findErr, 'Gagal memeriksa data ujian.', 500, 'PUT /api/cbt/exams');
+        }
+        if (!targetExam) {
+          return NextResponse.json({ error: 'Ujian tidak ditemukan.' }, { status: 404 });
+        }
+        if (!targetExam.require_pin) {
+          return NextResponse.json(
+            { error: 'Ujian ini tidak menggunakan PIN sesi.' },
+            { status: 400 }
+          );
+        }
+        if (targetExam.status === 'CLOSED' || targetExam.status === 'ARCHIVED') {
+          return NextResponse.json(
+            { error: 'Tidak dapat mengacak PIN pada ujian yang sudah ditutup atau diarsipkan.' },
+            { status: 400 }
+          );
+        }
+
         const newPin = generateExamPin(6);
         const { data, error } = await cbtDb
           .from('cbt_exams')
@@ -1032,7 +1076,17 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const pin = v.require_pin ? v.exam_pin?.trim() || generateExamPin(6) : null;
+    const rawPin = v.exam_pin?.trim() || '';
+    const existingPin =
+      typeof existingExam.exam_pin === 'string' ? existingExam.exam_pin.trim() : '';
+    const pin = v.require_pin
+      ? /^\d{6}$/.test(rawPin)
+        ? rawPin
+        : /^\d{6}$/.test(existingPin)
+          ? existingPin
+          : generateExamPin(6)
+      : null;
+    const pinChanged = pin !== (existingExam.exam_pin ?? null);
     const effectiveKkm = await resolveSingleExamKkm(mainDb, {
       academicYearId: (schedule.academic_year_id as string | null) ?? null,
       subjectId: v.subject_id,
@@ -1058,6 +1112,7 @@ export async function PUT(request: NextRequest) {
         passing_grade: effectiveKkm,
         require_pin: v.require_pin,
         exam_pin: pin,
+        ...(pinChanged ? { pin_updated_at: pin ? new Date().toISOString() : null } : {}),
         shuffle_config: v.shuffle_config,
         type_quotas: normalizedQuotas,
         anti_cheat_config: v.anti_cheat_config,

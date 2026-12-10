@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getCurrentUserWithRoles } from '@/lib/auth/session';
-import { createSignedOtpToken, generateNumericOtp } from '@/lib/auth/otp-token';
+import {
+  createSignedOtpToken,
+  EMAIL_CHANGE_OTP_COOKIE,
+  generateNumericOtp,
+} from '@/lib/auth/otp-token';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getInstitutionSettings } from '@/lib/data/public-queries';
 import {
@@ -11,27 +15,41 @@ import {
 } from '@/lib/email/mailer';
 import { buildEmailChangeOtpEmail } from '@/lib/email/templates';
 import { escapeLikePattern } from '@/lib/sdm/sync';
-import { getRateLimitState, incrementRateLimit } from '@/lib/security/rate-limit';
+import {
+  clearRateLimit,
+  getRateLimitState,
+  incrementRateLimit,
+} from '@/lib/security/rate-limit';
 import { sanitizeApiError } from '@/lib/security/api-error';
 
-export const EMAIL_CHANGE_OTP_COOKIE = 'simms_email_change_otp';
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 const OTP_SEND_COOLDOWN_SECONDS = 60;
 const OTP_SEND_MAX_PER_WINDOW = 5;
 const OTP_SEND_WINDOW_SECONDS = 15 * 60;
 const OTP_SEND_LOCKOUT_MS = 15 * 60 * 1000;
 
 const SendEmailOtpSchema = z.object({
-  newEmail: z.string().email('Format alamat email baru tidak valid.'),
+  newEmail: z
+    .string()
+    .trim()
+    .max(254, 'Alamat email terlalu panjang.')
+    .email('Format alamat email baru tidak valid.'),
 });
 
 export async function POST(request: Request) {
   const session = await getCurrentUserWithRoles();
   if (!session) {
-    return NextResponse.json({ error: 'Silakan login terlebih dahulu.' }, { status: 401 });
+    return NextResponse.json(
+      { error: 'Silakan login terlebih dahulu.' },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Layanan database belum siap.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Layanan database belum siap.' },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isGmailSmtpConfigured()) {
@@ -39,7 +57,7 @@ export async function POST(request: Request) {
       {
         error: 'Layanan pengiriman email OTP belum aktif. Hubungi Administrator Madrasah.',
       },
-      { status: 503 }
+      { status: 503, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -48,13 +66,16 @@ export async function POST(request: Request) {
     try {
       body = await request.json();
     } catch {
-      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Format payload JSON tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
     }
     const parsed = SendEmailOtpSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message || 'Alamat email baru tidak valid.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -66,12 +87,13 @@ export async function POST(request: Request) {
     ]);
 
     if (windowState.lockedUntil && windowState.lockedUntil > Date.now()) {
-      const waitMin = Math.max(1, Math.ceil((windowState.lockedUntil - Date.now()) / 60_000));
+      const retryAfter = Math.max(1, Math.ceil((windowState.lockedUntil - Date.now()) / 1000));
+      const waitMin = Math.max(1, Math.ceil(retryAfter / 60));
       return NextResponse.json(
         {
           error: `Terlalu banyak permintaan kode OTP. Silakan coba lagi dalam ${waitMin} menit.`,
         },
-        { status: 429 }
+        { status: 429, headers: { ...NO_STORE_HEADERS, 'Retry-After': String(retryAfter) } }
       );
     }
     if (cooldownState.count > 0) {
@@ -79,7 +101,7 @@ export async function POST(request: Request) {
         {
           error: `Mohon tunggu ${OTP_SEND_COOLDOWN_SECONDS} detik sebelum mengirim ulang kode OTP.`,
         },
-        { status: 429 }
+        { status: 429, headers: { ...NO_STORE_HEADERS, 'Retry-After': String(OTP_SEND_COOLDOWN_SECONDS) } }
       );
     }
 
@@ -87,7 +109,7 @@ export async function POST(request: Request) {
     if (session.email && normalizedNewEmail === session.email.trim().toLowerCase()) {
       return NextResponse.json(
         { error: 'Alamat email baru harus berbeda dari alamat email saat ini.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -102,15 +124,40 @@ export async function POST(request: Request) {
     if (existingProfile) {
       return NextResponse.json(
         { error: 'Alamat email baru tersebut sudah terdaftar pada akun lain.' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    // Catat cooldown & kuota sebelum mengirim email untuk mencegah race condition
+    const [, nextWindow] = await Promise.all([
+      incrementRateLimit(cooldownKey, { ttlSeconds: OTP_SEND_COOLDOWN_SECONDS }),
+      incrementRateLimit(windowKey, {
+        ttlSeconds: OTP_SEND_WINDOW_SECONDS,
+        lockoutThreshold: OTP_SEND_MAX_PER_WINDOW,
+        lockoutDurationMs: OTP_SEND_LOCKOUT_MS,
+      }),
+    ]);
+    if (
+      nextWindow.lockedUntil &&
+      nextWindow.lockedUntil > Date.now() &&
+      nextWindow.count > OTP_SEND_MAX_PER_WINDOW
+    ) {
+      const retryAfter = Math.max(1, Math.ceil((nextWindow.lockedUntil - Date.now()) / 1000));
+      return NextResponse.json(
+        { error: 'Batas permintaan kode OTP tercapai. Silakan coba lagi nanti.' },
+        { status: 429, headers: { ...NO_STORE_HEADERS, 'Retry-After': String(retryAfter) } }
       );
     }
 
     const school = await getInstitutionSettings();
     const otp = generateNumericOtp();
 
-    // Ikat token OTP ke userId + alamat email baru
-    const signedToken = createSignedOtpToken(`${session.userId}:${normalizedNewEmail}`, otp);
+    // Ikat token OTP ke userId + alamat email baru + purpose 'change_email'
+    const signedToken = createSignedOtpToken(
+      `${session.userId}:${normalizedNewEmail}`,
+      otp,
+      'change_email'
+    );
     const emailPayload = buildEmailChangeOtpEmail({
       institutionName: school.name,
       institutionAddress: school.address,
@@ -121,25 +168,24 @@ export async function POST(request: Request) {
       requestedAtWib: formatWibDateTime(),
     });
 
-    await sendInstitutionalEmail({
-      senderLabel: school.short_name || school.name,
-      to: normalizedNewEmail,
-      ...emailPayload,
-    });
+    try {
+      await sendInstitutionalEmail({
+        senderLabel: school.short_name || school.name,
+        to: normalizedNewEmail,
+        ...emailPayload,
+      });
+    } catch (smtpErr) {
+      await clearRateLimit(cooldownKey);
+      throw smtpErr;
+    }
 
-    await Promise.all([
-      incrementRateLimit(cooldownKey, { ttlSeconds: OTP_SEND_COOLDOWN_SECONDS }),
-      incrementRateLimit(windowKey, {
-        ttlSeconds: OTP_SEND_WINDOW_SECONDS,
-        lockoutThreshold: OTP_SEND_MAX_PER_WINDOW,
-        lockoutDurationMs: OTP_SEND_LOCKOUT_MS,
-      }),
-    ]);
-
-    const response = NextResponse.json({
-      ok: true,
-      message: `Kode OTP 6 digit telah dikirim ke alamat email baru (${normalizedNewEmail}).`,
-    });
+    const response = NextResponse.json(
+      {
+        ok: true,
+        message: `Kode OTP 6 digit telah dikirim ke alamat email baru (${normalizedNewEmail}).`,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
 
     response.cookies.set(EMAIL_CHANGE_OTP_COOKIE, signedToken, {
       httpOnly: true,
@@ -159,7 +205,7 @@ export async function POST(request: Request) {
           'POST /api/akun/email/send-otp'
         ),
       },
-      { status: 500 }
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
 }

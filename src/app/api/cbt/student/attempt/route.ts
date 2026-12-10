@@ -7,6 +7,11 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { CBT_SESSION_COOKIE, getCurrentCbtStudent } from '@/lib/cbt/session';
 import { isEqualTokenTimingSafe } from '@/lib/cbt/crypto';
 import {
+  clearRateLimit,
+  getRateLimitState,
+  incrementRateLimit,
+} from '@/lib/security/rate-limit';
+import {
   advanceSectionEarly,
   buildAttemptSnapshot,
   buildInitialSectionState,
@@ -26,7 +31,7 @@ import type {
 
 const StartSchema = z.object({
   exam_id: z.string().uuid(),
-  pin: z.string().trim().optional(),
+  pin: z.string().trim().max(16).optional(),
 });
 
 const MAX_ESSAY_CANVAS_URL_LENGTH = 2_000_000;
@@ -349,15 +354,60 @@ export async function POST(request: NextRequest) {
       if (nowMs > new Date(exam.end_at as string).getTime()) {
         return jsonNoStore({ error: 'Waktu masuk ujian telah berakhir.' }, { status: 403 });
       }
-      if (exam.require_pin && exam.exam_pin) {
-        const expectedPin = String(exam.exam_pin).trim().toUpperCase();
-        const providedPin = (pin ?? '').trim().toUpperCase();
-        if (!providedPin || !isEqualTokenTimingSafe(providedPin, expectedPin)) {
+      if (exam.require_pin) {
+        const expectedPin = typeof exam.exam_pin === 'string' ? exam.exam_pin.trim() : '';
+        if (!/^\d{6}$/.test(expectedPin)) {
           return jsonNoStore(
-            { error: 'PIN sesi ujian tidak sesuai.' },
+            { error: 'PIN sesi ujian belum tersedia. Hubungi Pengawas atau Panitia Ujian.' },
             { status: 403 }
           );
         }
+
+        const pinRateKey = `cbt_exam_pin:${student.studentId}:${exam_id}`;
+        const pinRate = await getRateLimitState(pinRateKey);
+        if (pinRate.lockedUntil && pinRate.lockedUntil > nowMs) {
+          const retryAfter = Math.max(1, Math.ceil((pinRate.lockedUntil - nowMs) / 1000));
+          const waitMin = Math.max(1, Math.ceil(retryAfter / 60));
+          return jsonNoStore(
+            {
+              error: `Terlalu banyak percobaan PIN salah. Silakan tunggu ${waitMin} menit atau konfirmasi PIN ke Pengawas.`,
+            },
+            { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+          );
+        }
+
+        const providedPin = (pin ?? '').trim();
+        if (!/^\d{6}$/.test(providedPin)) {
+          return jsonNoStore(
+            { error: 'PIN sesi ujian harus berupa tepat 6 digit angka.' },
+            { status: 400 }
+          );
+        }
+
+        if (!isEqualTokenTimingSafe(providedPin, expectedPin)) {
+          const nextPinRate = await incrementRateLimit(pinRateKey, {
+            ttlSeconds: 300,
+            lockoutThreshold: 5,
+            lockoutDurationMs: 300_000,
+          });
+          if (nextPinRate.lockedUntil && nextPinRate.lockedUntil > nowMs) {
+            const retryAfter = Math.max(1, Math.ceil((nextPinRate.lockedUntil - nowMs) / 1000));
+            return jsonNoStore(
+              {
+                error:
+                  'Terlalu banyak percobaan PIN salah. Akses verifikasi PIN ditangguhkan sementara selama 5 menit.',
+              },
+              { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+            );
+          }
+          const remainingAttempts = Math.max(1, 5 - nextPinRate.count);
+          return jsonNoStore(
+            { error: `PIN sesi ujian tidak sesuai. Sisa percobaan: ${remainingAttempts} kali.` },
+            { status: 403 }
+          );
+        }
+
+        await clearRateLimit(pinRateKey);
       }
     }
 

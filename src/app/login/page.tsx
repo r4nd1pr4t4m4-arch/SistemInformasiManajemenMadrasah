@@ -35,6 +35,8 @@ function LoginCardContent() {
   const [otpVerified, setOtpVerified] = useState(false);
   const [otpSending, setOtpSending] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpVerifyFailed, setOtpVerifyFailed] = useState(false);
+  const [otpErrorNonce, setOtpErrorNonce] = useState(0);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [duplicateEmailModal, setDuplicateEmailModal] = useState<DuplicateEmailModalState | null>(null);
   const [message, setMessage] = useState<StatusMessage | null>(null);
@@ -92,6 +94,8 @@ function LoginCardContent() {
     setOtpCode('');
     setOtpSent(false);
     setOtpVerified(false);
+    setOtpVerifyFailed(false);
+    setOtpErrorNonce(0);
     setResendCooldown(0);
   }
 
@@ -164,6 +168,7 @@ function LoginCardContent() {
       }
       setOtpSent(true);
       setOtpVerified(false);
+      setOtpVerifyFailed(false);
       setOtpCode('');
       setResendCooldown(60);
       setMessage({
@@ -179,17 +184,20 @@ function LoginCardContent() {
     }
   }
 
-  async function handleVerifyRegisterOtp() {
+  async function handleVerifyRegisterOtp(overrideCode?: string) {
     if (otpVerifying || otpVerified || loading) return;
     setMessage(null);
+    setOtpVerifyFailed(false);
     setUrlStatusDismissed(true);
     const trimmedEmail = email.trim();
-    const trimmedOtp = otpCode.trim();
+    const trimmedOtp = (overrideCode ?? otpCode).trim();
     if (!isValidEmailFormat(trimmedEmail)) {
       setMessage({ type: 'error', text: 'Format alamat email tidak valid.' });
       return;
     }
     if (trimmedOtp.length !== 6) {
+      setOtpVerifyFailed(true);
+      setOtpErrorNonce((n) => n + 1);
       setMessage({ type: 'error', text: 'Masukkan 6 digit kode OTP yang dikirim ke email Anda.' });
       return;
     }
@@ -201,15 +209,20 @@ function LoginCardContent() {
         { email: trimmedEmail, otpCode: trimmedOtp }
       );
       if (!ok) {
+        setOtpVerifyFailed(true);
+        setOtpErrorNonce((n) => n + 1);
         setMessage({ type: 'error', text: data.error || 'Kode OTP tidak valid.' });
         return;
       }
       setOtpVerified(true);
+      setOtpVerifyFailed(false);
       setMessage({
         type: 'success',
         text: data.message || 'Email terverifikasi! Sekarang Anda dapat klik "Buat Akun".',
       });
     } catch {
+      setOtpVerifyFailed(true);
+      setOtpErrorNonce((n) => n + 1);
       setMessage({ type: 'error', text: 'Terjadi kesalahan jaringan saat memverifikasi OTP.' });
     } finally {
       setOtpVerifying(false);
@@ -337,6 +350,8 @@ function LoginCardContent() {
         otpVerified={otpVerified}
         otpSending={otpSending}
         otpVerifying={otpVerifying}
+        otpVerifyFailed={otpVerifyFailed}
+        otpErrorNonce={otpErrorNonce}
         resendCooldown={resendCooldown}
         lockoutSeconds={lockoutSeconds}
         activeMessage={activeMessage}
@@ -345,7 +360,11 @@ function LoginCardContent() {
         onEmailChange={handleEmailChange}
         onPasswordChange={setPassword}
         onConfirmPasswordChange={setConfirmPassword}
-        onOtpCodeChange={setOtpCode}
+        onOtpCodeChange={(val) => {
+          setOtpCode(val);
+          if (val.length > 0 && otpVerifyFailed) setOtpVerifyFailed(false);
+        }}
+        onAutoResetOtp={() => setOtpCode('')}
         onSendRegisterOtp={handleSendRegisterOtp}
         onVerifyRegisterOtp={handleVerifyRegisterOtp}
         onSubmit={handleSubmit}

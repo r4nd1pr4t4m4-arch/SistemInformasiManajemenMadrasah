@@ -1,33 +1,43 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import { createClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import { verifySignedOtpToken } from '@/lib/auth/otp-token';
+import { TTE_OTP_COOKIE_NAME, verifySignedOtpToken } from '@/lib/auth/otp-token';
 import type { AuthenticatedSession } from '@/lib/auth/session';
 import type { TteApprovalMethod } from '@/lib/domain/tte';
+import {
+  clearRateLimit,
+  getRateLimitState,
+  incrementRateLimit,
+} from '@/lib/security/rate-limit';
 
-export const TTE_OTP_COOKIE_NAME = 'simms_tte_otp';
+export { TTE_OTP_COOKIE_NAME };
 
-export function hashTtePassphrase(passphrase: string, existingSalt?: string): {
+const scryptAsync = promisify(crypto.scrypt);
+const TTE_VERIFY_MAX_FAILS = 5;
+const TTE_VERIFY_WINDOW_SECONDS = 15 * 60;
+const TTE_VERIFY_LOCKOUT_MS = 15 * 60 * 1000;
+
+export async function hashTtePassphrase(passphrase: string): Promise<{
   hash: string;
   salt: string;
-} {
-  const salt = existingSalt || crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(passphrase, salt, 64).toString('hex');
-  return { hash: derived, salt };
+}> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(passphrase, salt, 64)) as Buffer;
+  return { hash: derived.toString('hex'), salt };
 }
 
-export function verifyTtePassphraseHash(
+export async function verifyTtePassphraseHash(
   passphrase: string,
   expectedHash: string,
   salt: string
-): boolean {
-  const computed = crypto.scryptSync(passphrase, salt, 64).toString('hex');
-  const a = Buffer.from(computed, 'hex');
-  const b = Buffer.from(expectedHash, 'hex');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+): Promise<boolean> {
+  const computed = (await scryptAsync(passphrase, salt, 64)) as Buffer;
+  const expected = Buffer.from(expectedHash, 'hex');
+  if (computed.length !== expected.length) return false;
+  return crypto.timingSafeEqual(computed, expected);
 }
 
 export async function getUserTteAuthCapabilities(session: AuthenticatedSession): Promise<{
@@ -78,11 +88,42 @@ export async function verifyTteApprovalFactor(params: {
   session: AuthenticatedSession;
   method: TteApprovalMethod;
   credential: string;
-}): Promise<{ ok: boolean; error?: string }> {
-  const credential = params.credential.trim();
-  if (!credential) {
+}): Promise<{ ok: boolean; error?: string; rateLimited?: boolean; retryAfterSeconds?: number }> {
+  const rawCredential = params.credential;
+  if (!rawCredential || rawCredential.trim().length === 0) {
     return { ok: false, error: 'Kode/kredensial verifikasi wajib diisi.' };
   }
+
+  const rateKey = `tte_verify:${params.session.userId}`;
+  const rateState = await getRateLimitState(rateKey);
+  if (rateState.lockedUntil && rateState.lockedUntil > Date.now()) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((rateState.lockedUntil - Date.now()) / 1000));
+    const waitMin = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+    return {
+      ok: false,
+      rateLimited: true,
+      retryAfterSeconds,
+      error: `Terlalu banyak percobaan verifikasi TTE yang gagal. Silakan coba lagi dalam ${waitMin} menit.`,
+    };
+  }
+
+  const recordFailure = async (): Promise<{
+    rateLimited: boolean;
+    retryAfterSeconds?: number;
+  }> => {
+    const next = await incrementRateLimit(rateKey, {
+      ttlSeconds: TTE_VERIFY_WINDOW_SECONDS,
+      lockoutThreshold: TTE_VERIFY_MAX_FAILS,
+      lockoutDurationMs: TTE_VERIFY_LOCKOUT_MS,
+    });
+    if (next.lockedUntil && next.lockedUntil > Date.now()) {
+      return {
+        rateLimited: true,
+        retryAfterSeconds: Math.max(1, Math.ceil((next.lockedUntil - Date.now()) / 1000)),
+      };
+    }
+    return { rateLimited: false };
+  };
 
   if (params.method === 'PASSWORD') {
     const email = params.session.email?.trim();
@@ -101,32 +142,57 @@ export async function verifyTteApprovalFactor(params: {
     });
     const { data, error } = await tempClient.auth.signInWithPassword({
       email,
-      password: credential,
+      password: rawCredential,
     });
     if (error || !data.user || data.user.id !== params.session.userId) {
-      return { ok: false, error: 'Kata sandi akun tidak sesuai.' };
+      const failRes = await recordFailure();
+      return {
+        ok: false,
+        rateLimited: failRes.rateLimited,
+        retryAfterSeconds: failRes.retryAfterSeconds,
+        error: failRes.rateLimited
+          ? 'Terlalu banyak percobaan verifikasi TTE yang gagal. Silakan coba beberapa menit lagi.'
+          : 'Kata sandi akun tidak sesuai.',
+      };
     }
+    await clearRateLimit(rateKey);
     return { ok: true };
   }
 
   if (params.method === 'OTP') {
+    const cleanOtp = rawCredential.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return { ok: false, error: 'Kode OTP harus berupa 6 digit angka.' };
+    }
     const cookieStore = await cookies();
     const token = cookieStore.get(TTE_OTP_COOKIE_NAME)?.value;
     if (!token) {
       return {
         ok: false,
-        error: 'Belum ada kode OTP aktif. Klik "Kirim OTP ke Email" terlebih dahulu.',
+        error: 'Belum ada kode OTP aktif. Klik "Kirim OTP" terlebih dahulu.',
       };
     }
-    const result = await verifySignedOtpToken(token, params.session.userId, credential);
+    const result = await verifySignedOtpToken(
+      token,
+      params.session.userId,
+      cleanOtp,
+      'tte_approve'
+    );
     if (!result.valid) {
-      return { ok: false, error: result.reason || 'Kode OTP tidak valid.' };
+      const failRes = await recordFailure();
+      return {
+        ok: false,
+        rateLimited: failRes.rateLimited,
+        retryAfterSeconds: failRes.retryAfterSeconds,
+        error: result.reason || 'Kode OTP tidak valid.',
+      };
     }
+    await clearRateLimit(rateKey);
     return { ok: true };
   }
 
   if (params.method === 'MFA') {
-    const cleanCode = credential.replace(/\s+/g, '');
+    const cleanCode = rawCredential.replace(/\s+/g, '');
     if (!/^\d{6}$/.test(cleanCode)) {
       return { ok: false, error: 'Kode MFA Authenticator harus 6 digit angka.' };
     }
@@ -141,7 +207,8 @@ export async function verifyTteApprovalFactor(params: {
     if (verifiedTotp.length === 0) {
       return {
         ok: false,
-        error: 'MFA (Authenticator) belum aktif di akun Anda. Aktifkan di menu Profil → MFA atau pilih metode verifikasi lain.',
+        error:
+          'MFA (Authenticator) belum aktif di akun Anda. Aktifkan di menu Profil → MFA atau pilih metode verifikasi lain.',
       };
     }
 
@@ -151,11 +218,20 @@ export async function verifyTteApprovalFactor(params: {
         code: cleanCode,
       });
       if (!verifyErr) {
+        await clearRateLimit(rateKey);
         return { ok: true };
       }
     }
 
-    return { ok: false, error: 'Kode MFA (Authenticator) salah atau sudah kedaluwarsa.' };
+    const failRes = await recordFailure();
+    return {
+      ok: false,
+      rateLimited: failRes.rateLimited,
+      retryAfterSeconds: failRes.retryAfterSeconds,
+      error: failRes.rateLimited
+        ? 'Terlalu banyak percobaan verifikasi TTE yang gagal. Silakan coba beberapa menit lagi.'
+        : 'Kode MFA (Authenticator) salah atau sudah kedaluwarsa.',
+    };
   }
 
   if (params.method === 'PASSPHRASE') {
@@ -172,14 +248,28 @@ export async function verifyTteApprovalFactor(params: {
     if (!row?.passphrase_hash || !row?.salt) {
       return {
         ok: false,
-        error: 'Passphrase TTE belum diatur. Atur Passphrase TTE Anda terlebih dahulu atau pilih metode verifikasi lain.',
+        error:
+          'Passphrase TTE belum diatur. Atur Passphrase TTE Anda terlebih dahulu atau pilih metode verifikasi lain.',
       };
     }
 
-    const matched = verifyTtePassphraseHash(credential, row.passphrase_hash, row.salt);
+    const matched = await verifyTtePassphraseHash(
+      rawCredential.trim(),
+      row.passphrase_hash,
+      row.salt
+    );
     if (!matched) {
-      return { ok: false, error: 'Passphrase TTE tidak sesuai.' };
+      const failRes = await recordFailure();
+      return {
+        ok: false,
+        rateLimited: failRes.rateLimited,
+        retryAfterSeconds: failRes.retryAfterSeconds,
+        error: failRes.rateLimited
+          ? 'Terlalu banyak percobaan verifikasi TTE yang gagal. Silakan coba beberapa menit lagi.'
+          : 'Passphrase TTE tidak sesuai.',
+      };
     }
+    await clearRateLimit(rateKey);
     return { ok: true };
   }
 

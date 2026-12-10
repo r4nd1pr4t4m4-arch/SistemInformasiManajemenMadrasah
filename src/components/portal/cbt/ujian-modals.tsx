@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, type FormEvent } from 'react';
-import { Clock, KeyRound, Loader2, X } from 'lucide-react';
+import { Clock, Loader2, RefreshCw, X } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import {
   CBT_EXAM_CATEGORY_LABELS,
@@ -273,7 +273,6 @@ export interface ExamItemFormModalProps {
   requirePin: boolean;
   onChangeRequirePin: (v: boolean) => void;
   examPin: string;
-  onChangeExamPin: (v: string) => void;
   onRegenerateRandomPin: () => void;
   shuffleQuestions: boolean;
   onChangeShuffleQuestions: (v: boolean) => void;
@@ -334,7 +333,6 @@ export function ExamItemFormModal({
   requirePin,
   onChangeRequirePin,
   examPin,
-  onChangeExamPin,
   onRegenerateRandomPin,
   shuffleQuestions,
   onChangeShuffleQuestions,
@@ -614,7 +612,7 @@ export function ExamItemFormModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {timingMode === 'GLOBAL' ? (
                   <div>
                     <label
@@ -662,33 +660,36 @@ export function ExamItemFormModal({
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2 lg:col-span-1 min-w-0">
                   <label
                     htmlFor="exam-pin-input"
                     className="block text-[11px] font-semibold text-slate-700 mb-1"
                   >
-                    PIN Sesi (6 Digit)
+                    PIN Sesi (6 Digit Angka)
                   </label>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <input
                       id="exam-pin-input"
                       type="text"
-                      maxLength={12}
-                      value={examPin}
-                      onChange={(e) => onChangeExamPin(e.target.value)}
+                      readOnly
+                      value={requirePin ? examPin : '—'}
+                      onFocus={(e) => {
+                        if (requirePin) e.currentTarget.select();
+                      }}
                       disabled={!requirePin}
-                      placeholder="Otomatis 6 digit"
-                      className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-mono bg-white disabled:bg-slate-100"
+                      aria-label="PIN Sesi 6 Digit Angka"
+                      className="min-w-0 flex-1 min-h-[40px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-mono font-bold tracking-[0.16em] sm:tracking-[0.2em] text-center bg-slate-50 text-slate-900 select-all focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:bg-slate-100 disabled:text-slate-400 disabled:tracking-normal"
                     />
                     <button
                       type="button"
                       disabled={!requirePin}
                       onClick={onRegenerateRandomPin}
-                      aria-label="Generate ulang PIN 6 digit"
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-40 shrink-0"
-                      title="Generate Ulang PIN 6 Digit"
+                      aria-label="Acak ulang PIN 6 digit"
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-40 shrink-0"
+                      title="Acak Ulang PIN 6 Digit"
                     >
-                      <KeyRound className="w-3.5 h-3.5" />
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Acak</span>
                     </button>
                   </div>
                 </div>

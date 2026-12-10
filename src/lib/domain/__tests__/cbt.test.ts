@@ -2647,12 +2647,15 @@ test('CBT student dashboard helpers enforce status transitions, action guards, P
     false
   );
 
-  // PIN validation
-  assert.deepEqual(validateExamPinInput(' ab12 '), {
+  // PIN validation (standar ketat 6 digit angka)
+  assert.deepEqual(validateExamPinInput(' 482910 '), {
     valid: true,
-    normalizedPin: 'AB12',
+    normalizedPin: '482910',
     error: null,
   });
+  assert.equal(validateExamPinInput(' ab12 ').valid, false);
+  assert.equal(validateExamPinInput('12345').valid, false);
+  assert.equal(validateExamPinInput('1234567').valid, false);
   assert.equal(validateExamPinInput('   ').valid, false);
   assert.equal(validateExamPinInput('12\u00003').valid, false);
   assert.equal(validateExamPinInput('A'.repeat(40)).valid, false);

@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { cookies } from 'next/headers';
 
 export const STEP_UP_COOKIE = 'simms_step_up';
 export const STEP_UP_TTL_SECONDS = 10 * 60; // 10 menit
@@ -59,7 +58,9 @@ export function verifyStepUpCookie(
     ) as StepUpPayload;
     if (
       !parsed ||
+      typeof parsed.uid !== 'string' ||
       parsed.uid !== expectedUserId ||
+      (parsed.method !== 'password' && parsed.method !== 'mfa') ||
       typeof parsed.exp !== 'number' ||
       Date.now() > parsed.exp
     ) {
@@ -72,6 +73,7 @@ export function verifyStepUpCookie(
 }
 
 export async function getActiveStepUp(userId: string): Promise<StepUpPayload | null> {
+  const { cookies } = await import('next/headers');
   const cookieStore = await cookies();
   return verifyStepUpCookie(cookieStore.get(STEP_UP_COOKIE)?.value, userId);
 }

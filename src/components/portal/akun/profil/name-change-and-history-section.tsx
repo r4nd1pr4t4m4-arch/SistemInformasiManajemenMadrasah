@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Modal } from '@/components/ui/primitives';
+import { CodeBoxInput } from '@/components/ui/code-box-input';
 import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   formatIndonesianDate,
@@ -518,7 +519,7 @@ export function EmailChangeFormCard({
   }
 
   return (
-    <form onSubmit={handleConfirmEmailChange} className="glass-card rounded-3xl p-4 sm:p-6 lg:p-7 space-y-5">
+    <form onSubmit={handleConfirmEmailChange} className="glass-card rounded-3xl p-4 sm:p-6 lg:p-7 space-y-5 min-w-0 overflow-x-clip">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-base font-bold text-slate-900">Ganti Alamat Email</h2>
@@ -553,6 +554,7 @@ export function EmailChangeFormCard({
                 value={newEmail}
                 onChange={(e) => {
                   setNewEmail(e.target.value);
+                  if (otpCode) setOtpCode('');
                   if (otpSentMessage) setOtpSentMessage(null);
                 }}
                 placeholder="nama@emailbaru.com"
@@ -586,20 +588,18 @@ export function EmailChangeFormCard({
         </div>
 
         <div>
-          <label htmlFor="profil-otp-code" className="block text-xs font-semibold text-slate-700 mb-1.5">
+          <label htmlFor="profil-otp-code" className="block text-xs font-semibold text-slate-700 mb-2">
             Kode OTP dari Email Baru (6 Digit) <span className="text-rose-600">*</span>
           </label>
-          <input
+          <CodeBoxInput
             id="profil-otp-code"
-            required
-            type="text"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            maxLength={6}
             value={otpCode}
-            onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-            placeholder="Masukkan 6 digit kode OTP"
-            className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+            onChange={setOtpCode}
+            required
+            disabled={changingEmail}
+            align="start"
+            size="md"
+            ariaLabel="Kode OTP dari email baru 6 digit"
           />
         </div>
 
@@ -632,20 +632,18 @@ export function EmailChangeFormCard({
 
         {mfaEnabled && (
           <div>
-            <label htmlFor="profil-mfa-code" className="block text-xs font-semibold text-slate-700 mb-1.5">
+            <label htmlFor="profil-mfa-code" className="block text-xs font-semibold text-slate-700 mb-2">
               Kode MFA Authenticator (6 Digit) <span className="text-rose-600">*</span>
             </label>
-            <input
+            <CodeBoxInput
               id="profil-mfa-code"
-              required
-              type="text"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              maxLength={6}
               value={mfaCode}
-              onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder="Masukkan 6 digit kode dari aplikasi authenticator"
-              className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              onChange={setMfaCode}
+              required
+              disabled={changingEmail}
+              align="start"
+              size="md"
+              ariaLabel="Kode MFA Authenticator 6 digit"
             />
           </div>
         )}
@@ -653,7 +651,13 @@ export function EmailChangeFormCard({
 
       <button
         type="submit"
-        disabled={changingEmail}
+        disabled={
+          changingEmail ||
+          !newEmail.trim() ||
+          !currentPassword.trim() ||
+          otpCode.trim().length !== 6 ||
+          (mfaEnabled && mfaCode.trim().length !== 6)
+        }
         aria-busy={changingEmail}
         className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-semibold px-6 py-2.5 rounded-2xl text-sm transition"
       >

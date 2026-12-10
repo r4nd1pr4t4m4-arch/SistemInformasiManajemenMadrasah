@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { REGISTER_VERIFIED_COOKIE, verifySignedOtpToken } from '@/lib/auth/otp-token';
+import { REGISTER_VERIFIED_COOKIE, verifySignedActionToken } from '@/lib/auth/otp-token';
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getRequestClientIp } from '@/lib/security/captcha-server';
@@ -38,7 +38,12 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+    }
     const parsed = ConfirmRegisterSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -79,10 +84,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const check = await verifySignedOtpToken(
+    const check = await verifySignedActionToken(
       verifiedCookie,
-      `verified:${normalizedEmail}`,
-      'VERIFIED'
+      normalizedEmail,
+      'register_verified'
     );
     if (!check.valid) {
       return NextResponse.json(
