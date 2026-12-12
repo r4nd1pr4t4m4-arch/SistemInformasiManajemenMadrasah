@@ -12,6 +12,20 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/*
+ * Ukuran teks konsisten di semua perangkat:
+ * - font-size root dikunci 16px agar seluruh ukuran berbasis rem (Tailwind)
+ *   tidak ikut berubah oleh pengaturan "ukuran font default" browser.
+ * - text-size-adjust 100% mematikan auto-perbesaran teks (font boosting)
+ *   di Chrome Android, Samsung Internet, dan Safari iOS (termasuk saat rotasi).
+ */
+html {
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+  -moz-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 html,
 body {
   overflow-x: clip;
