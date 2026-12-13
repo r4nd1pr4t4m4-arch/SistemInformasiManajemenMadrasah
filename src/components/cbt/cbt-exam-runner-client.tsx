@@ -31,6 +31,7 @@ import {
 } from '@/lib/cbt/types';
 import type { PublicCbtStudentProfile } from '@/lib/cbt/crypto';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { ARABIC_TEXT_CLASS, hasArabicText } from '@/lib/text/arabic';
 import {
   CbtMobileKeyboardButton,
   CbtMobileKeyboardDrawer,
@@ -2624,7 +2625,11 @@ export function CbtExamRunnerClient({
                             ? 'Ketuk di sini untuk membuka Keyboard Custom...'
                             : 'Ketik jawaban singkat Anda...'
                         }
-                        className={`w-full min-h-[44px] rounded-xl border px-3.5 py-2 text-sm select-text ${
+                        dir={hasArabicText(String(currentAns.text || '')) ? 'rtl' : undefined}
+                        lang={hasArabicText(String(currentAns.text || '')) ? 'ar' : undefined}
+                        className={`w-full min-h-[44px] rounded-xl border px-3.5 py-2 select-text ${
+                          hasArabicText(String(currentAns.text || '')) ? ARABIC_TEXT_CLASS : 'text-sm'
+                        } ${
                           currentTextQualityIssue
                             ? 'border-rose-400 bg-rose-50/40'
                             : isMobileViewport
@@ -2695,7 +2700,11 @@ export function CbtExamRunnerClient({
                           ? 'Ketuk di sini untuk membuka Keyboard Custom...'
                           : 'Tulis jawaban uraian Anda secara lengkap...'
                       }
-                      className={`w-full rounded-xl border px-3.5 py-2.5 text-sm select-text ${
+                      dir={hasArabicText(String(currentAns.text || '')) ? 'rtl' : undefined}
+                      lang={hasArabicText(String(currentAns.text || '')) ? 'ar' : undefined}
+                      className={`w-full rounded-xl border px-3.5 py-2.5 select-text ${
+                        hasArabicText(String(currentAns.text || '')) ? ARABIC_TEXT_CLASS : 'text-sm'
+                      } ${
                         currentTextQualityIssue
                           ? 'border-rose-400 bg-rose-50/40'
                           : isMobileViewport

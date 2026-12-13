@@ -30,6 +30,7 @@ import {
 import { CBT_QUESTION_TYPE_LABELS } from '@/lib/cbt/types';
 import type { PublicCbtStudentProfile } from '@/lib/cbt/crypto';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { ARABIC_TEXT_CLASS, hasArabicText } from '@/lib/text/arabic';
 import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 import { isSafeCanvasImageUrl } from '@/lib/cbt/nilai-helpers';
 import { isValidUuid } from '@/lib/cbt/dashboard-helpers';
@@ -168,9 +169,21 @@ function ResultItemCard({
             <p className="font-bold text-slate-600 uppercase tracking-wide text-[10px]">
               Jawaban Anda
             </p>
-            <p className="font-semibold text-slate-900 whitespace-pre-wrap break-words">
-              {formatStudentAnswerPlain(item.question_type, item.student_answer)}
-            </p>
+            {(() => {
+              const answerPlain = formatStudentAnswerPlain(item.question_type, item.student_answer);
+              const isArabicAnswer = hasArabicText(String(answerPlain ?? ''));
+              return (
+                <p
+                  dir={isArabicAnswer ? 'rtl' : undefined}
+                  lang={isArabicAnswer ? 'ar' : undefined}
+                  className={`min-w-0 max-w-full font-semibold text-slate-900 whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                    isArabicAnswer ? ARABIC_TEXT_CLASS : ''
+                  }`}
+                >
+                  {answerPlain}
+                </p>
+              );
+            })()}
             {safeCanvasUrl && (
               <div className="pt-1">
                 {/* eslint-disable-next-line @next/next/no-img-element */}

@@ -1,4 +1,5 @@
 import { renderLatexInHtml } from '@/lib/cbt/latex-render';
+import { annotateArabicInHtml } from '@/lib/text/arabic';
 import {
   buildCbtR2ProxyUrl,
   extractCbtR2Key,
@@ -69,6 +70,19 @@ const BLOCK_ALLOWED_TAGS = new Set([
 ]);
 
 const ALIGNABLE_TAGS = new Set(['p', 'h2', 'h3', 'h4', 'blockquote']);
+const DIRECTIONAL_TAGS = new Set([
+  'p',
+  'h2',
+  'h3',
+  'h4',
+  'blockquote',
+  'li',
+  'ul',
+  'ol',
+  'span',
+]);
+const SAFE_DIR_REGEX = /^(rtl|ltr|auto)$/i;
+const SAFE_LANG_REGEX = /^(ar|id|en)(-[a-z0-9]{2,8})?$/i;
 
 function escapeHtml(text: string): string {
   return text
@@ -352,6 +366,15 @@ export function sanitizeRichTextHtml(
       }
     }
 
+    if (DIRECTIONAL_TAGS.has(tagName)) {
+      if (attrs.dir && SAFE_DIR_REGEX.test(attrs.dir)) {
+        safeAttrStrings.push(`dir="${escapeAttr(attrs.dir.toLowerCase())}"`);
+      }
+      if (attrs.lang && SAFE_LANG_REGEX.test(attrs.lang)) {
+        safeAttrStrings.push(`lang="${escapeAttr(attrs.lang.toLowerCase())}"`);
+      }
+    }
+
     if (tagName === 'mark' && attrs['data-color'] && SAFE_COLOR_REGEX.test(attrs['data-color'])) {
       safeAttrStrings.push(`data-color="${escapeAttr(attrs['data-color'])}"`);
     }
@@ -429,7 +452,7 @@ export function prepareRichTextHtmlForRender(
 ): string {
   const editorHtml = prepareRichTextHtmlForEditor(raw, mode, options);
   if (!editorHtml) return '';
-  return renderLatexInHtml(editorHtml);
+  return renderLatexInHtml(annotateArabicInHtml(editorHtml));
 }
 
 export function isRichTextEmpty(raw: string | null | undefined): boolean {

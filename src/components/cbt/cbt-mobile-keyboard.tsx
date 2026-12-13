@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Delete, GripHorizontal, Keyboard, SlidersHorizontal, X } from 'lucide-react';
+import { ARABIC_TEXT_CLASS, hasArabicText } from '@/lib/text/arabic';
 
 const OPACITY_STORAGE_KEY = 'simms_cbt_mobile_kbd_opacity';
 const DEFAULT_OPACITY = 95;
@@ -398,19 +399,35 @@ export function CbtMobileKeyboardDrawer({
 
         {/* Live Preview Box */}
         <div className="px-2.5 pt-2 pb-1.5 bg-white border-b border-slate-200">
-          <div
-            ref={previewRef}
-            dir={activeTab === 'ARAB' ? 'rtl' : 'ltr'}
-            className={`${
-              multiline ? 'min-h-[48px]' : 'min-h-[32px]'
-            } max-h-20 overflow-y-auto px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-[13px] leading-snug text-slate-900 whitespace-pre-wrap break-words`}
-          >
-            {value ? (
-              value
-            ) : (
-              <span className="text-slate-400 italic">Ketuk tombol di bawah untuk mengetik...</span>
-            )}
-          </div>
+          {(() => {
+            const isArabicPreview = Boolean(value) && (activeTab === 'ARAB' || hasArabicText(value));
+            return (
+              <div
+                ref={previewRef}
+                dir={isArabicPreview ? 'rtl' : 'ltr'}
+                lang={isArabicPreview ? 'ar' : undefined}
+                className={`${
+                  multiline ? 'min-h-[48px]' : 'min-h-[32px]'
+                } overflow-y-auto px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                  isArabicPreview
+                    ? `${ARABIC_TEXT_CLASS} max-h-28`
+                    : 'max-h-20 text-[13px] leading-snug'
+                }`}
+              >
+                {value ? (
+                  value
+                ) : (
+                  <span
+                    dir="ltr"
+                    lang="id"
+                    className="block text-left font-sans text-[13px] leading-snug text-slate-400 italic"
+                  >
+                    Ketuk tombol di bawah untuk mengetik...
+                  </span>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Layout Tabs */}
@@ -446,8 +463,10 @@ export function CbtMobileKeyboardDrawer({
                   key={`${ri}-${key}`}
                   type="button"
                   onClick={() => appendKey(key)}
-                  className={`flex-1 min-w-0 h-9 rounded-lg border border-slate-300 bg-white active:bg-emerald-50 text-slate-900 font-bold shadow-2xs flex items-center justify-center ${
-                    activeTab === 'ARAB' ? 'text-[15px]' : 'text-[13px]'
+                  className={`flex-1 min-w-0 h-9 rounded-lg border border-slate-300 bg-white active:bg-emerald-50 text-slate-900 shadow-2xs flex items-center justify-center overflow-hidden px-0.5 ${
+                    activeTab === 'ARAB'
+                      ? 'font-arabic text-base sm:text-xl leading-none tracking-normal font-normal'
+                      : 'text-[13px] font-bold'
                   }`}
                 >
                   {key}

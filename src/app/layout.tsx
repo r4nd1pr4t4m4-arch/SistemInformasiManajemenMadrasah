@@ -1,21 +1,11 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "katex/dist/katex.min.css";
+import { appFontVariablesClass } from "./fonts";
 import { InstitutionFaviconSync } from "@/components/layout/favicon-sync";
 import { AppStateMonitor } from "@/components/providers/app-state-monitor";
 import { PwaProvider } from "@/components/providers/pwa-provider";
 import { ToastProvider } from "@/components/providers/toast-provider";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const viewport: Viewport = {
   themeColor: "#059669",
@@ -51,7 +41,7 @@ export default function RootLayout({
   return (
     <html
       lang="id"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${appFontVariablesClass} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-slate-50 text-slate-900">
         <PwaProvider>

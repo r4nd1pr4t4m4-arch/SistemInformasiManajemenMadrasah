@@ -2,7 +2,8 @@
 
 import { Fragment } from 'react';
 import { KeyRound } from 'lucide-react';
-import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { prepareRichTextHtmlForRender, stripHtmlToPlainText } from '@/lib/security/rich-text';
+import { ARABIC_TEXT_CLASS, hasArabicText, isPredominantlyArabic } from '@/lib/text/arabic';
 
 export interface ClozeBlankDef {
   id: string;
@@ -61,6 +62,7 @@ export function CbtClozeRenderer({
 
   const parts = safeHtml.split(/(\{\{\s*[1-9]\d*\s*\}\})/g);
   const inlinePresent = parts.length > 1;
+  const isArabicStem = isPredominantlyArabic(stripHtmlToPlainText(contentHtml));
 
   const unplacedBlanks = blanks.filter((b, idx) => {
     const markerRegex = new RegExp(`\\{\\{\\s*${idx + 1}\\s*\\}\\}`);
@@ -70,10 +72,13 @@ export function CbtClozeRenderer({
   const renderInputBox = (blank: ClozeBlankDef, idx: number, inline: boolean) => {
     const val = values[blank.id] || '';
     const isActiveMobile = isMobileViewport && activeMobileBlankId === blank.id;
+    const isArabicVal = hasArabicText(val);
 
     return (
       <input
         type="text"
+        dir={isArabicVal ? 'rtl' : undefined}
+        lang={isArabicVal ? 'ar' : undefined}
         readOnly={isMobileViewport}
         inputMode={isMobileViewport ? 'none' : 'text'}
         value={val}
@@ -93,8 +98,12 @@ export function CbtClozeRenderer({
         aria-label={blank.label || `Isian ${idx + 1}`}
         className={`${
           inline
-            ? 'inline-block align-baseline mx-1 my-0.5 min-w-[120px] max-w-full sm:max-w-[220px] w-36 px-2.5 py-1 text-sm'
-            : 'w-full min-h-[42px] px-3 py-2 text-sm'
+            ? `inline-block align-baseline mx-1 my-0.5 max-w-full sm:max-w-[220px] px-2.5 ${
+                isArabicVal
+                  ? `min-w-[110px] w-36 sm:w-44 py-1.5 ${ARABIC_TEXT_CLASS}`
+                  : 'min-w-[120px] w-36 py-1 text-sm'
+              }`
+            : `w-full min-h-[42px] px-3 py-2 ${isArabicVal ? ARABIC_TEXT_CLASS : 'text-sm'}`
         } rounded-lg border font-medium text-slate-900 select-text transition focus:outline-none ${
           isActiveMobile
             ? 'border-emerald-600 bg-emerald-50/70 ring-2 ring-emerald-500/30'
@@ -111,7 +120,11 @@ export function CbtClozeRenderer({
       {/* Teks Soal (dengan kotak isian inline bila memakai penanda {{1}}, {{2}}) */}
       {inlinePresent ? (
         <div
-          className={`${fontClass} text-slate-900 leading-loose rich-text-content min-w-0 break-words [overflow-wrap:anywhere]`}
+          dir={isArabicStem ? 'rtl' : undefined}
+          lang={isArabicStem ? 'ar' : undefined}
+          className={`${fontClass} text-slate-900 leading-loose rich-text-content min-w-0 break-words [overflow-wrap:anywhere] ${
+            isArabicStem ? 'arabic-block' : ''
+          }`}
         >
           {parts.map((part, pIdx) => {
             const match = part.match(/^\{\{\s*([1-9]\d*)\s*\}\}$/);

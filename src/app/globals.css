@@ -8,19 +8,22 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-geist-sans), var(--font-amiri), sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-arabic: var(--font-amiri), serif;
 }
 
 /*
- * Ukuran teks konsisten di semua perangkat:
+ * Ukuran & jenis teks konsisten di semua perangkat:
  * - font-size root dikunci 16px agar seluruh ukuran berbasis rem (Tailwind)
  *   tidak ikut berubah oleh pengaturan "ukuran font default" browser.
  * - text-size-adjust 100% mematikan auto-perbesaran teks (font boosting)
  *   di Chrome Android, Samsung Internet, dan Safari iOS (termasuk saat rotasi).
+ * - font-family root memakai Geist (Latin) + Amiri (Arab) agar tidak jatuh ke font OS.
  */
 html {
   font-size: 16px;
+  font-family: var(--font-geist-sans), var(--font-amiri), sans-serif;
   -webkit-text-size-adjust: 100%;
   -moz-text-size-adjust: 100%;
   text-size-adjust: 100%;
@@ -34,7 +37,17 @@ body {
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  font-family: var(--font-geist-sans), var(--font-amiri), sans-serif;
+}
+
+@layer base {
+  button,
+  input,
+  select,
+  textarea,
+  optgroup {
+    font-family: inherit;
+  }
 }
 
 /* Identitas Visual SIMMS: Clean Modern UI + Light Glassmorphism + Modular Cards */
@@ -287,6 +300,7 @@ a:focus-visible {
  * ============================================================================ */
 .rich-text-content,
 .tiptap-editor .ProseMirror {
+  font-family: var(--font-geist-sans), var(--font-amiri), sans-serif;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -467,4 +481,69 @@ a:focus-visible {
   color: #047857;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/* ============================================================================
+ * Tipografi Arab Profesional (Amiri + RTL + Harakat Lega + Tanpa Letter-Spacing)
+ * ============================================================================ */
+:is([lang="ar"], [lang^="ar-"], .arabic-block, .arabic-inline, .font-arabic) {
+  font-family: var(--font-amiri), serif;
+  letter-spacing: 0 !important;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  text-rendering: optimizeLegibility;
+}
+
+:is(p[lang="ar"], div[lang="ar"], blockquote[lang="ar"], li[lang="ar"], h2[lang="ar"], h3[lang="ar"], h4[lang="ar"], .arabic-block) {
+  direction: rtl;
+  unicode-bidi: isolate;
+  font-size: clamp(1.25rem, 1.15rem + 0.4vw, 1.5rem);
+  line-height: 2.25;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+:is(h2[lang="ar"], h3[lang="ar"]) {
+  font-size: clamp(1.375rem, 1.25rem + 0.5vw, 1.625rem);
+  line-height: 2.2;
+}
+
+:is(span[lang="ar"], .arabic-inline) {
+  direction: rtl;
+  unicode-bidi: isolate;
+  font-size: max(1.25rem, 1.3em);
+  line-height: 2.2;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+input[lang="ar"] {
+  direction: rtl;
+  text-align: right;
+  font-size: 1.25rem;
+  line-height: 1.8;
+  min-height: 3rem;
+}
+
+textarea[lang="ar"] {
+  direction: rtl;
+  text-align: right;
+  font-size: 1.25rem;
+  line-height: 2.2;
+}
+
+.rich-text-content blockquote:is([lang="ar"], [dir="rtl"], :has(> p[lang="ar"])),
+.tiptap-editor .ProseMirror blockquote:is([lang="ar"], [dir="rtl"], :has(> p[lang="ar"])) {
+  direction: rtl;
+  border-left: 0;
+  border-right: 3px solid #10b981;
+  border-radius: 0.75rem 0 0 0.75rem;
+  font-style: normal;
+}
+
+.rich-text-inline:has([lang="ar"]) {
+  line-height: 2.1;
+}
+
+.tiptap-editor .ProseMirror p[dir="rtl"].is-editor-empty:first-child::before {
+  float: right;
 }

@@ -49,7 +49,13 @@ import {
 import {
   prepareRichTextHtmlForEditor,
   prepareRichTextHtmlForRender,
+  sanitizeRichTextHtml,
 } from '../../security/rich-text';
+import {
+  annotateArabicInHtml,
+  hasArabicText,
+  isPredominantlyArabic,
+} from '../../text/arabic';
 import {
   countInlineMediaInHtml,
   extractInlineMediaFromHtml,
@@ -3441,4 +3447,111 @@ test('CBT exam preview helpers enforce safe portal login redirects, API error ma
   assert.equal(simSummary.invalidPgkItems[0]?.no, 2);
   assert.equal(simSummary.invalidTextItems.length, 1);
   assert.equal(simSummary.invalidTextItems[0]?.no, 3);
+});
+
+test('hasArabicText & isPredominantlyArabic mendeteksi aksara Arab murni, campuran, dan Latin', () => {
+  assert.equal(hasArabicText('بِسْمِ اللَّهِ الرَّحْمَنِ الرَّحِيمِ'), true);
+  assert.equal(hasArabicText('Jawaban: كِتَابٌ'), true);
+  assert.equal(hasArabicText('Hello dunia 123'), false);
+  assert.equal(hasArabicText(''), false);
+  assert.equal(hasArabicText(null), false);
+
+  assert.equal(isPredominantlyArabic('بِسْمِ اللَّهِ الرَّحْمَنِ الرَّحِيمِ'), true);
+  assert.equal(isPredominantlyArabic('ذَهَبَ أَحْمَدُ إِلَى الْمَدْرَسَةِ ٣ مَرَّاتٍ 5'), true);
+  assert.equal(isPredominantlyArabic('اِقْرَأْ {{1}} الْكِتَابَ'), true);
+  assert.equal(
+    isPredominantlyArabic('Terjemahkan kalimat berikut ke bahasa Indonesia: كِتَابٌ'),
+    false
+  );
+  assert.equal(isPredominantlyArabic('Soal matematika biasa tanpa huruf Arab'), false);
+});
+
+test('sanitizeRichTextHtml mempertahankan dir/lang aman dan membuang nilai/atribut berbahaya', () => {
+  const safe = sanitizeRichTextHtml('<p dir="rtl" lang="ar">مَرْحَبًا</p>', 'block');
+  assert.match(safe, /<p dir="rtl" lang="ar">/);
+
+  const inline = sanitizeRichTextHtml(
+    '<p>Kata <span dir="rtl" lang="ar">سَلَامٌ</span> artinya damai</p>',
+    'block'
+  );
+  assert.match(inline, /<span dir="rtl" lang="ar">سَلَامٌ<\/span>/);
+
+  const unsafe = sanitizeRichTextHtml(
+    '<p dir="javascript:alert(1)" lang="xx-evil-language-code" onclick="x()">Teks</p>',
+    'block'
+  );
+  assert.doesNotMatch(unsafe, /dir=|lang=|onclick/);
+  assert.match(unsafe, /<p>Teks<\/p>/);
+
+  const pastedFont = sanitizeRichTextHtml(
+    '<p><span style="font-family: Comic Sans MS; color: #be123c">Teks</span></p>',
+    'block'
+  );
+  assert.doesNotMatch(pastedFont, /font-family/i);
+  assert.match(pastedFont, /color: #be123c/);
+});
+
+test('prepareRichTextHtmlForRender menganotasi teks Arab otomatis tanpa merusak code, LaTeX, dan cloze', () => {
+  // Paragraf Arab murni -> dir="rtl" lang="ar"
+  const block = prepareRichTextHtmlForRender('<p>بِسْمِ اللَّهِ الرَّحْمَنِ الرَّحِيمِ</p>', 'block');
+  assert.match(block, /<p dir="rtl" lang="ar">بِسْمِ اللَّهِ الرَّحْمَنِ الرَّحِيمِ<\/p>/);
+
+  // Teks lama berbentuk plain text (tanpa tag) juga ikut dianotasi
+  const legacyPlain = prepareRichTextHtmlForRender('اُكْتُبْ جُمْلَةً مُفِيدَةً', 'block');
+  assert.match(legacyPlain, /<p dir="rtl" lang="ar">/);
+
+  // Potongan Arab di tengah kalimat Indonesia -> span inline
+  const mixed = prepareRichTextHtmlForRender(
+    '<p>Arti kata كِتَابٌ jamak كُتُبٌ adalah buku.</p>',
+    'block'
+  );
+  assert.doesNotMatch(mixed, /<p dir="rtl"/);
+  assert.match(mixed, /<span dir="rtl" lang="ar" class="arabic-inline">كِتَابٌ<\/span>/);
+  assert.match(mixed, /<span dir="rtl" lang="ar" class="arabic-inline">كُتُبٌ<\/span>/);
+
+  // Frasa Arab multi-kata tetap dibungkus satu span
+  const phrase = annotateArabicInHtml('<p>Bacalah ذَهَبَ أَحْمَدُ dengan benar.</p>');
+  assert.match(phrase, /<span dir="rtl" lang="ar" class="arabic-inline">ذَهَبَ أَحْمَدُ<\/span>/);
+
+  // Tidak membungkus ganda elemen yang sudah ber-lang="ar"
+  const already = prepareRichTextHtmlForRender(
+    '<p>Kata <span dir="rtl" lang="ar">سَلَامٌ</span> artinya damai</p>',
+    'block'
+  );
+  assert.equal((already.match(/lang="ar"/g) || []).length, 1);
+  assert.doesNotMatch(already, /arabic-inline/);
+
+  // <code>/<pre> tidak disentuh
+  const code = annotateArabicInHtml('<p>Contoh <code>كتاب</code> selesai</p>');
+  assert.match(code, /<code>كتاب<\/code>/);
+  assert.doesNotMatch(code, /arabic-inline/);
+
+  // Penanda cloze {{1}} tetap utuh di tengah kalimat Arab
+  const cloze = prepareRichTextHtmlForRender('<p>ذَهَبَ {{1}} إِلَى الْمَدْرَسَةِ</p>', 'block');
+  assert.match(cloze, /\{\{1\}\}/);
+  assert.match(cloze, /<p dir="rtl" lang="ar">/);
+
+  // LaTeX tetap dirender KaTeX dan tidak dibungkus span Arab
+  const latex = prepareRichTextHtmlForRender('<p>Nilai $x^2$ pada كِتَابٌ</p>', 'block');
+  assert.match(latex, /katex/);
+  assert.match(latex, /<span dir="rtl" lang="ar" class="arabic-inline">كِتَابٌ<\/span>/);
+
+  // Teks Latin murni tidak berubah
+  assert.equal(annotateArabicInHtml('<p>Halo dunia</p>'), '<p>Halo dunia</p>');
+
+  // Entitas HTML (&nbsp;, &quot;) di dalam paragraf Arab tidak terhitung sebagai huruf Latin
+  const withEntities = prepareRichTextHtmlForRender(
+    '<p>&quot;سَلَامٌ&quot;&nbsp;عَلَيْكُمْ</p>',
+    'block'
+  );
+  assert.match(withEntities, /<p dir="rtl" lang="ar">/);
+
+  // Frasa Arab dengan nomor ayat di tengahnya tetap satu span inline
+  const ayatInline = annotateArabicInHtml(
+    '<p>Bacaan: قُلْ هُوَ اللَّهُ أَحَدٌ (1) اللَّهُ الصَّمَدُ selesai.</p>'
+  );
+  assert.match(
+    ayatInline,
+    /<span dir="rtl" lang="ar" class="arabic-inline">قُلْ هُوَ اللَّهُ أَحَدٌ \(1\) اللَّهُ الصَّمَدُ<\/span>/
+  );
 });

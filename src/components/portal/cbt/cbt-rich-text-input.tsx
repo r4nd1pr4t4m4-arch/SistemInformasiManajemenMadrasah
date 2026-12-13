@@ -33,6 +33,12 @@ import {
 } from 'lucide-react';
 import { prepareRichTextHtmlForEditor } from '@/lib/security/rich-text';
 import {
+  ArabicInlineMark,
+  ArabicRtlBlock,
+  isArabicFormattingActive,
+  toggleArabicFormatting,
+} from '@/lib/tiptap/arabic-rtl-extension';
+import {
   countInlineMediaInHtml,
   isValidCbtMediaInput,
   resolveCbtMediaUrl,
@@ -152,6 +158,8 @@ export function CbtRichTextInput({
       Highlight.configure({ multicolor: false }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Placeholder.configure({ placeholder }),
+      ArabicRtlBlock,
+      ArabicInlineMark,
       ...(allowInlineMedia ? [CbtInlineImage, CbtInlineAudio] : []),
     ],
     content: prepareRichTextHtmlForEditor(value, mode === 'full' ? 'block' : 'inline', {
@@ -499,6 +507,19 @@ export function CbtRichTextInput({
         <span className="w-px h-4 bg-slate-200 mx-1" />
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => toggleArabicFormatting(editor)}
+          className={`${btnCls(isArabicFormattingActive(editor))} inline-flex items-center gap-1 px-1.5`}
+          title="Mode Arab (RTL / Amiri) — pilih potongan teks untuk Arab inline, atau letakkan kursor untuk mengubah satu paragraf"
+          aria-label="Mode Arab (RTL)"
+        >
+          <bdi lang="ar" dir="rtl" className="font-arabic tracking-normal text-[13px] leading-none">
+            عربي
+          </bdi>
+          <span className="text-[9px] font-bold">RTL</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setShowSymbols((v) => !v)}
           className={btnCls(showSymbols)}
           title="Sisipkan Simbol Matematika"
@@ -508,7 +529,9 @@ export function CbtRichTextInput({
         </button>
         <button
           type="button"
-          onClick={() => editor.chain().focus().unsetAllMarks().clearNodes().run()}
+          onClick={() =>
+            editor.chain().focus().unsetAllMarks().unsetArabicRtl().clearNodes().run()
+          }
           className={btnCls(false)}
           title="Bersihkan Format"
           aria-label="Bersihkan Format"
@@ -739,7 +762,7 @@ export function CbtRichTextInput({
       )}
       </div>
 
-      <div className={stickyToolbar ? 'rounded-b-xl overflow-hidden' : ''}>
+      <div className={`tiptap-editor ${stickyToolbar ? 'rounded-b-xl overflow-hidden' : ''}`}>
         <EditorContent editor={editor} />
       </div>
     </div>

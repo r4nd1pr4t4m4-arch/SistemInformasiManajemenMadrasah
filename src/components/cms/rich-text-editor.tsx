@@ -43,6 +43,12 @@ import {
   sanitizeRichTextHtml,
   stripHtmlToPlainText,
 } from '@/lib/security/rich-text';
+import {
+  ArabicInlineMark,
+  ArabicRtlBlock,
+  isArabicFormattingActive,
+  toggleArabicFormatting,
+} from '@/lib/tiptap/arabic-rtl-extension';
 
 export type RichTextEditorVariant = 'title' | 'summary' | 'content';
 
@@ -157,6 +163,7 @@ const LINE_HEIGHT_OPTIONS = [
   { label: '1.5 (Standar)', value: '1.5' },
   { label: '1.75 (Longgar)', value: '1.75' },
   { label: '2.0 (Ganda)', value: '2' },
+  { label: '2.2 (Arab/Harakat)', value: '2.2' },
 ];
 
 const PARAGRAPH_SPACING_OPTIONS = [
@@ -275,7 +282,12 @@ export function RichTextEditor({
       Color,
       Highlight.configure({ multicolor: false }),
       Placeholder.configure({ placeholder }),
+      ArabicInlineMark,
     ];
+
+    if (isSummary || isContent) {
+      base.push(ArabicRtlBlock);
+    }
 
     if (isSummary || isContent) {
       base.push(
@@ -783,6 +795,17 @@ export function RichTextEditor({
           )}
 
           {/* Lists & Blocks (Content only) */}
+          <ToolbarDivider />
+          <ToolbarButton
+            title="Mode Arab (RTL / Amiri) — pilih potongan teks untuk Arab inline, atau letakkan kursor untuk mengubah satu paragraf"
+            active={isArabicFormattingActive(editor)}
+            onClick={() => toggleArabicFormatting(editor, { inlineOnly: isTitle })}
+          >
+            <bdi lang="ar" dir="rtl" className="font-arabic tracking-normal text-[13px] leading-none">
+              عربي
+            </bdi>
+          </ToolbarButton>
+
           {isContent && (
             <>
               <ToolbarDivider />
@@ -831,7 +854,7 @@ export function RichTextEditor({
               if (!editor) return;
               const chain = editor.chain().focus().unsetAllMarks();
               if (isSummary || isContent) {
-                chain.unsetTextAlign();
+                chain.unsetTextAlign().unsetArabicRtl();
               }
               if (isContent) {
                 chain.clearNodes().unsetFontSize().unsetBlockLineHeight().unsetParagraphSpacing();

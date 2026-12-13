@@ -16,6 +16,7 @@ import {
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { CBT_QUESTION_TYPE_LABELS } from '@/lib/cbt/types';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { ARABIC_TEXT_CLASS, hasArabicText } from '@/lib/text/arabic';
 import {
   formatStudentAnswerSummary,
   isSafeCanvasImageUrl,
@@ -620,7 +621,13 @@ export function PerQuestionEssayModal({
                               </div>
                             </div>
 
-                            <div className="p-2.5 rounded-lg bg-slate-50 text-xs text-slate-800 whitespace-pre-wrap break-words">
+                            <div
+                              dir={hasArabicText(resp.answer_text) ? 'rtl' : undefined}
+                              lang={hasArabicText(resp.answer_text) ? 'ar' : undefined}
+                              className={`min-w-0 max-w-full p-2.5 rounded-lg bg-slate-50 text-slate-800 whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                                hasArabicText(resp.answer_text) ? ARABIC_TEXT_CLASS : 'text-xs'
+                              }`}
+                            >
                               {resp.answer_text || (
                                 <span className="italic text-slate-400">(Jawaban teks kosong)</span>
                               )}

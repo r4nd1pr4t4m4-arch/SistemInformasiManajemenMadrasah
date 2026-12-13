@@ -19,6 +19,7 @@ import { CBT_QUESTION_TYPE_LABELS } from '@/lib/cbt/types';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { useCbtBodyScrollLock } from '@/lib/cbt/modal-scroll-lock';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { ARABIC_TEXT_CLASS, hasArabicText } from '@/lib/text/arabic';
 import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 import { isSafeCanvasImageUrl } from '@/lib/cbt/nilai-helpers';
 import { RICH_TEXT_SAFE_CLASSES } from '@/lib/cbt/exam-runner-helpers';
@@ -307,9 +308,21 @@ function ResultItemDetailModalBody({
                 <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
                   Jawaban Anda
                 </p>
-                <p className="text-xs sm:text-[13px] font-semibold text-slate-900 whitespace-pre-wrap break-words">
-                  {formatStudentAnswerPlain(item.question_type, item.student_answer)}
-                </p>
+                {(() => {
+                  const answerPlain = formatStudentAnswerPlain(item.question_type, item.student_answer);
+                  const isArabicAnswer = hasArabicText(String(answerPlain ?? ''));
+                  return (
+                    <p
+                      dir={isArabicAnswer ? 'rtl' : undefined}
+                      lang={isArabicAnswer ? 'ar' : undefined}
+                      className={`min-w-0 max-w-full font-semibold text-slate-900 whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
+                        isArabicAnswer ? ARABIC_TEXT_CLASS : 'text-xs sm:text-[13px]'
+                      }`}
+                    >
+                      {answerPlain}
+                    </p>
+                  );
+                })()}
                 {safeCanvasUrl && (
                   <div className="pt-2 space-y-1">
                     <p className="text-[11px] font-semibold text-slate-500">

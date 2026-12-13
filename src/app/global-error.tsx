@@ -2,6 +2,8 @@
 
 import { useEffect } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import './globals.css';
+import { appFontVariablesClass } from './fonts';
 
 export default function GlobalError({
   error,
@@ -15,7 +17,7 @@ export default function GlobalError({
   }, [error]);
 
   return (
-    <html lang="id">
+    <html lang="id" className={`${appFontVariablesClass} h-full antialiased`}>
       <body className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-900 p-4 font-sans">
         <div className="max-w-md w-full bg-white rounded-3xl border border-slate-200 shadow-xl p-8 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">

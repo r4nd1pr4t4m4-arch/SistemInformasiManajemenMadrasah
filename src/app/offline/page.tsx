@@ -53,7 +53,7 @@ const CRITICAL_OFFLINE_CSS = `
       radial-gradient(at 90% 10%, rgba(14, 165, 233, 0.08) 0px, transparent 45%),
       radial-gradient(at 50% 100%, rgba(245, 158, 11, 0.06) 0px, transparent 50%);
     color: #0f172a;
-    font-family: var(--font-geist-sans), system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--font-geist-sans), var(--font-amiri), system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     box-sizing: border-box;
     overflow-x: hidden;
   }
