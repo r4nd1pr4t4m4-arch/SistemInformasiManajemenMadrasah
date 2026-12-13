@@ -8,6 +8,7 @@ import {
   verifyRoleCacheCookie,
 } from '@/lib/auth/role-cache';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import { hasActiveEvotingAssignment } from '@/lib/evoting/access';
 import type { AppRole } from '@/types/database';
 
 export async function proxy(request: NextRequest) {
@@ -100,6 +101,7 @@ export async function proxy(request: NextRequest) {
         isPicketTeacher: cached.isPicketTeacher,
         isExamSupervisor: cached.isExamSupervisor,
         isExamCommittee: cached.isExamCommittee,
+        hasEvotingAssignment: cached.hasEvotingAssignment,
         taughtSubjectIds: cached.taughtSubjectIds,
       })
     ) {
@@ -232,12 +234,14 @@ export async function proxy(request: NextRequest) {
     }
 
     const userRoles = Array.from(roleSet);
+    const hasEvotingAssignment = await hasActiveEvotingAssignment(user.id);
     const signedCookie = await signRoleCacheCookie({
       uid: user.id,
       roles: userRoles,
       isPicketTeacher,
       isExamSupervisor,
       isExamCommittee,
+      hasEvotingAssignment,
       taughtSubjectIds,
     });
 
@@ -246,6 +250,7 @@ export async function proxy(request: NextRequest) {
         isPicketTeacher,
         isExamSupervisor,
         isExamCommittee,
+        hasEvotingAssignment,
         taughtSubjectIds,
       })
     ) {

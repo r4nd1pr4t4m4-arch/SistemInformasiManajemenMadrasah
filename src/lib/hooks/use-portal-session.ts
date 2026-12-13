@@ -31,6 +31,7 @@ export interface PortalSessionUser {
   primaryRole: AppRole;
   roles: AppRole[];
   teacherAssignments?: PortalTeacherAssignments | null;
+  hasEvotingAssignment?: boolean;
 }
 
 let cachedUser: PortalSessionUser | null = null;

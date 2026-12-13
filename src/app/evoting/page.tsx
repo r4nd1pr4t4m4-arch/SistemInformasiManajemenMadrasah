@@ -1,0 +1,450 @@
+'use client';
+
+import { Suspense, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import {
+  AlertTriangle,
+  ArrowRight,
+  BarChart3,
+  CalendarClock,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Home,
+  Loader2,
+  Lock,
+  ShieldCheck,
+  Users,
+  Vote,
+} from 'lucide-react';
+import { useSmartCaptcha } from '@/components/security/smart-captcha';
+
+interface PublicElectionBrief {
+  id: string;
+  title: string;
+  description: string;
+  start_date: string;
+  end_date: string;
+  status: string;
+}
+
+interface BootstrapData {
+  configured: boolean;
+  config: {
+    APP_TITLE: string;
+    APP_SUBTITLE: string;
+    VOTER_LOGIN_FIELDS: Array<'birthPlace' | 'birthDate'>;
+    ALLOW_PUBLIC_RESULT: boolean;
+    MAINTENANCE_MODE: boolean;
+  };
+  institution: {
+    name: string;
+    logoUrl: string | null;
+  };
+  activeElections: PublicElectionBrief[];
+  upcomingElections: PublicElectionBrief[];
+  publicResultElections: PublicElectionBrief[];
+}
+
+function formatWib(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function EvotingLoginContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const [identifier, setIdentifier] = useState(() => (searchParams.get('id')?.trim() || '').toUpperCase());
+  const [pin, setPin] = useState('');
+  const [birthPlace, setBirthPlace] = useState('');
+  const [birthDate, setBirthDate] = useState('');
+  const [showPin, setShowPin] = useState(false);
+
+  const [requiresCaptcha, setRequiresCaptcha] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+
+  const {
+    containerRef: captchaContainerRef,
+    isFallbackActive: captchaFallbackActive,
+    executeCaptcha,
+  } = useSmartCaptcha(requiresCaptcha);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/evoting/public/bootstrap', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((data: BootstrapData) => {
+        if (active) setBootstrap(data);
+      })
+      .catch(() => {
+        if (active) setErrorMsg('Gagal memuat informasi pemilihan.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loginFields = bootstrap?.config.VOTER_LOGIN_FIELDS || [];
+  const needBirthPlace = loginFields.includes('birthPlace');
+  const needBirthDate = loginFields.includes('birthDate');
+  const isMaintenance = Boolean(bootstrap?.config.MAINTENANCE_MODE);
+  const activeElections = bootstrap?.activeElections || [];
+  const upcomingElections = bootstrap?.upcomingElections || [];
+  const hasPublicCandidates = activeElections.length > 0 || upcomingElections.length > 0;
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (submitting || isMaintenance) return;
+    setErrorMsg('');
+
+    const cleanId = identifier.trim().replace(/\s+/g, '').toUpperCase();
+    const cleanPin = pin.trim();
+
+    if (!/^[A-Z0-9._-]{4,30}$/.test(cleanId)) {
+      setErrorMsg('Nomor identitas pemilih harus 4–30 karakter alfanumerik (NISN/NIP/ID).');
+      return;
+    }
+    if (!/^\d{5}$/.test(cleanPin)) {
+      setErrorMsg('PIN harus berupa tepat 5 digit angka.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      let captchaPayload = null;
+      if (requiresCaptcha) {
+        captchaPayload = await executeCaptcha();
+      }
+
+      const res = await fetch('/api/evoting/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: cleanId,
+          pin: cleanPin,
+          birthPlace: needBirthPlace ? birthPlace.trim() : undefined,
+          birthDate: needBirthDate ? birthDate.trim() : undefined,
+          captcha: captchaPayload,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        if (data.requiresCaptcha) {
+          setRequiresCaptcha(true);
+        }
+        setErrorMsg(data.error || 'Login bilik suara gagal.');
+        return;
+      }
+
+      setSuccessMsg('Login berhasil! Mengarahkan ke bilik suara...');
+      setTimeout(() => {
+        router.push(data.redirectTo || '/evoting/bilik');
+      }, 600);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Terjadi kesalahan jaringan.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen w-full overflow-x-hidden bg-slate-50 flex flex-col lg:flex-row">
+      {/* Panel Kiri: Branding & Status Pemilihan */}
+      <div className="lg:w-5/12 min-w-0 bg-gradient-to-br from-blue-900 via-blue-800 to-indigo-900 text-white p-5 sm:p-10 lg:p-12 flex flex-col justify-between">
+        <div>
+          <div className="flex items-center justify-between gap-3 mb-8">
+            <div className="flex items-center gap-3">
+              {bootstrap?.institution.logoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={bootstrap.institution.logoUrl}
+                  alt="Logo Madrasah"
+                  className="w-11 h-11 rounded-xl bg-white/10 p-1 object-contain"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center">
+                  <Vote className="w-6 h-6 text-blue-200" />
+                </div>
+              )}
+              <div>
+                <p className="text-xs uppercase tracking-wider text-blue-200 font-semibold">
+                  {bootstrap?.institution.name || 'SIMMS Madrasah'}
+                </p>
+                <h1 className="text-xl font-bold leading-tight">
+                  {bootstrap?.config.APP_TITLE || 'eVoting Madrasah'}
+                </h1>
+              </div>
+            </div>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-100 hover:text-white bg-white/10 hover:bg-white/20 px-3 py-1.5 rounded-lg transition"
+            >
+              <Home className="w-3.5 h-3.5" />
+              Beranda
+            </Link>
+          </div>
+
+          <p className="text-blue-100 text-sm sm:text-base mb-6 leading-relaxed">
+            {bootstrap?.config.APP_SUBTITLE ||
+              'Gunakan hak pilih Anda secara jujur, aman, rahasia, dan bertanggung jawab.'}
+          </p>
+
+          {/* Status Pemilihan */}
+          <div className="space-y-3">
+            {loading ? (
+              <div className="bg-white/10 rounded-xl p-4 animate-pulse h-28" />
+            ) : isMaintenance ? (
+              <div className="bg-amber-500/20 border border-amber-300/40 rounded-xl p-4 flex gap-3">
+                <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="text-sm">
+                  <p className="font-semibold text-amber-200">Mode Pemeliharaan Aktif</p>
+                  <p className="text-amber-100/90 mt-0.5">
+                    Bilik suara sementara ditutup oleh panitia untuk pemeliharaan sistem.
+                  </p>
+                </div>
+              </div>
+            ) : activeElections.length > 0 ? (
+              <div className="bg-emerald-500/15 border border-emerald-300/30 rounded-xl p-4 space-y-2.5">
+                <div className="flex items-center gap-2 text-emerald-200 text-xs font-semibold uppercase tracking-wide">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  {activeElections.length > 1
+                    ? `${activeElections.length} Pemilihan Sedang Berlangsung`
+                    : 'Pemilihan Sedang Berlangsung'}
+                </div>
+                {activeElections.map((el) => (
+                  <div key={el.id} className="bg-white/10 rounded-lg p-3">
+                    <p className="font-semibold text-sm text-white">{el.title}</p>
+                    <p className="text-xs text-blue-100 mt-1">
+                      Berakhir: {formatWib(el.end_date)} WIB
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : upcomingElections.length > 0 ? (
+              <div className="bg-amber-500/15 border border-amber-300/30 rounded-xl p-4 space-y-2">
+                <div className="flex items-center gap-2 text-amber-200 text-xs font-semibold uppercase">
+                  <CalendarClock className="w-4 h-4" />
+                  Pemilihan Akan Datang
+                </div>
+                {upcomingElections.map((el) => (
+                  <div key={el.id} className="bg-white/10 rounded-lg p-3">
+                    <p className="font-semibold text-sm">{el.title}</p>
+                    <p className="text-xs text-blue-100 mt-1">
+                      Mulai: {formatWib(el.start_date)} WIB
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="bg-white/10 border border-white/15 rounded-xl p-4 text-sm text-blue-100">
+                Belum ada pemilihan aktif saat ini. Silakan cek kembali sesuai jadwal panitia.
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Pintasan Publik */}
+        <div className="mt-8 pt-6 border-t border-white/15 flex flex-wrap gap-3">
+          {hasPublicCandidates && (
+            <Link
+              href="/evoting/kandidat"
+              className="inline-flex items-center gap-2 text-xs font-semibold bg-white/15 hover:bg-white/25 text-white px-3.5 py-2 rounded-lg transition"
+            >
+              <Users className="w-4 h-4" />
+              Lihat Kandidat / Paslon
+            </Link>
+          )}
+          <Link
+            href="/evoting/hasil"
+            className="inline-flex items-center gap-2 text-xs font-semibold bg-white/10 hover:bg-white/20 text-blue-100 px-3.5 py-2 rounded-lg transition"
+          >
+            <BarChart3 className="w-4 h-4" />
+            Hasil Pemilihan
+          </Link>
+          <Link
+            href="/portal/evoting"
+            className="inline-flex items-center gap-2 text-xs font-medium text-blue-200 hover:text-white px-2 py-2 transition"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Panel Panitia
+          </Link>
+        </div>
+      </div>
+
+      {/* Panel Kanan: Form Login Pemilih */}
+      <div className="flex-1 flex items-center justify-center p-6 sm:p-10">
+        <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8">
+          <div className="mb-6">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Bilik Suara Elektronik
+            </span>
+            <h2 className="text-2xl font-bold text-slate-900 mt-3">Login Pemilih</h2>
+            <p className="text-sm text-slate-500 mt-1">
+              Masukkan nomor identitas (NISN / NIP / NUPTK / PegID / ID Pemilih) beserta PIN 5-digit dari kartu pemilih Anda.
+            </p>
+          </div>
+
+          {errorMsg && (
+            <div className="mb-4 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {successMsg && (
+            <div className="mb-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm flex items-center gap-2.5">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="ev-id" className="block text-sm font-semibold text-slate-700 mb-1.5">
+                NISN / NIP / NUPTK / PegID / ID Pemilih
+              </label>
+              <input
+                id="ev-id"
+                type="text"
+                autoComplete="username"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value.toUpperCase())}
+                placeholder="Contoh: 0012345678 atau KMT-001"
+                disabled={submitting || isMaintenance}
+                required
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-slate-100"
+              />
+            </div>
+
+            {needBirthPlace && (
+              <div>
+                <label htmlFor="ev-bp" className="block text-sm font-semibold text-slate-700 mb-1.5">
+                  Tempat Lahir
+                </label>
+                <input
+                  id="ev-bp"
+                  type="text"
+                  value={birthPlace}
+                  onChange={(e) => setBirthPlace(e.target.value)}
+                  placeholder="Sesuai data pemilih"
+                  disabled={submitting || isMaintenance}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            )}
+
+            {needBirthDate && (
+              <div>
+                <label htmlFor="ev-bd" className="block text-sm font-semibold text-slate-700 mb-1.5">
+                  Tanggal Lahir
+                </label>
+                <input
+                  id="ev-bd"
+                  type="date"
+                  value={birthDate}
+                  onChange={(e) => setBirthDate(e.target.value)}
+                  disabled={submitting || isMaintenance}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="ev-pin" className="block text-sm font-semibold text-slate-700 mb-1.5">
+                PIN Pemilih (5 Digit)
+              </label>
+              <div className="relative">
+                <input
+                  id="ev-pin"
+                  type={showPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  maxLength={5}
+                  autoComplete="current-password"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                  placeholder="•••••"
+                  disabled={submitting || isMaintenance}
+                  required
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 pr-11 text-sm font-mono tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin((v) => !v)}
+                  aria-label={showPin ? 'Sembunyikan PIN' : 'Tampilkan PIN'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {requiresCaptcha && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-800 space-y-2">
+                <p className="font-semibold">Verifikasi Keamanan Aktif (3× percobaan gagal)</p>
+                <div ref={captchaContainerRef} />
+                {captchaFallbackActive && (
+                  <p className="text-[11px] text-amber-700">
+                    Verifikasi keamanan lokal otomatis akan dijalankan saat Anda menekan Masuk.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting || isMaintenance || activeElections.length === 0}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-semibold py-3 px-4 text-sm transition shadow-sm"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Memverifikasi...
+                </>
+              ) : (
+                <>
+                  Masuk ke Bilik Suara
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function EvotingLoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-slate-50">
+          <Loader2 className="w-7 h-7 animate-spin text-blue-600" />
+        </div>
+      }
+    >
+      <EvotingLoginContent />
+    </Suspense>
+  );
+}

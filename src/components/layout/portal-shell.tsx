@@ -351,6 +351,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           isPicketTeacher: Boolean(ta?.isPicketTeacher),
           isExamSupervisor: Boolean(ta?.isExamSupervisor),
           isExamCommittee: Boolean(ta?.isExamCommittee),
+          hasEvotingAssignment: Boolean(user?.hasEvotingAssignment),
           taughtSubjectIds,
         })
       ) {
@@ -358,7 +359,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       }
       return canAccessNavPathByRules(targetPath, userRoles, ta);
     },
-    [authLoaded, user?.teacherAssignments, userRoles]
+    [authLoaded, user?.hasEvotingAssignment, user?.teacherAssignments, userRoles]
   );
 
   function isItemActive(item: NavItem): boolean {

@@ -1309,6 +1309,57 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
     ],
   },
   {
+    id: 'evoting',
+    section: 'manajemen',
+    label: 'eVoting Madrasah',
+    icon: <Award className="w-4 h-4" />,
+    items: [
+      {
+        href: '/portal/evoting',
+        path: '/portal/evoting',
+        label: 'Dashboard eVoting',
+        icon: <LayoutDashboard className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/portal/evoting/pemilihan',
+        path: '/portal/evoting/pemilihan',
+        label: 'Manajemen Pemilihan',
+        icon: <CalendarRange className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/portal/evoting/kandidat',
+        path: '/portal/evoting/kandidat',
+        label: 'Manajemen Kandidat',
+        icon: <UserCheck className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/portal/evoting/pemilih',
+        path: '/portal/evoting/pemilih',
+        label: 'Manajemen Pemilih & PIN',
+        icon: <IdCard className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/portal/evoting/hasil',
+        path: '/portal/evoting/hasil',
+        label: 'Hasil, Grafik & Berita Acara',
+        icon: <BarChart3 className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/portal/evoting/log',
+        path: '/portal/evoting/log',
+        label: 'Log Aktivitas eVoting',
+        icon: <Activity className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/portal/evoting/pengaturan',
+        path: '/portal/evoting/pengaturan',
+        label: 'Pengaturan Global eVoting',
+        icon: <Settings className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.EVOTING_GLOBAL_MANAGE,
+      },
+    ],
+  },
+  {
     id: 'administrasi-sistem',
     section: 'manajemen',
     label: 'Administrasi & Sistem',

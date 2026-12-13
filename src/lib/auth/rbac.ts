@@ -946,6 +946,21 @@ export const PERMISSIONS = {
     'KEPALA_LEMBAGA',
   ] as AppRole[],
 
+  // eVoting Madrasah (DB-4)
+  EVOTING_GLOBAL_VIEW: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'WAKA_KESISWAAN',
+    'PEMBINA_OSIM',
+    'KEPALA_LEMBAGA',
+  ] as AppRole[],
+  EVOTING_GLOBAL_MANAGE: [
+    'SUPERADMIN',
+    'OPERATOR',
+    'WAKA_KESISWAAN',
+    'PEMBINA_OSIM',
+  ] as AppRole[],
+
   // Ujian & CBT (DB-3)
   CBT_DASHBOARD_VIEW: [
     'SUPERADMIN',
@@ -1012,6 +1027,7 @@ export interface PortalAccessContext {
   isPicketTeacher?: boolean;
   isExamSupervisor?: boolean;
   isExamCommittee?: boolean;
+  hasEvotingAssignment?: boolean;
   taughtSubjectIds?: readonly string[];
 }
 
@@ -1267,6 +1283,17 @@ export function canAccessPortalPath(
     if (userRoles.includes('SUPERADMIN')) return true;
     const subjectId = penilaianMatch[1];
     return Boolean(context?.taughtSubjectIds?.includes(subjectId));
+  }
+
+  // Cek aturan rute modul eVoting (DB-4): global roles atau penugasan panitia per pemilihan (termasuk SISWA OSIM)
+  if (normalized === '/portal/evoting' || normalized.startsWith('/portal/evoting/')) {
+    if (normalized === '/portal/evoting/pengaturan') {
+      return hasRolePermission(userRoles, PERMISSIONS.EVOTING_GLOBAL_MANAGE);
+    }
+    return (
+      hasRolePermission(userRoles, PERMISSIONS.EVOTING_GLOBAL_VIEW) ||
+      Boolean(context?.hasEvotingAssignment)
+    );
   }
 
   // Cek aturan rute operasional yang memerlukan peran admin ATAU tugas tambahan guru

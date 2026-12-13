@@ -1,0 +1,129 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { createEvotingSupabaseAdminClient } from '@/lib/supabase/evoting-admin';
+import { requireEvotingApiAccess } from '@/lib/evoting/access';
+import { getEvotingGlobalConfig, getEvotingInstitutionInfo } from '@/lib/evoting/config';
+import { logEvotingActivity } from '@/lib/evoting/audit';
+
+const updateSettingsSchema = z.object({
+  APP_TITLE: z.string().trim().min(2).max(100).optional(),
+  APP_SUBTITLE: z.string().trim().max(200).optional(),
+  VOTER_LOGIN_FIELDS: z.array(z.enum(['birthPlace', 'birthDate'])).optional(),
+  ALLOW_PUBLIC_RESULT: z.boolean().optional(),
+  MAINTENANCE_MODE: z.boolean().optional(),
+  MAX_LOGIN_ATTEMPTS: z.number().int().min(3).max(20).optional(),
+});
+
+export async function GET() {
+  const { ctx, errorResponse } = await requireEvotingApiAccess();
+  if (errorResponse) return errorResponse;
+
+  if (!ctx.canManageGlobal) {
+    return NextResponse.json(
+      { error: 'Hanya Admin Global yang dapat mengakses Pengaturan Global eVoting.' },
+      { status: 403 }
+    );
+  }
+
+  const [config, institution] = await Promise.all([
+    getEvotingGlobalConfig(),
+    getEvotingInstitutionInfo(),
+  ]);
+
+  return NextResponse.json({
+    config,
+    institution,
+    canToggleMaintenance: ctx.canSuperManage,
+  });
+}
+
+export async function PATCH(req: NextRequest) {
+  const { ctx, errorResponse } = await requireEvotingApiAccess();
+  if (errorResponse) return errorResponse;
+
+  if (!ctx.canManageGlobal) {
+    return NextResponse.json(
+      { error: 'Hanya Admin Global yang dapat mengubah Pengaturan Global eVoting.' },
+      { status: 403 }
+    );
+  }
+
+  const body = await req.json().catch(() => null);
+  const parsed = updateSettingsSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || 'Data pengaturan tidak valid.' },
+      { status: 400 }
+    );
+  }
+
+  const d = parsed.data;
+  if (d.MAINTENANCE_MODE !== undefined && !ctx.canSuperManage) {
+    return NextResponse.json(
+      { error: 'Hanya Superadmin yang dapat mengubah Mode Maintenance Bilik Suara.' },
+      { status: 403 }
+    );
+  }
+
+  const now = new Date().toISOString();
+  const rows: Array<{ key: string; value: string; updated_by: string; updated_at: string }> = [];
+
+  if (d.APP_TITLE !== undefined) {
+    rows.push({ key: 'APP_TITLE', value: d.APP_TITLE, updated_by: ctx.session.userId, updated_at: now });
+  }
+  if (d.APP_SUBTITLE !== undefined) {
+    rows.push({ key: 'APP_SUBTITLE', value: d.APP_SUBTITLE, updated_by: ctx.session.userId, updated_at: now });
+  }
+  if (d.VOTER_LOGIN_FIELDS !== undefined) {
+    rows.push({
+      key: 'VOTER_LOGIN_FIELDS',
+      value: JSON.stringify(Array.from(new Set(d.VOTER_LOGIN_FIELDS))),
+      updated_by: ctx.session.userId,
+      updated_at: now,
+    });
+  }
+  if (d.ALLOW_PUBLIC_RESULT !== undefined) {
+    rows.push({
+      key: 'ALLOW_PUBLIC_RESULT',
+      value: d.ALLOW_PUBLIC_RESULT ? 'true' : 'false',
+      updated_by: ctx.session.userId,
+      updated_at: now,
+    });
+  }
+  if (d.MAINTENANCE_MODE !== undefined) {
+    rows.push({
+      key: 'MAINTENANCE_MODE',
+      value: d.MAINTENANCE_MODE ? 'true' : 'false',
+      updated_by: ctx.session.userId,
+      updated_at: now,
+    });
+  }
+  if (d.MAX_LOGIN_ATTEMPTS !== undefined) {
+    rows.push({
+      key: 'MAX_LOGIN_ATTEMPTS',
+      value: String(d.MAX_LOGIN_ATTEMPTS),
+      updated_by: ctx.session.userId,
+      updated_at: now,
+    });
+  }
+
+  if (rows.length > 0) {
+    const db = createEvotingSupabaseAdminClient();
+    const { error } = await db.from('evoting_config').upsert(rows, { onConflict: 'key' });
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    await logEvotingActivity({
+      level: d.MAINTENANCE_MODE ? 'WARN' : 'INFO',
+      action: 'CONFIG_UPDATED',
+      actorId: ctx.session.userId,
+      actorType: 'admin',
+      actorName: ctx.session.fullName || '',
+      detail: { keys: rows.map((r) => r.key) },
+    });
+  }
+
+  const updated = await getEvotingGlobalConfig();
+  return NextResponse.json({ config: updated });
+}

@@ -1,5 +1,5 @@
 /* SiM-M Native Service Worker — Offline-First, Background Sync & Web Push */
-const SW_VERSION = 'simms-pwa-v9';
+const SW_VERSION = 'simms-pwa-v10';
 const STATIC_CACHE = `simms-static-${SW_VERSION}`;
 const PAGES_CACHE = `simms-pages-${SW_VERSION}`;
 const PUBLIC_API_CACHE = `simms-public-api-${SW_VERSION}`;
@@ -37,6 +37,7 @@ const NEVER_CACHE_PREFIXES = [
   '/api/admin/notifikasi',
   '/api/public/alumni/documents/',
   '/api/layanan/alumni/documents/file',
+  '/api/evoting/',
   '/manifest.webmanifest',
 ];
 

@@ -44,6 +44,11 @@ export const PUBLIC_NAV_LINKS: readonly PublicNavItem[] = [
     desc: 'Login peserta ujian berbasis komputer (CBT)',
     newTab: true,
   },
+  {
+    href: '/evoting',
+    label: 'eVoting',
+    desc: 'Pemilihan Ketua OSIM & pemilihan elektronik resmi madrasah',
+  },
   { href: '/kontak', label: 'Kontak & FAQ', desc: 'Alamat, kontak & pertanyaan umum' },
 ];
 
