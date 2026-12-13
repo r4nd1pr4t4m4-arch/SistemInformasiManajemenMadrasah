@@ -23,6 +23,7 @@ declare global {
           size?: 'normal' | 'compact' | 'invisible';
           execution?: 'render' | 'execute';
           appearance?: 'always' | 'execute' | 'interaction-only';
+          'refresh-expired'?: 'auto' | 'manual' | 'never';
           callback?: (token: string) => void;
           'before-interactive-callback'?: () => void;
           'after-interactive-callback'?: () => void;
@@ -40,6 +41,7 @@ declare global {
 
 const TURNSTILE_SCRIPT_SRC =
   'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+const TURNSTILE_TOKEN_MAX_AGE_MS = 240_000; // 4 menit (Turnstile TTL 5 menit)
 
 let turnstileLoadPromise: Promise<boolean> | null = null;
 
@@ -123,6 +125,13 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
   const widgetIdRef = useRef<string | null>(null);
   const mountedAtRef = useRef<number>(Date.now());
 
+  // Token Turnstile yang sudah selesai di latar belakang (mode execution: 'render')
+  const cachedTokenRef = useRef<string | null>(null);
+  const cachedTokenAtRef = useRef<number>(0);
+  const turnstileErroredRef = useRef<boolean>(false);
+  const lastTurnstileErrorCodeRef = useRef<string | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+
   const pendingResolveRef = useRef<((token: string) => void) | null>(null);
   const pendingRejectRef = useRef<((err: Error) => void) | null>(null);
   const turnstileTimerRef = useRef<number | null>(null);
@@ -132,6 +141,7 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
   const localAbortRef = useRef<AbortController | null>(null);
 
   const [fallbackActive, setFallbackActive] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const [turnstileInteractive, setTurnstileInteractive] = useState(false);
   const [localChallenge, setLocalChallenge] = useState<LocalCaptchaChallenge | null>(null);
   const [localPowReady, setLocalPowReady] = useState(false);
@@ -147,14 +157,40 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
     }
   }, []);
 
+  const scheduleTurnstileReset = useCallback(() => {
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = window.setTimeout(() => {
+      resetTimerRef.current = null;
+      if (widgetIdRef.current && window.turnstile) {
+        try {
+          cachedTokenRef.current = null;
+          cachedTokenAtRef.current = 0;
+          turnstileErroredRef.current = false;
+          // Dengan execution: 'render', reset() otomatis memuat ulang iframe & menyiapkan token baru
+          // tanpa pernah memanggil execute() saat iframe masih about:blank (mencegah error postMessage origin).
+          window.turnstile.reset(widgetIdRef.current);
+        } catch {
+          // Abaikan jika widget sudah di-unmount
+        }
+      }
+    }, 150);
+  }, []);
+
   useEffect(() => {
     if (!enabled || bypassed || !siteKey || fallbackActive) return;
 
     let cancelled = false;
+    cachedTokenRef.current = null;
+    cachedTokenAtRef.current = 0;
+    turnstileErroredRef.current = false;
+    lastTurnstileErrorCodeRef.current = null;
+
     loadTurnstileScript(5000).then((loaded) => {
       if (cancelled) return;
       if (!loaded || !window.turnstile || !containerRef.current) {
-        setFallbackActive(true);
+        turnstileErroredRef.current = true;
         return;
       }
 
@@ -167,8 +203,11 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
         const widgetId = window.turnstile.render(containerRef.current, {
           sitekey: siteKey,
           action,
-          execution: 'execute',
+          // Mode 'render' + 'interaction-only' adalah pola resmi Cloudflare untuk verifikasi senyap:
+          // iframe menyelesaikan tantangan otomatis tanpa race condition postMessage dari reset()+execute().
+          execution: 'render',
           appearance: 'interaction-only',
+          'refresh-expired': 'auto',
           'before-interactive-callback': () => {
             setTurnstileInteractive(true);
             setStatus('interactive');
@@ -190,25 +229,47 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
           callback: (token: string) => {
             clearTurnstileTimer();
             setTurnstileInteractive(false);
-            setStatus('verified');
+            turnstileErroredRef.current = false;
+            lastTurnstileErrorCodeRef.current = null;
+
             const resolve = pendingResolveRef.current;
-            pendingResolveRef.current = null;
-            pendingRejectRef.current = null;
-            resolve?.(token);
+            if (resolve) {
+              pendingResolveRef.current = null;
+              pendingRejectRef.current = null;
+              setStatus('verified');
+              resolve(token);
+              scheduleTurnstileReset();
+            } else {
+              // Simpan token segar agar saat pengguna klik submit langsung siap (0ms)
+              cachedTokenRef.current = token;
+              cachedTokenAtRef.current = Date.now();
+            }
           },
-          'error-callback': () => {
+          'expired-callback': () => {
+            cachedTokenRef.current = null;
+            cachedTokenAtRef.current = 0;
+          },
+          'error-callback': (errorCode?: string) => {
             clearTurnstileTimer();
             setTurnstileInteractive(false);
-            setFallbackActive(true);
+            cachedTokenRef.current = null;
+            cachedTokenAtRef.current = 0;
+            turnstileErroredRef.current = true;
+            lastTurnstileErrorCodeRef.current = errorCode || null;
+            if (errorCode) {
+              console.warn('[SmartCaptcha] Turnstile error code:', errorCode);
+            }
             const reject = pendingRejectRef.current;
             pendingResolveRef.current = null;
             pendingRejectRef.current = null;
-            reject?.(new Error('TURNSTILE_ERROR'));
+            reject?.(new Error(`TURNSTILE_ERROR:${errorCode || 'unknown'}`));
           },
           'timeout-callback': () => {
             clearTurnstileTimer();
             setTurnstileInteractive(false);
-            setFallbackActive(true);
+            cachedTokenRef.current = null;
+            cachedTokenAtRef.current = 0;
+            turnstileErroredRef.current = true;
             const reject = pendingRejectRef.current;
             pendingResolveRef.current = null;
             pendingRejectRef.current = null;
@@ -217,13 +278,17 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
         });
         widgetIdRef.current = widgetId;
       } catch {
-        setFallbackActive(true);
+        turnstileErroredRef.current = true;
       }
     });
 
     return () => {
       cancelled = true;
       clearTurnstileTimer();
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
       if (widgetIdRef.current && window.turnstile) {
         try {
           window.turnstile.remove(widgetIdRef.current);
@@ -233,7 +298,7 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
         widgetIdRef.current = null;
       }
     };
-  }, [enabled, bypassed, siteKey, fallbackActive, action, clearTurnstileTimer]);
+  }, [enabled, bypassed, siteKey, fallbackActive, action, retryTick, clearTurnstileTimer, scheduleTurnstileReset]);
 
   const completeLocalChallenge = useCallback((interaction: LocalCaptchaInteraction) => {
     const resolve = localInteractionResolveRef.current;
@@ -267,6 +332,7 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
     const data = (await res.json().catch(() => ({}))) as Partial<LocalCaptchaChallenge> & {
       bypassed?: boolean;
       localFallbackAllowed?: boolean;
+      reason?: string;
       error?: string;
     };
 
@@ -275,10 +341,21 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
       return { provider: 'bypass', action };
     }
 
-    if (res.status === 403 && data.localFallbackAllowed === false) {
+    if (data.localFallbackAllowed === false) {
+      // Server menyatakan Turnstile sehat & aktif -> jangan kunci ke fallback lokal,
+      // muat ulang widget Turnstile secara bersih untuk percobaan berikutnya.
+      setFallbackActive(false);
+      setRetryTick((t) => t + 1);
       setStatus('error');
+
+      const code = lastTurnstileErrorCodeRef.current;
+      if (code === '110200') {
+        throw new Error(
+          'Domain aplikasi belum terdaftar di Cloudflare Turnstile (kode 110200). Hubungi administrator.'
+        );
+      }
       throw new Error(
-        'Verifikasi keamanan gagal dimuat. Pastikan koneksi stabil atau nonaktifkan pemblokir skrip, lalu muat ulang halaman.'
+        'Verifikasi keamanan belum siap. Pastikan koneksi stabil atau nonaktifkan pemblokir skrip, lalu coba lagi.'
       );
     }
 
@@ -286,6 +363,9 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
       setStatus('error');
       throw new Error(data.error || 'Gagal memuat verifikasi keamanan lokal.');
     }
+
+    // Server mengizinkan fallback lokal (Circuit Breaker terbuka / Turnstile belum dikonfigurasi)
+    setFallbackActive(true);
 
     const challenge: LocalCaptchaChallenge = {
       challengeToken: data.challengeToken,
@@ -357,7 +437,22 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
       return { provider: 'bypass', action };
     }
 
-    if (!siteKey || fallbackActive || !window.turnstile || !widgetIdRef.current) {
+    if (!siteKey || fallbackActive) {
+      return executeLocalFallback();
+    }
+
+    // Fast path: gunakan token Turnstile yang sudah siap di latar belakang (0ms, tanpa postMessage race)
+    const cachedToken = cachedTokenRef.current;
+    if (cachedToken && Date.now() - cachedTokenAtRef.current < TURNSTILE_TOKEN_MAX_AGE_MS) {
+      cachedTokenRef.current = null;
+      cachedTokenAtRef.current = 0;
+      setStatus('verified');
+      scheduleTurnstileReset();
+      return { provider: 'turnstile', token: cachedToken, action };
+    }
+
+    // Jika script/widget belum termuat, coba fallback lokal (server tetap menegakkan kebijakan)
+    if (!window.turnstile || !widgetIdRef.current) {
       return executeLocalFallback();
     }
 
@@ -369,9 +464,8 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
           pendingResolveRef.current = null;
           pendingRejectRef.current = null;
           setTurnstileInteractive(false);
-          setFallbackActive(true);
-          reject(new Error('TURNSTILE_EXECUTE_TIMEOUT'));
-        }, 7000);
+          reject(new Error('TURNSTILE_WAIT_TIMEOUT'));
+        }, 12_000);
 
         pendingResolveRef.current = (t: string) => {
           clearTurnstileTimer();
@@ -382,31 +476,41 @@ export function useSmartCaptcha(enabled = true, options?: UseSmartCaptchaOptions
           reject(err);
         };
 
-        try {
-          window.turnstile!.reset(widgetIdRef.current!);
-          window.turnstile!.execute(widgetIdRef.current!);
-        } catch {
-          clearTurnstileTimer();
-          pendingResolveRef.current = null;
-          pendingRejectRef.current = null;
-          setFallbackActive(true);
-          reject(new Error('TURNSTILE_EXECUTE_ERROR'));
+        // Hanya reset jika percobaan sebelumnya sempat error (mode 'render' otomatis menyelesaikan setelah reset)
+        if (turnstileErroredRef.current && widgetIdRef.current && window.turnstile) {
+          try {
+            turnstileErroredRef.current = false;
+            window.turnstile.reset(widgetIdRef.current);
+          } catch {
+            clearTurnstileTimer();
+            pendingResolveRef.current = null;
+            pendingRejectRef.current = null;
+            reject(new Error('TURNSTILE_RESET_ERROR'));
+          }
         }
       });
 
       return { provider: 'turnstile', token, action };
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      // Jika pengguna sendiri yang membiarkan tantangan interaktif habis waktu, jangan downgrade paksa
+      // Jika pengguna membiarkan tantangan interaktif habis waktu, jangan downgrade
       if (msg.includes('interaktif habis')) {
         setStatus('error');
         throw err;
       }
-      // Coba auto-fallback ke verifikasi lokal (server tetap menegakkan Strict Anti-Downgrade)
-      setFallbackActive(true);
+      // Cek ke server apakah Circuit Breaker terbuka (fallback lokal diizinkan) atau perlu retry Turnstile
       return executeLocalFallback();
     }
-  }, [enabled, bypassed, siteKey, fallbackActive, action, clearTurnstileTimer, executeLocalFallback]);
+  }, [
+    enabled,
+    bypassed,
+    siteKey,
+    fallbackActive,
+    action,
+    clearTurnstileTimer,
+    scheduleTurnstileReset,
+    executeLocalFallback,
+  ]);
 
   const forceLocalFallback = useCallback(() => {
     setFallbackActive(true);

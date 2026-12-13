@@ -92,14 +92,16 @@ export async function GET(request: Request) {
     }
 
     if (!fallbackAllowed) {
+      // Tidak menerbitkan challengeToken/nonce saat Turnstile sehat (Strict Anti-Downgrade tetap penuh di verifyCaptchaToken).
+      // Kembalikan 200 dengan localFallbackAllowed: false agar browser tidak memunculkan error jaringan 403 palsu.
       return NextResponse.json(
         {
-          error:
-            'Verifikasi keamanan utama (Cloudflare Turnstile) sedang aktif. Fallback lokal tidak diizinkan.',
+          bypassed: false,
           localFallbackAllowed: false,
+          reason: 'TURNSTILE_ACTIVE',
         },
         {
-          status: 403,
+          status: 200,
           headers: { 'Cache-Control': 'no-store' },
         }
       );
