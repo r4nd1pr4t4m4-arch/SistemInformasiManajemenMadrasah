@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { createEvotingSupabaseAdminClient } from '@/lib/supabase/evoting-admin';
+import { createEvotingSupabaseAdminClient, resolveEvotingDbError } from '@/lib/supabase/evoting-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import {
   canManageElection,
@@ -14,9 +14,12 @@ import {
   generateEvotingPin5,
   hashEvotingPin,
   isValidEvotingIdentifier,
+  isValidEvotingUuid,
   normalizeEvotingIdentifier,
 } from '@/lib/evoting/crypto';
 import { logEvotingActivity } from '@/lib/evoting/audit';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 
 const importSimmsSchema = z.object({
   electionId: z.string().uuid(),
@@ -31,8 +34,19 @@ export async function GET(req: NextRequest) {
   if (errorResponse) return errorResponse;
 
   const electionId = req.nextUrl.searchParams.get('electionId')?.trim() || '';
-  if (electionId && !canManageElection(resolveEffectiveRoleForElection(ctx, electionId))) {
-    return NextResponse.json({ error: 'Anda tidak memiliki izin mengimpor pemilih.' }, { status: 403 });
+  if (electionId) {
+    if (!isValidEvotingUuid(electionId)) {
+      return NextResponse.json(
+        { error: 'electionId tidak valid.' },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+    if (!canManageElection(resolveEffectiveRoleForElection(ctx, electionId))) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin mengimpor pemilih.' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
+    }
   }
 
   if (!isSupabaseAdminConfigured()) {
@@ -61,11 +75,14 @@ export async function GET(req: NextRequest) {
     mainDb.from('teachers_staff').select('id', { count: 'exact', head: true }).eq('is_active', true),
   ]);
 
-  return NextResponse.json({
-    activeYear: activeYear || null,
-    classrooms: classrooms || [],
-    gtkCount: gtkCount ?? 0,
-  });
+  return NextResponse.json(
+    {
+      activeYear: activeYear || null,
+      classrooms: classrooms || [],
+      gtkCount: gtkCount ?? 0,
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -92,10 +109,18 @@ export async function POST(req: NextRequest) {
   const evDb = createEvotingSupabaseAdminClient();
 
   // Ambil pemilih eksisting & PIN terpakai di pemilihan ini
-  const { data: existingVoters } = await evDb
+  const { data: existingVoters, error: existingErr } = await evDb
     .from('evoting_voters')
     .select('id, identifier, pin_encrypted')
     .eq('election_id', d.electionId);
+
+  if (existingErr) {
+    const diag = resolveEvotingDbError(existingErr, 'Gagal membaca data pemilih eksisting.');
+    return NextResponse.json(
+      { error: diag.message },
+      { status: diag.status, headers: NO_STORE_HEADERS }
+    );
+  }
 
   const existingById = new Map<string, string>();
   const usedPins = new Set<string>();
@@ -132,8 +157,9 @@ export async function POST(req: NextRequest) {
 
     let enrollQuery = mainDb
       .from('student_enrollments')
-      .select('classroom:classrooms(id, name), student:students(id, nisn, nis, full_name, birth_place, birth_date, status)')
-      .eq('status', 'AKTIF');
+      .select(
+        'classroom:classrooms(id, name), student:students(id, nisn, nis, full_name, birth_place, birth_date, status)'
+      );
 
     if (d.classroomIds && d.classroomIds.length > 0) {
       enrollQuery = enrollQuery.in('classroom_id', d.classroomIds);
@@ -143,13 +169,17 @@ export async function POST(req: NextRequest) {
 
     const { data: enrollments, error: enrollErr } = await enrollQuery;
     if (enrollErr) {
-      return NextResponse.json({ error: enrollErr.message }, { status: 500 });
+      return NextResponse.json(
+        { error: 'Gagal membaca data rombel & siswa dari database utama SIMMS.' },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
     }
 
     for (const row of enrollments || []) {
       const st = Array.isArray(row.student) ? row.student[0] : row.student;
       const cls = Array.isArray(row.classroom) ? row.classroom[0] : row.classroom;
       if (!st || !st.full_name) continue;
+      if (String(st.status || '').toUpperCase() !== 'AKTIF') continue;
 
       const rawId = String(st.nisn || st.nis || '').trim();
       const identifier = normalizeEvotingIdentifier(rawId);
@@ -172,12 +202,15 @@ export async function POST(req: NextRequest) {
   } else {
     const { data: gtkRows, error: gtkErr } = await mainDb
       .from('teachers_staff')
-      .select('id, full_name, staff_type, nip, nuptk, npk, peg_id')
+      .select('id, full_name, staff_type, nip, nuptk, npk, peg_id, birth_place, birth_date')
       .eq('is_active', true)
       .order('full_name');
 
     if (gtkErr) {
-      return NextResponse.json({ error: gtkErr.message }, { status: 500 });
+      return NextResponse.json(
+        { error: 'Gagal membaca data GTK dari database utama SIMMS.' },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
     }
 
     for (const g of gtkRows || []) {
@@ -200,8 +233,8 @@ export async function POST(req: NextRequest) {
         identifierType: 'nip_nuptk',
         name: String(g.full_name || '').trim(),
         className: staffTypeLabel,
-        birthPlace: '',
-        birthDate: null,
+        birthPlace: String(g.birth_place || '').trim(),
+        birthDate: g.birth_date ? String(g.birth_date).slice(0, 10) : null,
       });
     }
   }
@@ -264,9 +297,10 @@ export async function POST(req: NextRequest) {
     const chunk = toInsert.slice(i, i + CHUNK_SIZE);
     const { error: insErr } = await evDb.from('evoting_voters').insert(chunk);
     if (insErr) {
+      const diag = resolveEvotingDbError(insErr, 'Gagal menyisipkan sebagian data pemilih.');
       return NextResponse.json(
-        { error: `Gagal menyisipkan sebagian data pemilih: ${insErr.message}`, insertedCount },
-        { status: 500 }
+        { error: diag.message, insertedCount },
+        { status: diag.status, headers: NO_STORE_HEADERS }
       );
     }
     insertedCount += chunk.length;
@@ -287,11 +321,14 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  return NextResponse.json({
-    ok: true,
-    insertedCount,
-    updatedExisting,
-    skippedExisting,
-    skippedInvalid,
-  });
+  return NextResponse.json(
+    {
+      ok: true,
+      insertedCount,
+      updatedExisting,
+      skippedExisting,
+      skippedInvalid,
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
