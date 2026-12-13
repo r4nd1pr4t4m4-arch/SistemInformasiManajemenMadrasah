@@ -3,6 +3,7 @@ import { createEvotingSupabaseAdminClient } from '@/lib/supabase/evoting-admin';
 import { getCurrentEvotingVoterSession } from '@/lib/evoting/session';
 import { getEvotingGlobalConfig, getEvotingInstitutionInfo } from '@/lib/evoting/config';
 import { syncEvotingElectionStatusesIfNeeded } from '@/lib/evoting/auto-sync';
+import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 
 export async function GET() {
   const session = await getCurrentEvotingVoterSession();
@@ -45,7 +46,11 @@ export async function GET() {
   for (const c of candidates || []) {
     const eid = String(c.election_id);
     const arr = candidatesByElection.get(eid) || [];
-    arr.push(c);
+    arr.push({
+      ...c,
+      photo_url: toPublicMediaProxyUrl(c.photo_url),
+      pair_photo_url: toPublicMediaProxyUrl(c.pair_photo_url),
+    });
     candidatesByElection.set(eid, arr);
   }
 

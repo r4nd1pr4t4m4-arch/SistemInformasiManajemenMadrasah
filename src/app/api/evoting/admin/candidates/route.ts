@@ -8,6 +8,7 @@ import {
 } from '@/lib/evoting/access';
 import { logEvotingActivity } from '@/lib/evoting/audit';
 import { isValidEvotingUuid } from '@/lib/evoting/crypto';
+import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 
@@ -86,10 +87,16 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  const normalizedCandidates = (candidates || []).map((c) => ({
+    ...c,
+    photo_url: toPublicMediaProxyUrl(c.photo_url),
+    pair_photo_url: toPublicMediaProxyUrl(c.pair_photo_url),
+  }));
+
   return NextResponse.json(
     {
       election,
-      candidates: candidates || [],
+      candidates: normalizedCandidates,
       canManage: canManageElection(role),
     },
     { headers: NO_STORE_HEADERS }

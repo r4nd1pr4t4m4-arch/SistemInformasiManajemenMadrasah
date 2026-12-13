@@ -16,7 +16,8 @@ export type StorageFolder =
   | 'bk-evidence'
   | 'cbt-images'
   | 'cbt-audio'
-  | 'evoting-candidates';
+  | 'evoting-candidates'
+  | 'evoting-logos';
 
 async function getR2Client(): Promise<S3Client> {
   const accountId = process.env.R2_ACCOUNT_ID;

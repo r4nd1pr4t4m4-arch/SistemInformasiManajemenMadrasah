@@ -128,9 +128,11 @@ export async function POST(req: NextRequest) {
       body: buffer,
     });
 
+    const proxiedPhotoUrl = `/api/public/media?key=${encodeURIComponent(uploaded.objectKey)}`;
+
     return NextResponse.json(
       {
-        photoUrl: uploaded.publicUrl,
+        photoUrl: proxiedPhotoUrl,
         photoR2Key: uploaded.objectKey,
       },
       { headers: NO_STORE_HEADERS }

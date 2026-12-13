@@ -16,13 +16,13 @@ import {
   Lock,
   ShieldCheck,
   Users,
-  Vote,
 } from 'lucide-react';
 import {
   SmartCaptchaBadge,
   SmartCaptchaMount,
   useSmartCaptcha,
 } from '@/components/security/smart-captcha';
+import { EvotingInstitutionLogo } from '@/components/evoting/evoting-media';
 
 interface PublicElectionBrief {
   id: string;
@@ -174,18 +174,13 @@ function EvotingLoginContent() {
         <div>
           <div className="flex items-center justify-between gap-3 mb-8">
             <div className="flex items-center gap-3">
-              {bootstrap?.institution.logoUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={bootstrap.institution.logoUrl}
-                  alt="Logo Madrasah"
-                  className="w-11 h-11 rounded-xl bg-white/10 p-1 object-contain"
-                />
-              ) : (
-                <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center">
-                  <Vote className="w-6 h-6 text-blue-200" />
-                </div>
-              )}
+              <EvotingInstitutionLogo
+                logoUrl={bootstrap?.institution.logoUrl}
+                institutionName={bootstrap?.institution.name || 'SIMMS Madrasah'}
+                sizeClass="w-11 h-11"
+                roundedClass="rounded-xl"
+                className="bg-white/95 border-white/20"
+              />
               <div>
                 <p className="text-xs uppercase tracking-wider text-blue-200 font-semibold">
                   {bootstrap?.institution.name || 'SIMMS Madrasah'}

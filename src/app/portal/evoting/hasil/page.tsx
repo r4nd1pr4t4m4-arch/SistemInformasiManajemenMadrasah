@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { EvotingElectionResultSummary } from '@/lib/evoting/types';
 import type { Chart as ChartInstance } from 'chart.js';
+import { EvotingCandidatePhoto } from '@/components/evoting/evoting-media';
 
 interface ElectionOption {
   id: string;
@@ -771,13 +772,26 @@ function PortalEvotingResultsContent() {
           {canViewVotes && (
             <>
               {summary.winner && (
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 flex items-start sm:items-center gap-4 shadow-xs">
-                  <Trophy className="w-8 h-8 text-amber-500 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold uppercase text-amber-700">
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center gap-4 shadow-xs">
+                  <div className="w-28 sm:w-32 shrink-0">
+                    <EvotingCandidatePhoto
+                      isEmptyBox={summary.winner.isEmptyBox}
+                      isPair={!summary.winner.isEmptyBox && Boolean(summary.winner.pairName)}
+                      name={summary.winner.name}
+                      photoUrl={summary.winner.photoUrl}
+                      pairName={summary.winner.pairName}
+                      pairPhotoUrl={summary.winner.pairPhotoUrl}
+                      heightClass="h-24"
+                      roundedClass="rounded-xl border border-amber-200"
+                      compact
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold uppercase text-amber-700 inline-flex items-center gap-1.5">
+                      <Trophy className="w-4 h-4 text-amber-500 shrink-0" />
                       Perolehan Tertinggi
                     </p>
-                    <p className="text-base sm:text-lg font-bold text-slate-900 break-words">
+                    <p className="text-base sm:text-lg font-bold text-slate-900 break-words mt-0.5">
                       No. {summary.winner.orderNumber} — {summary.winner.name}
                       {summary.winner.pairName ? ` & ${summary.winner.pairName}` : ''}
                     </p>
@@ -824,27 +838,42 @@ function PortalEvotingResultsContent() {
                     const pct = usePoints ? c.pointPercentage : c.votePercentage;
                     const safePct = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
                     return (
-                      <div key={c.candidateId} className="space-y-1.5">
-                        <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-sm">
-                          <span className="font-semibold text-slate-900 break-words min-w-0">
-                            #{c.rank} · No. {c.orderNumber} — {c.name}
-                            {c.pairName ? ` & ${c.pairName}` : ''}
-                            {c.isEmptyBox ? ' (Kotak Kosong)' : ''}
-                          </span>
-                          <span className="font-bold text-slate-800 tabular-nums shrink-0">
-                            {usePoints
-                              ? `${c.pointTotal.toLocaleString('id-ID')} poin (${c.pointPercentage}%) · ${c.voteCount.toLocaleString('id-ID')} suara`
-                              : `${c.voteCount.toLocaleString('id-ID')} suara (${c.votePercentage}%)`}
-                          </span>
-                        </div>
-                        <div className="h-3 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-all duration-500"
-                            style={{
-                              width: `${safePct}%`,
-                              backgroundColor: CHART_PALETTE[idx % CHART_PALETTE.length],
-                            }}
+                      <div key={c.candidateId} className="flex items-center gap-3">
+                        <div className="w-16 sm:w-20 shrink-0">
+                          <EvotingCandidatePhoto
+                            isEmptyBox={c.isEmptyBox}
+                            isPair={!c.isEmptyBox && Boolean(c.pairName)}
+                            name={c.name}
+                            photoUrl={c.photoUrl}
+                            pairName={c.pairName}
+                            pairPhotoUrl={c.pairPhotoUrl}
+                            heightClass="h-14"
+                            roundedClass="rounded-xl border border-slate-200"
+                            compact
                           />
+                        </div>
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-sm">
+                            <span className="font-semibold text-slate-900 break-words min-w-0">
+                              #{c.rank} · No. {c.orderNumber} — {c.name}
+                              {c.pairName ? ` & ${c.pairName}` : ''}
+                              {c.isEmptyBox ? ' (Kotak Kosong)' : ''}
+                            </span>
+                            <span className="font-bold text-slate-800 tabular-nums shrink-0">
+                              {usePoints
+                                ? `${c.pointTotal.toLocaleString('id-ID')} poin (${c.pointPercentage}%) · ${c.voteCount.toLocaleString('id-ID')} suara`
+                                : `${c.voteCount.toLocaleString('id-ID')} suara (${c.votePercentage}%)`}
+                            </span>
+                          </div>
+                          <div className="h-3 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-all duration-500"
+                              style={{
+                                width: `${safePct}%`,
+                                backgroundColor: CHART_PALETTE[idx % CHART_PALETTE.length],
+                              }}
+                            />
+                          </div>
                         </div>
                       </div>
                     );

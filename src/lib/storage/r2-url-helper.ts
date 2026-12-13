@@ -11,6 +11,8 @@ export const PUBLIC_R2_MEDIA_PREFIXES = [
   'ebooks/',
   'cbt-images/',
   'cbt-audio/',
+  'evoting-candidates/',
+  'evoting-logos/',
 ] as const;
 
 export function extractPublicMediaR2Key(rawUrl?: string | null): string | null {

@@ -204,3 +204,109 @@ test('eVoting security hardening: UUID validation, PostgREST sanitization, and P
   assert.equal(canAccessPortalPath('/portal/evoting/hasil', ['KEPALA_LEMBAGA'], {}), true);
   assert.equal(canAccessPortalPath('/portal/evoting/pengaturan', ['KEPALA_LEMBAGA'], {}), false);
 });
+
+test('R2 proxy helper supports evoting-candidates and evoting-logos prefixes', async () => {
+  const { toPublicMediaProxyUrl } = await import('@/lib/storage/r2-url-helper');
+  assert.equal(
+    toPublicMediaProxyUrl('https://pub-abc123.r2.dev/evoting-candidates/1234-foto.jpg'),
+    '/api/public/media?key=evoting-candidates%2F1234-foto.jpg'
+  );
+  assert.equal(
+    toPublicMediaProxyUrl('evoting-logos/secondary-logo-1.png'),
+    '/api/public/media?key=evoting-logos%2Fsecondary-logo-1.png'
+  );
+});
+
+test('PDF filename builder and PNG parser work accurately', async () => {
+  const { buildEvotingPdfFilename, bufferToLoadedPdfImage } = await import(
+    '@/lib/evoting/pdf-image-helper'
+  );
+
+  assert.equal(
+    buildEvotingPdfFilename({
+      prefix: 'daftar-pin',
+      electionTitle: 'Pemilihan Ketua OSIM 2026',
+      classes: ['X IPA 1'],
+      statusFilter: 'not_voted',
+    }),
+    'daftar-pin-pemilihan-ketua-osim-2026-kelas-x-ipa-1-belum-memilih.pdf'
+  );
+
+  assert.equal(
+    buildEvotingPdfFilename({
+      prefix: 'kartu-pemilih',
+      electionTitle: 'Pemilihan Ketua OSIM 2026',
+      classes: ['X-A', 'X-B'],
+      statusFilter: 'all',
+    }),
+    'kartu-pemilih-pemilihan-ketua-osim-2026-2-kelas.pdf'
+  );
+
+  // 1x1 transparent PNG
+  const tinyPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const parsed = bufferToLoadedPdfImage(Buffer.from(tinyPngBase64, 'base64'));
+  assert.ok(parsed);
+  assert.equal(parsed.format, 'PNG');
+  assert.equal(parsed.width, 1);
+  assert.equal(parsed.height, 1);
+});
+
+test('generateVoterCardsPdfBuffer produces valid PDFs for pin_list and cards modes', async () => {
+  const { generateVoterCardsPdfBuffer } = await import('@/lib/evoting/voter-cards-pdf');
+  const { bufferToLoadedPdfImage } = await import('@/lib/evoting/pdf-image-helper');
+
+  const tinyPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const sampleLogo = bufferToLoadedPdfImage(Buffer.from(tinyPngBase64, 'base64'));
+
+  const institution = {
+    name: 'MAN 1 Contoh',
+    shortName: 'MAN1',
+    logoUrl: null,
+    address: 'Jl. Pendidikan No. 1, Kab. Contoh',
+    phone: '021-123456',
+    email: 'info@man1contoh.sch.id',
+    websiteUrl: 'man1contoh.sch.id',
+    nsm: '131132010001',
+    npsn: '20201234',
+    headmasterName: 'Drs. H. Ahmad, M.Pd.',
+    headmasterNip: '197001011998031001',
+    headTitleLabel: 'Kepala Madrasah',
+  };
+
+  const voters = [
+    { identifier: '0012345678', name: 'Aisyah Putri', className: 'X-A', pin: '48291', hasVoted: false },
+    { identifier: '0012345679', name: 'Budi Santoso', className: 'X-B', pin: '19304', hasVoted: true },
+  ];
+
+  const pinBuf = await generateVoterCardsPdfBuffer({
+    electionTitle: 'Pemilihan Ketua OSIM 2026',
+    electionStartDate: '2026-12-14T00:30:00.000Z',
+    electionEndDate: '2026-12-14T08:00:00.000Z',
+    institution,
+    institutionLogo: sampleLogo,
+    kopTopLines: 'KEMENTERIAN AGAMA REPUBLIK INDONESIA\nPANITIA PEMILIHAN KETUA OSIM',
+    ketuaPanitiaName: 'M. Rizky Pratama',
+    printedByName: 'Admin Utama',
+    filterSummary: { classes: ['X-A'], statusFilter: 'all', search: '' },
+    appBaseUrl: 'https://simms.sch.id',
+    mode: 'pin_list',
+    voters,
+  });
+  assert.equal(pinBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+
+  const cardsBuf = await generateVoterCardsPdfBuffer({
+    electionTitle: 'Pemilihan Ketua OSIM 2026',
+    electionStartDate: '2026-12-14T00:30:00.000Z',
+    electionEndDate: '2026-12-14T08:00:00.000Z',
+    institution,
+    institutionLogo: sampleLogo,
+    secondaryLogo: sampleLogo,
+    cardLogoLayout: 'sec_left_inst_right',
+    appBaseUrl: 'https://simms.sch.id',
+    mode: 'cards',
+    voters,
+  });
+  assert.equal(cardsBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+});

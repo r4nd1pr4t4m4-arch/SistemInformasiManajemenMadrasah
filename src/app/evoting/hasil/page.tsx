@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
-  BarChart3,
   Loader2,
   Lock,
   RefreshCw,
@@ -13,6 +12,10 @@ import {
   Users,
 } from 'lucide-react';
 import type { EvotingElectionResultSummary } from '@/lib/evoting/types';
+import {
+  EvotingCandidatePhoto,
+  EvotingInstitutionLogo,
+} from '@/components/evoting/evoting-media';
 
 interface PublicElectionOption {
   id: string;
@@ -39,6 +42,9 @@ function PublicResultsContent() {
   const [available, setAvailable] = useState(false);
   const [reason, setReason] = useState('');
   const [elections, setElections] = useState<PublicElectionOption[]>([]);
+  const [institution, setInstitution] = useState<{ name: string; logoUrl: string | null } | null>(
+    null
+  );
   const [summary, setSummary] = useState<EvotingElectionResultSummary | null>(null);
 
   const loadResults = useCallback(
@@ -51,6 +57,7 @@ function PublicResultsContent() {
         const d = await res.json();
         setAvailable(Boolean(d.available));
         setReason(d.reason || d.error || '');
+        setInstitution(d.institution || null);
         setElections(d.elections || []);
         setSummary(d.summary || null);
       } catch {
@@ -96,8 +103,13 @@ function PublicResultsContent() {
             Kembali
           </Link>
           <h1 className="text-base font-bold text-slate-900 flex items-center gap-2">
-            <BarChart3 className="w-4 h-4 text-blue-600" />
-            Hasil Pemilihan Resmi
+            <EvotingInstitutionLogo
+              logoUrl={institution?.logoUrl}
+              institutionName={institution?.name || 'Madrasah'}
+              sizeClass="w-7 h-7"
+              roundedClass="rounded-lg"
+            />
+            <span>Hasil Pemilihan Resmi</span>
           </h1>
           <button
             onClick={() => loadResults(true)}
@@ -189,15 +201,26 @@ function PublicResultsContent() {
 
             {/* Banner Pemenang / Seri */}
             {summary.winner && (
-              <div className="bg-gradient-to-r from-amber-50 to-yellow-50 border border-amber-200 rounded-2xl p-5 flex items-center gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-amber-400 text-white flex items-center justify-center shrink-0">
-                  <Trophy className="w-6 h-6" />
+              <div className="bg-gradient-to-r from-amber-50 to-yellow-50 border border-amber-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center gap-4">
+                <div className="w-28 sm:w-32 shrink-0">
+                  <EvotingCandidatePhoto
+                    isEmptyBox={summary.winner.isEmptyBox}
+                    isPair={!summary.winner.isEmptyBox && Boolean(summary.winner.pairName)}
+                    name={summary.winner.name}
+                    photoUrl={summary.winner.photoUrl}
+                    pairName={summary.winner.pairName}
+                    pairPhotoUrl={summary.winner.pairPhotoUrl}
+                    heightClass="h-24"
+                    roundedClass="rounded-xl border border-amber-200"
+                    compact
+                  />
                 </div>
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-amber-700">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold uppercase tracking-wider text-amber-700 inline-flex items-center gap-1.5">
+                    <Trophy className="w-4 h-4 text-amber-500" />
                     Perolehan Tertinggi
                   </p>
-                  <p className="text-lg font-bold text-slate-900">
+                  <p className="text-lg font-bold text-slate-900 mt-0.5 break-words">
                     No. Urut {summary.winner.orderNumber} — {summary.winner.name}
                     {summary.winner.pairName ? ` & ${summary.winner.pairName}` : ''}
                   </p>
@@ -226,24 +249,39 @@ function PublicResultsContent() {
                 const pct = usePoints ? c.pointPercentage : c.votePercentage;
                 const barColor = BAR_COLORS[idx % BAR_COLORS.length];
                 return (
-                  <div key={c.candidateId} className="space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-1 text-sm">
-                      <span className="font-semibold text-slate-900 break-words">
-                        #{c.rank} · No. {c.orderNumber} — {c.name}
-                        {c.pairName ? ` & ${c.pairName}` : ''}
-                        {c.isEmptyBox ? ' (Kotak Kosong)' : ''}
-                      </span>
-                      <span className="font-bold text-slate-800">
-                        {usePoints
-                          ? `${c.pointTotal} poin (${c.pointPercentage}%) · ${c.voteCount} suara`
-                          : `${c.voteCount} suara (${c.votePercentage}%)`}
-                      </span>
-                    </div>
-                    <div className="h-3 rounded-full bg-slate-100 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${barColor}`}
-                        style={{ width: `${Math.min(100, pct)}%` }}
+                  <div key={c.candidateId} className="flex items-center gap-3">
+                    <div className="w-16 sm:w-20 shrink-0">
+                      <EvotingCandidatePhoto
+                        isEmptyBox={c.isEmptyBox}
+                        isPair={!c.isEmptyBox && Boolean(c.pairName)}
+                        name={c.name}
+                        photoUrl={c.photoUrl}
+                        pairName={c.pairName}
+                        pairPhotoUrl={c.pairPhotoUrl}
+                        heightClass="h-14"
+                        roundedClass="rounded-xl border border-slate-200"
+                        compact
                       />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-sm">
+                        <span className="font-semibold text-slate-900 break-words">
+                          #{c.rank} · No. {c.orderNumber} — {c.name}
+                          {c.pairName ? ` & ${c.pairName}` : ''}
+                          {c.isEmptyBox ? ' (Kotak Kosong)' : ''}
+                        </span>
+                        <span className="font-bold text-slate-800">
+                          {usePoints
+                            ? `${c.pointTotal} poin (${c.pointPercentage}%) · ${c.voteCount} suara`
+                            : `${c.voteCount} suara (${c.votePercentage}%)`}
+                        </span>
+                      </div>
+                      <div className="h-3 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${barColor}`}
+                          style={{ width: `${Math.min(100, pct)}%` }}
+                        />
+                      </div>
                     </div>
                   </div>
                 );

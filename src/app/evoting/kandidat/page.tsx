@@ -5,14 +5,15 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
-  Box,
   CalendarClock,
   Info,
   Loader2,
-  User,
-  Users,
   X,
 } from 'lucide-react';
+import {
+  EvotingCandidatePhoto,
+  EvotingInstitutionLogo,
+} from '@/components/evoting/evoting-media';
 
 interface CandidateItem {
   id: string;
@@ -76,6 +77,9 @@ function PublicCandidatesContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [elections, setElections] = useState<ElectionItem[]>([]);
+  const [institution, setInstitution] = useState<{ name: string; logoUrl: string | null } | null>(
+    null
+  );
   const [selected, setSelected] = useState<ElectionItem | null>(null);
   const [candidates, setCandidates] = useState<CandidateItem[]>([]);
   const [detailCandidate, setDetailCandidate] = useState<CandidateItem | null>(null);
@@ -95,6 +99,7 @@ function PublicCandidatesContent() {
         })
         .then((d) => {
           if (!active) return;
+          setInstitution(d.institution || null);
           setElections(d.elections || []);
           setSelected(d.selectedElection || null);
           setCandidates(d.candidates || []);
@@ -126,8 +131,13 @@ function PublicCandidatesContent() {
             </Link>
           </div>
           <h1 className="text-base font-bold text-slate-900 flex items-center gap-2">
-            <Users className="w-4 h-4 text-blue-600" />
-            Daftar Kandidat
+            <EvotingInstitutionLogo
+              logoUrl={institution?.logoUrl}
+              institutionName={institution?.name || 'Madrasah'}
+              sizeClass="w-7 h-7"
+              roundedClass="rounded-lg"
+            />
+            <span>Daftar Kandidat</span>
           </h1>
           <Link
             href="/evoting/hasil"
@@ -217,40 +227,15 @@ function PublicCandidatesContent() {
                         <span className="absolute top-3 left-3 z-10 bg-blue-600 text-white text-xs font-bold px-3 py-1 rounded-full shadow">
                           No. Urut {c.order_number}
                         </span>
-                        {c.is_empty_box ? (
-                          <div className="h-56 flex flex-col items-center justify-center bg-slate-100 text-slate-500">
-                            <Box className="w-16 h-16 stroke-[1.5]" />
-                            <span className="text-xs font-semibold uppercase tracking-wider mt-2">
-                              Kotak Kosong
-                            </span>
-                          </div>
-                        ) : isPair ? (
-                          <div className="grid grid-cols-2 gap-0.5 bg-slate-200 h-56">
-                            {c.photo_url ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img src={c.photo_url} alt={c.name} className="w-full h-full object-cover" />
-                            ) : (
-                              <div className="bg-slate-100 flex items-center justify-center text-slate-400">
-                                <User className="w-12 h-12" />
-                              </div>
-                            )}
-                            {c.pair_photo_url ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img src={c.pair_photo_url} alt={c.pair_name} className="w-full h-full object-cover" />
-                            ) : (
-                              <div className="bg-slate-100 flex items-center justify-center text-slate-400">
-                                <User className="w-12 h-12" />
-                              </div>
-                            )}
-                          </div>
-                        ) : c.photo_url ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={c.photo_url} alt={c.name} className="w-full h-56 object-cover" />
-                        ) : (
-                          <div className="h-56 flex items-center justify-center text-slate-400">
-                            <User className="w-16 h-16" />
-                          </div>
-                        )}
+                        <EvotingCandidatePhoto
+                          isEmptyBox={c.is_empty_box}
+                          isPair={isPair}
+                          name={c.name}
+                          photoUrl={c.photo_url}
+                          pairName={c.pair_name}
+                          pairPhotoUrl={c.pair_photo_url}
+                          heightClass="h-56"
+                        />
                       </div>
 
                       <div className="p-5 flex-1 flex flex-col">
@@ -328,6 +313,20 @@ function PublicCandidatesContent() {
             </div>
 
             <div className="p-6 overflow-y-auto text-sm text-slate-700 space-y-4">
+              <EvotingCandidatePhoto
+                isEmptyBox={detailCandidate.is_empty_box}
+                isPair={
+                  selected?.candidate_mode === 'pair' &&
+                  !detailCandidate.is_empty_box &&
+                  Boolean(detailCandidate.pair_name)
+                }
+                name={detailCandidate.name}
+                photoUrl={detailCandidate.photo_url}
+                pairName={detailCandidate.pair_name}
+                pairPhotoUrl={detailCandidate.pair_photo_url}
+                heightClass="h-44 sm:h-52"
+                roundedClass="rounded-xl border border-slate-200"
+              />
               {detailTab === 'bio' && (
                 <div className="space-y-3">
                   {detailCandidate.is_empty_box ? (

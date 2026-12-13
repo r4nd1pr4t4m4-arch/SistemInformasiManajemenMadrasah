@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
-  Box,
   CheckCircle2,
   Edit3,
   Loader2,
@@ -15,10 +14,13 @@ import {
   ShieldAlert,
   Trash2,
   Upload,
-  User,
   Users,
   X,
 } from 'lucide-react';
+import {
+  EvotingCandidatePhoto,
+  resolveEvotingImageSrc,
+} from '@/components/evoting/evoting-media';
 
 interface ElectionOption {
   id: string;
@@ -763,42 +765,15 @@ export default function PortalEvotingCandidatesPage() {
                     Nonaktif
                   </span>
                 )}
-                {c.is_empty_box ? (
-                  <div className="h-44 flex flex-col items-center justify-center text-slate-500">
-                    <Box className="w-12 h-12" />
-                    <span className="text-xs font-bold uppercase mt-1">Kotak Kosong</span>
-                  </div>
-                ) : isPairMode && c.pair_name ? (
-                  <div className="grid grid-cols-2 gap-0.5 bg-slate-200 h-44">
-                    {c.photo_url ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={c.photo_url} alt={c.name} className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="bg-slate-100 flex items-center justify-center text-slate-400">
-                        <User className="w-10 h-10" />
-                      </div>
-                    )}
-                    {c.pair_photo_url ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={c.pair_photo_url}
-                        alt={c.pair_name}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="bg-slate-100 flex items-center justify-center text-slate-400">
-                        <User className="w-10 h-10" />
-                      </div>
-                    )}
-                  </div>
-                ) : c.photo_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={c.photo_url} alt={c.name} className="w-full h-44 object-cover" />
-                ) : (
-                  <div className="h-44 flex items-center justify-center text-slate-400">
-                    <User className="w-12 h-12" />
-                  </div>
-                )}
+                <EvotingCandidatePhoto
+                  isEmptyBox={c.is_empty_box}
+                  isPair={isPairMode && Boolean(c.pair_name)}
+                  name={c.name}
+                  photoUrl={c.photo_url}
+                  pairName={c.pair_name}
+                  pairPhotoUrl={c.pair_photo_url}
+                  heightClass="h-44"
+                />
               </div>
 
               <div className="p-4 flex-1 flex flex-col min-w-0">
@@ -961,12 +936,14 @@ export default function PortalEvotingCandidatesPage() {
                     </label>
                     <div className="flex flex-wrap items-center gap-3">
                       {form.photoUrl && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={form.photoUrl}
-                          alt="Pratinjau foto utama"
-                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0"
-                        />
+                        <div className="w-14 h-14 rounded-xl bg-slate-50 border border-slate-200 p-1 flex items-center justify-center overflow-hidden shrink-0">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={resolveEvotingImageSrc(form.photoUrl)}
+                            alt="Pratinjau foto utama"
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
                       )}
                       <label
                         className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold cursor-pointer ${
@@ -1044,12 +1021,14 @@ export default function PortalEvotingCandidatesPage() {
                       </label>
                       <div className="flex flex-wrap items-center gap-3">
                         {form.pairPhotoUrl && (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={form.pairPhotoUrl}
-                            alt="Pratinjau foto wakil"
-                            className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0"
-                          />
+                          <div className="w-14 h-14 rounded-xl bg-slate-50 border border-slate-200 p-1 flex items-center justify-center overflow-hidden shrink-0">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={resolveEvotingImageSrc(form.pairPhotoUrl)}
+                              alt="Pratinjau foto wakil"
+                              className="w-full h-full object-contain"
+                            />
+                          </div>
                         )}
                         <label
                           className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold cursor-pointer ${

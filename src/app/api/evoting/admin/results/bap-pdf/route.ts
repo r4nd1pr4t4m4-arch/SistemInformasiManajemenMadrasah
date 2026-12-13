@@ -7,9 +7,10 @@ import {
   resolveEffectiveRoleForElection,
 } from '@/lib/evoting/access';
 import { fetchElectionResultSummary } from '@/lib/evoting/results';
-import { getEvotingInstitutionInfo } from '@/lib/evoting/config';
+import { getEvotingGlobalConfig, getEvotingInstitutionInfo } from '@/lib/evoting/config';
 import { generateVerificationCode } from '@/lib/evoting/crypto';
 import { generateBapPdfBuffer } from '@/lib/evoting/bap-pdf';
+import { buildEvotingPdfFilename, loadServerPdfImage } from '@/lib/evoting/pdf-image-helper';
 import { logEvotingActivity } from '@/lib/evoting/audit';
 
 const bapPdfSchema = z.object({
@@ -41,9 +42,10 @@ export async function POST(req: NextRequest) {
   }
 
   const db = createEvotingSupabaseAdminClient();
-  const [summary, institution] = await Promise.all([
+  const [summary, institution, globalConfig] = await Promise.all([
     fetchElectionResultSummary(db, d.electionId),
     getEvotingInstitutionInfo(),
+    getEvotingGlobalConfig(),
   ]);
 
   if (!summary) {
@@ -112,10 +114,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const institutionLogo = await loadServerPdfImage(institution.logoUrl);
+
   const buffer = await generateBapPdfBuffer({
     summary,
-    institutionName: institution.name,
-    institutionAddress: institution.address,
+    institution,
+    institutionLogo,
+    kopTopLines: globalConfig.PDF_KOP_TOP_LINES,
     letterNumber: d.letterNumber,
     verificationCode,
     verificationUrl,
@@ -131,18 +136,16 @@ export async function POST(req: NextRequest) {
     detail: { verificationCode, letterNumber: d.letterNumber },
   });
 
-  const slug =
-    summary.election.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 40) || 'pemilihan';
+  const fileName = buildEvotingPdfFilename({
+    prefix: 'berita-acara',
+    electionTitle: summary.election.title,
+  });
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="berita-acara-${slug}.pdf"`,
+      'Content-Disposition': `attachment; filename="${fileName}"`,
       'Cache-Control': 'no-store, private',
     },
   });

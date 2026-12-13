@@ -12,6 +12,7 @@ import {
   Loader2,
   Trophy,
 } from 'lucide-react';
+import { EvotingInstitutionLogo } from '@/components/evoting/evoting-media';
 
 interface VerificationPayload {
   valid: boolean;
@@ -120,14 +121,25 @@ export default function EvotingBapVerificationPage() {
   return (
     <div className="min-h-screen w-full overflow-x-hidden bg-slate-50 py-8 px-4">
       <div className="max-w-2xl mx-auto bg-white rounded-3xl border border-emerald-200 shadow-sm overflow-hidden">
-        <div className="bg-emerald-600 text-white px-6 py-5 flex items-center gap-3">
-          <FileCheck2 className="w-8 h-8 shrink-0" />
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-emerald-100">
-              Dokumen Berita Acara Terverifikasi
-            </p>
-            <h1 className="text-lg font-bold">{data.institution?.name || 'SIMMS Madrasah'}</h1>
+        <div className="bg-emerald-600 text-white px-6 py-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <EvotingInstitutionLogo
+              logoUrl={data.institution?.logoUrl}
+              institutionName={data.institution?.name || 'SIMMS Madrasah'}
+              sizeClass="w-10 h-10"
+              roundedClass="rounded-xl"
+              className="bg-white/95 border-white/20"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider text-emerald-100">
+                Dokumen Berita Acara Terverifikasi
+              </p>
+              <h1 className="text-lg font-bold truncate">
+                {data.institution?.name || 'SIMMS Madrasah'}
+              </h1>
+            </div>
           </div>
+          <FileCheck2 className="w-7 h-7 shrink-0 text-emerald-100" />
         </div>
 
         <div className="p-6 space-y-6">

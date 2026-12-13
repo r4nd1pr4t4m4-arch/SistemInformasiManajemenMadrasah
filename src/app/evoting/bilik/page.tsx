@@ -4,17 +4,18 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
-  Box,
   CheckCircle2,
   Clock,
   Info,
   Loader2,
   LogOut,
   ShieldCheck,
-  User,
-  Vote,
   X,
 } from 'lucide-react';
+import {
+  EvotingCandidatePhoto,
+  EvotingInstitutionLogo,
+} from '@/components/evoting/evoting-media';
 
 interface CandidateItem {
   id: string;
@@ -207,9 +208,12 @@ export default function EvotingBoothPage() {
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 py-3 shadow-xs">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center">
-              <Vote className="w-5 h-5" />
-            </div>
+            <EvotingInstitutionLogo
+              logoUrl={data.institution.logoUrl}
+              institutionName={data.institution.name}
+              sizeClass="w-9 h-9"
+              roundedClass="rounded-xl"
+            />
             <div>
               <p className="text-sm font-bold text-slate-900 leading-tight">{data.config.APP_TITLE}</p>
               <p className="text-xs text-slate-500">{data.institution.name}</p>
@@ -338,40 +342,15 @@ export default function EvotingBoothPage() {
                                 Dipilih
                               </span>
                             )}
-                            {c.is_empty_box ? (
-                              <div className="h-48 flex flex-col items-center justify-center bg-slate-100 text-slate-500">
-                                <Box className="w-14 h-14 stroke-[1.5]" />
-                                <span className="text-xs font-semibold uppercase mt-1.5">
-                                  Kotak Kosong
-                                </span>
-                              </div>
-                            ) : isPair ? (
-                              <div className="grid grid-cols-2 gap-0.5 bg-slate-200 h-48">
-                                {c.photo_url ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img src={c.photo_url} alt={c.name} className="w-full h-full object-cover" />
-                                ) : (
-                                  <div className="bg-slate-100 flex items-center justify-center text-slate-400">
-                                    <User className="w-10 h-10" />
-                                  </div>
-                                )}
-                                {c.pair_photo_url ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img src={c.pair_photo_url} alt={c.pair_name} className="w-full h-full object-cover" />
-                                ) : (
-                                  <div className="bg-slate-100 flex items-center justify-center text-slate-400">
-                                    <User className="w-10 h-10" />
-                                  </div>
-                                )}
-                              </div>
-                            ) : c.photo_url ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img src={c.photo_url} alt={c.name} className="w-full h-48 object-cover" />
-                            ) : (
-                              <div className="h-48 flex items-center justify-center text-slate-400">
-                                <User className="w-14 h-14" />
-                              </div>
-                            )}
+                            <EvotingCandidatePhoto
+                              isEmptyBox={c.is_empty_box}
+                              isPair={isPair}
+                              name={c.name}
+                              photoUrl={c.photo_url}
+                              pairName={c.pair_name}
+                              pairPhotoUrl={c.pair_photo_url}
+                              heightClass="h-48"
+                            />
                           </div>
 
                           <div className="p-4 flex-1 flex flex-col">
@@ -469,6 +448,19 @@ export default function EvotingBoothPage() {
               </button>
             </div>
             <div className="p-5 overflow-y-auto text-sm text-slate-700 space-y-3">
+              <EvotingCandidatePhoto
+                isEmptyBox={detailTarget.candidate.is_empty_box}
+                isPair={
+                  !detailTarget.candidate.is_empty_box &&
+                  Boolean(detailTarget.candidate.pair_name)
+                }
+                name={detailTarget.candidate.name}
+                photoUrl={detailTarget.candidate.photo_url}
+                pairName={detailTarget.candidate.pair_name}
+                pairPhotoUrl={detailTarget.candidate.pair_photo_url}
+                heightClass="h-44"
+                roundedClass="rounded-xl border border-slate-200"
+              />
               <div>
                 <p className="font-semibold text-slate-900">Visi</p>
                 <p className="whitespace-pre-line">{detailTarget.candidate.vision || '-'}</p>
@@ -510,14 +502,29 @@ export default function EvotingBoothPage() {
             <p className="text-sm text-slate-600">
               Anda akan memberikan suara pada <b>{confirmTarget.electionTitle}</b> untuk:
             </p>
-            <div className="p-4 rounded-xl bg-blue-50 border border-blue-200">
-              <p className="text-xs font-bold text-blue-700 uppercase">
-                No. Urut {confirmTarget.candidate.order_number}
-              </p>
-              <p className="text-base font-bold text-slate-900 mt-0.5">
-                {confirmTarget.candidate.name}
-                {confirmTarget.candidate.pair_name ? ` & ${confirmTarget.candidate.pair_name}` : ''}
-              </p>
+            <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 space-y-3">
+              <EvotingCandidatePhoto
+                isEmptyBox={confirmTarget.candidate.is_empty_box}
+                isPair={
+                  !confirmTarget.candidate.is_empty_box &&
+                  Boolean(confirmTarget.candidate.pair_name)
+                }
+                name={confirmTarget.candidate.name}
+                photoUrl={confirmTarget.candidate.photo_url}
+                pairName={confirmTarget.candidate.pair_name}
+                pairPhotoUrl={confirmTarget.candidate.pair_photo_url}
+                heightClass="h-36"
+                roundedClass="rounded-lg border border-blue-100"
+              />
+              <div>
+                <p className="text-xs font-bold text-blue-700 uppercase">
+                  No. Urut {confirmTarget.candidate.order_number}
+                </p>
+                <p className="text-base font-bold text-slate-900 mt-0.5">
+                  {confirmTarget.candidate.name}
+                  {confirmTarget.candidate.pair_name ? ` & ${confirmTarget.candidate.pair_name}` : ''}
+                </p>
+              </div>
             </div>
             <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
               Perhatian: Pilihan suara yang sudah dikirim bersifat final dan tidak dapat diubah kembali.

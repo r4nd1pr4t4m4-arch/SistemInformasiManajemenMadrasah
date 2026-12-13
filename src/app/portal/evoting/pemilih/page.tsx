@@ -1037,6 +1037,8 @@ export default function PortalEvotingVotersPage() {
           electionId: selectedElectionId,
           mode,
           classes: selectedClasses,
+          statusFilter,
+          search: debouncedSearch.trim(),
         }),
       });
       if (res.status === 401) {
@@ -1054,11 +1056,17 @@ export default function PortalEvotingVotersPage() {
         setNotice({ type: 'error', text: d?.error || 'Gagal membuat PDF pemilih.' });
         return;
       }
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const fnMatch = /filename="([^"]+)"/i.exec(disposition);
+      const fallbackName =
+        mode === 'cards' ? 'kartu-pemilih-evoting.pdf' : 'daftar-pin-pemilih-evoting.pdf';
+      const downloadName = fnMatch?.[1]?.trim() || fallbackName;
+
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = mode === 'cards' ? 'kartu-pemilih-evoting.pdf' : 'daftar-pin-pemilih-evoting.pdf';
+      a.download = downloadName;
       a.click();
       URL.revokeObjectURL(url);
     } catch {
@@ -1300,6 +1308,11 @@ export default function PortalEvotingVotersPage() {
                     type="button"
                     disabled={Boolean(downloadingPdf)}
                     onClick={() => void handleDownloadCardsPdf('cards')}
+                    title={
+                      selectedClasses.length > 0 || statusFilter !== 'all' || Boolean(debouncedSearch.trim())
+                        ? 'Mencetak Kartu Pemilih PDF mengikuti filter aktif (Kelas, Status, Pencarian)'
+                        : 'Mencetak seluruh Kartu Pemilih PDF (urut Nama A-Z)'
+                    }
                     className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"
                   >
                     {downloadingPdf === 'cards' ? (
@@ -1308,11 +1321,23 @@ export default function PortalEvotingVotersPage() {
                       <Printer className="w-3.5 h-3.5 text-blue-600" />
                     )}
                     Kartu PDF
+                    {(selectedClasses.length > 0 ||
+                      statusFilter !== 'all' ||
+                      Boolean(debouncedSearch.trim())) && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                        Filter
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
                     disabled={Boolean(downloadingPdf)}
                     onClick={() => void handleDownloadCardsPdf('pin_list')}
+                    title={
+                      selectedClasses.length > 0 || statusFilter !== 'all' || Boolean(debouncedSearch.trim())
+                        ? 'Mencetak Daftar PIN PDF mengikuti filter aktif (Kelas, Status, Pencarian)'
+                        : 'Mencetak seluruh Daftar PIN PDF (urut Nama A-Z)'
+                    }
                     className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"
                   >
                     {downloadingPdf === 'pin_list' ? (
@@ -1321,6 +1346,13 @@ export default function PortalEvotingVotersPage() {
                       <Download className="w-3.5 h-3.5 text-violet-600" />
                     )}
                     Daftar PIN PDF
+                    {(selectedClasses.length > 0 ||
+                      statusFilter !== 'all' ||
+                      Boolean(debouncedSearch.trim())) && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                        Filter
+                      </span>
+                    )}
                   </button>
                 </>
               )}

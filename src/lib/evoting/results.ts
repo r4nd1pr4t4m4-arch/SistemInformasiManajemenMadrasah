@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 import type {
   EvotingCandidateResultItem,
   EvotingCandidateRow,
@@ -115,10 +116,10 @@ export function computeEvotingResultSummary(input: PureResultInput): EvotingElec
         isEmptyBox: Boolean(c.is_empty_box),
         name: c.name,
         className: c.class_name || '',
-        photoUrl: c.photo_url || '',
+        photoUrl: toPublicMediaProxyUrl(c.photo_url || ''),
         pairName: c.pair_name || '',
         pairClassName: c.pair_class_name || '',
-        pairPhotoUrl: c.pair_photo_url || '',
+        pairPhotoUrl: toPublicMediaProxyUrl(c.pair_photo_url || ''),
         voteCount: vc,
         votePercentage: totalVotes > 0 ? Number(((vc / totalVotes) * 100).toFixed(2)) : 0,
         pointTotal: pt,

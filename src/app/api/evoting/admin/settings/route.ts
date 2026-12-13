@@ -7,6 +7,20 @@ import { logEvotingActivity } from '@/lib/evoting/audit';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 
+const safeLogoUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (v) =>
+      v === '' ||
+      v.startsWith('https://') ||
+      v.startsWith('http://') ||
+      v.startsWith('/') ||
+      v.startsWith('data:image/'),
+    'URL Logo Kedua tidak valid'
+  );
+
 const updateSettingsSchema = z.object({
   APP_TITLE: z.string().trim().min(2).max(100).optional(),
   APP_SUBTITLE: z.string().trim().max(200).optional(),
@@ -14,6 +28,11 @@ const updateSettingsSchema = z.object({
   ALLOW_PUBLIC_RESULT: z.boolean().optional(),
   MAINTENANCE_MODE: z.boolean().optional(),
   MAX_LOGIN_ATTEMPTS: z.number().int().min(3).max(20).optional(),
+  PDF_KOP_TOP_LINES: z.string().trim().max(240).optional(),
+  PDF_SECONDARY_LOGO_URL: safeLogoUrlSchema.optional(),
+  PDF_CARD_LOGO_LAYOUT: z
+    .enum(['inst_left_sec_right', 'sec_left_inst_right', 'inst_left_only'])
+    .optional(),
 });
 
 export async function GET() {
@@ -107,6 +126,30 @@ export async function PATCH(req: NextRequest) {
     rows.push({
       key: 'MAX_LOGIN_ATTEMPTS',
       value: String(d.MAX_LOGIN_ATTEMPTS),
+      updated_by: ctx.session.userId,
+      updated_at: now,
+    });
+  }
+  if (d.PDF_KOP_TOP_LINES !== undefined) {
+    rows.push({
+      key: 'PDF_KOP_TOP_LINES',
+      value: d.PDF_KOP_TOP_LINES,
+      updated_by: ctx.session.userId,
+      updated_at: now,
+    });
+  }
+  if (d.PDF_SECONDARY_LOGO_URL !== undefined) {
+    rows.push({
+      key: 'PDF_SECONDARY_LOGO_URL',
+      value: d.PDF_SECONDARY_LOGO_URL,
+      updated_by: ctx.session.userId,
+      updated_at: now,
+    });
+  }
+  if (d.PDF_CARD_LOGO_LAYOUT !== undefined) {
+    rows.push({
+      key: 'PDF_CARD_LOGO_LAYOUT',
+      value: d.PDF_CARD_LOGO_LAYOUT,
       updated_by: ctx.session.userId,
       updated_at: now,
     });

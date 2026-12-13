@@ -6,6 +6,7 @@ export type EvotingVoterSourceType = 'simms_student' | 'simms_gtk' | 'manual' | 
 export type EvotingIdentifierType = 'nisn' | 'nip_nuptk' | 'custom';
 export type EvotingLogLevel = 'INFO' | 'WARN' | 'ERROR';
 export type EvotingLoginField = 'birthPlace' | 'birthDate';
+export type EvotingCardLogoLayout = 'inst_left_sec_right' | 'sec_left_inst_right' | 'inst_left_only';
 
 export interface EvotingGlobalConfig {
   APP_TITLE: string;
@@ -14,6 +15,9 @@ export interface EvotingGlobalConfig {
   ALLOW_PUBLIC_RESULT: boolean;
   MAINTENANCE_MODE: boolean;
   MAX_LOGIN_ATTEMPTS: number;
+  PDF_KOP_TOP_LINES: string;
+  PDF_SECONDARY_LOGO_URL: string;
+  PDF_CARD_LOGO_LAYOUT: EvotingCardLogoLayout;
 }
 
 export interface EvotingElectionRow {

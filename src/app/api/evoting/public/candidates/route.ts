@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createEvotingSupabaseAdminClient, isEvotingSupabaseConfigured } from '@/lib/supabase/evoting-admin';
 import { getEvotingGlobalConfig, getEvotingInstitutionInfo } from '@/lib/evoting/config';
 import { syncEvotingElectionStatusesIfNeeded } from '@/lib/evoting/auto-sync';
+import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -62,11 +63,17 @@ export async function GET(req: NextRequest) {
     .eq('is_active', true)
     .order('order_number', { ascending: true });
 
+  const normalizedCandidates = (candidates || []).map((c) => ({
+    ...c,
+    photo_url: toPublicMediaProxyUrl(c.photo_url),
+    pair_photo_url: toPublicMediaProxyUrl(c.pair_photo_url),
+  }));
+
   return NextResponse.json({
     config,
     institution,
     elections: eligibleElections,
     selectedElection: selected,
-    candidates: candidates || [],
+    candidates: normalizedCandidates,
   });
 }

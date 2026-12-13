@@ -2,6 +2,11 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import QRCode from 'qrcode';
 import type { EvotingElectionResultSummary } from '@/lib/evoting/types';
+import type { EvotingInstitutionInfo } from '@/lib/evoting/config';
+import {
+  drawOfficialEvotingKop,
+  type LoadedServerPdfImage,
+} from '@/lib/evoting/pdf-image-helper';
 
 export interface BapSignerInfo {
   ketuaPanitiaName: string;
@@ -12,8 +17,11 @@ export interface BapSignerInfo {
 
 export async function generateBapPdfBuffer(params: {
   summary: EvotingElectionResultSummary;
-  institutionName: string;
-  institutionAddress: string;
+  institution?: EvotingInstitutionInfo;
+  institutionLogo?: LoadedServerPdfImage | null;
+  kopTopLines?: string;
+  institutionName?: string;
+  institutionAddress?: string;
   letterNumber: string;
   verificationCode: string;
   verificationUrl: string;
@@ -21,6 +29,9 @@ export async function generateBapPdfBuffer(params: {
 }): Promise<Buffer> {
   const {
     summary,
+    institution,
+    institutionLogo = null,
+    kopTopLines = '',
     institutionName,
     institutionAddress,
     letterNumber,
@@ -29,47 +40,80 @@ export async function generateBapPdfBuffer(params: {
     signers,
   } = params;
 
+  const resolvedInstitution: EvotingInstitutionInfo = institution ?? {
+    name: institutionName || 'Madrasah',
+    shortName: '',
+    logoUrl: null,
+    address: institutionAddress || '',
+    phone: '',
+    email: '',
+    websiteUrl: '',
+    nsm: '',
+    npsn: '',
+    headmasterName: signers.headmasterName || '',
+    headmasterNip: signers.headmasterNip || '',
+    headTitleLabel: 'Kepala Madrasah',
+  };
+
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const marginX = 14;
+  const contentW = pageW - marginX * 2;
   const usePoints = summary.election.useClassPoints;
 
-  // Kop Madrasah
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text(institutionName.toUpperCase(), 105, 16, { align: 'center' });
+  // 1. KOP Resmi Instansi (1 Logo Instansi + Teks Baris Atas KOP opsional, Hemat Tinta)
+  let y = drawOfficialEvotingKop(doc, {
+    institution: resolvedInstitution,
+    institutionLogo,
+    kopTopLines,
+    marginX,
+  });
 
-  if (institutionAddress) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text(institutionAddress, 105, 21.5, { align: 'center', maxWidth: 170 });
-  }
-
-  doc.setDrawColor(30, 41, 59);
-  doc.setLineWidth(0.7);
-  doc.line(14, 26, 196, 26);
-  doc.setLineWidth(0.25);
-  doc.line(14, 27.2, 196, 27.2);
-
-  // Judul Berita Acara
+  // 2. Judul Berita Acara
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.text('BERITA ACARA HASIL PEMILIHAN ELEKTRONIK (eVOTING)', 105, 35, { align: 'center' });
+  doc.setFontSize(11.5);
+  doc.text('BERITA ACARA HASIL PEMILIHAN ELEKTRONIK (eVOTING)', pageW / 2, y, {
+    align: 'center',
+  });
 
+  y += 5;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.text(`Nomor: ${letterNumber || '-'}`, 105, 40.5, { align: 'center' });
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Nomor: ${letterNumber || '-'}`, pageW / 2, y, { align: 'center' });
 
-  // Informasi Pelaksanaan
-  const startFmt = new Date(summary.election.startDate).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
-  const endFmt = new Date(summary.election.endDate).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+  // 3. Informasi Pelaksanaan
+  const startFmt = new Date(summary.election.startDate).toLocaleString('id-ID', {
+    timeZone: 'Asia/Jakarta',
+  });
+  const endFmt = new Date(summary.election.endDate).toLocaleString('id-ID', {
+    timeZone: 'Asia/Jakarta',
+  });
 
-  doc.setFontSize(9.5);
+  y += 7;
+  doc.setFontSize(9.2);
+  doc.setTextColor(15, 23, 42);
   const intro = `Pada hari ini telah dilaksanakan rekapitulasi resmi hasil pemungutan suara elektronik untuk kegiatan "${summary.election.title}" yang berlangsung pada ${startFmt} WIB sampai dengan ${endFmt} WIB dengan rincian sebagai berikut:`;
-  const introLines = doc.splitTextToSize(intro, 182);
-  doc.text(introLines, 14, 48);
+  const introLines = doc.splitTextToSize(intro, contentW) as string[];
+  doc.text(introLines, marginX, y);
 
-  let y = 48 + introLines.length * 4.6 + 2;
+  y += introLines.length * 4.5 + 2.5;
+
+  const inkTableHeadStyles = {
+    fillColor: [241, 245, 249] as [number, number, number],
+    textColor: [15, 23, 42] as [number, number, number],
+    fontStyle: 'bold' as const,
+    lineColor: [71, 85, 105] as [number, number, number],
+    lineWidth: 0.3,
+  };
+
+  const inkTableBaseStyles = {
+    font: 'helvetica' as const,
+    textColor: [15, 23, 42] as [number, number, number],
+    lineColor: [148, 163, 184] as [number, number, number],
+    lineWidth: 0.2,
+  };
 
   // Tabel 1: Ringkasan Partisipasi
   const statBody: string[][] = [
@@ -87,11 +131,13 @@ export async function generateBapPdfBuffer(params: {
 
   autoTable(doc, {
     startY: y,
+    margin: { left: marginX, right: marginX, bottom: 18 },
     head: [['Ringkasan Partisipasi Pemilih', 'Jumlah']],
     body: statBody,
     theme: 'grid',
-    styles: { fontSize: 9, cellPadding: 2.3 },
-    headStyles: { fillColor: [30, 58, 138], textColor: 255 },
+    styles: { ...inkTableBaseStyles, fontSize: 8.8, cellPadding: 2.2 },
+    headStyles: inkTableHeadStyles,
+    alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: { 1: { halign: 'right', fontStyle: 'bold', cellWidth: 55 } },
   });
 
@@ -124,11 +170,14 @@ export async function generateBapPdfBuffer(params: {
 
   autoTable(doc, {
     startY: y,
+    margin: { left: marginX, right: marginX, bottom: 18 },
+    showHead: 'everyPage',
     head: candHead,
     body: candBody,
     theme: 'grid',
-    styles: { fontSize: 8.8, cellPadding: 2.4 },
-    headStyles: { fillColor: [37, 99, 235], textColor: 255 },
+    styles: { ...inkTableBaseStyles, fontSize: 8.6, cellPadding: 2.3 },
+    headStyles: inkTableHeadStyles,
+    alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
       0: { halign: 'center', cellWidth: 18 },
       1: { halign: 'center', cellWidth: 18 },
@@ -139,13 +188,20 @@ export async function generateBapPdfBuffer(params: {
 
   // Jika sistem bobot poin aktif, tampilkan rincian bobot poin per kelas/unit
   if (usePoints && summary.classBreakdown.length > 0) {
+    if (y > 240) {
+      doc.addPage();
+      y = 20;
+    }
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.text('Rincian Bobot Poin & Partisipasi per Kelas / Unit:', 14, y);
+    doc.setFontSize(9.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Rincian Bobot Poin & Partisipasi per Kelas / Unit:', marginX, y);
     y += 3;
 
     autoTable(doc, {
       startY: y,
+      margin: { left: marginX, right: marginX, bottom: 18 },
+      showHead: 'everyPage',
       head: [['Kelas / Unit', 'Pemilih', 'Memilih', 'Partisipasi', 'Bobot Poin/Suara', 'Total Poin']],
       body: summary.classBreakdown.map((cls) => [
         cls.className,
@@ -156,8 +212,9 @@ export async function generateBapPdfBuffer(params: {
         String(cls.totalPoints),
       ]),
       theme: 'grid',
-      styles: { fontSize: 8.2, cellPadding: 2 },
-      headStyles: { fillColor: [51, 65, 85], textColor: 255 },
+      styles: { ...inkTableBaseStyles, fontSize: 8.1, cellPadding: 2 },
+      headStyles: inkTableHeadStyles,
+      alternateRowStyles: { fillColor: [248, 250, 252] },
     });
 
     y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || y + 25) + 6;
@@ -170,14 +227,15 @@ export async function generateBapPdfBuffer(params: {
   }
 
   doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(14, y, 182, 18, 2, 2, 'FD');
+  doc.setDrawColor(71, 85, 105);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(marginX, y, contentW, 18, 1.8, 1.8, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.setTextColor(15, 23, 42);
-  doc.text('PENETAPAN HASIL:', 18, y + 6.5);
+  doc.text('PENETAPAN HASIL:', marginX + 4, y + 6.3);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  doc.setFontSize(8.8);
 
   let conclusion = 'Belum ada suara masuk pada pemilihan ini.';
   if (summary.isTie && summary.tiedCandidates.length > 0) {
@@ -191,10 +249,10 @@ export async function generateBapPdfBuffer(params: {
       : `${w.voteCount} suara (${w.votePercentage}%)`;
     conclusion = `Perolehan tertinggi diraih oleh No. Urut ${w.orderNumber} — ${wName} dengan ${metric}.`;
   }
-  doc.text(doc.splitTextToSize(conclusion, 174), 18, y + 12);
+  doc.text(doc.splitTextToSize(conclusion, contentW - 8), marginX + 4, y + 11.8);
 
-  y += 26;
-  if (y > 230) {
+  y += 25;
+  if (y > 225) {
     doc.addPage();
     y = 22;
   }
@@ -213,7 +271,9 @@ export async function generateBapPdfBuffer(params: {
   // Kiri: Ketua Panitia
   doc.text('Ketua Panitia Pemilihan,', 42, y, { align: 'center' });
   doc.setFont('helvetica', 'bold');
-  doc.text(signers.ketuaPanitiaName || '__________________________', 42, y + 22, { align: 'center' });
+  doc.text(signers.ketuaPanitiaName || '__________________________', 42, y + 22, {
+    align: 'center',
+  });
 
   // Tengah: Pembina OSIM / Penanggung Jawab
   doc.setFont('helvetica', 'normal');
@@ -223,34 +283,59 @@ export async function generateBapPdfBuffer(params: {
 
   // Kanan: Kepala Madrasah
   doc.setFont('helvetica', 'normal');
-  doc.text('Mengetahui, Kepala Madrasah,', 168, y, { align: 'center' });
+  doc.text(`Mengetahui, ${resolvedInstitution.headTitleLabel || 'Kepala Madrasah'},`, 168, y, {
+    align: 'center',
+  });
   doc.setFont('helvetica', 'bold');
-  doc.text(signers.headmasterName || '__________________________', 168, y + 22, { align: 'center' });
+  doc.text(signers.headmasterName || '__________________________', 168, y + 22, {
+    align: 'center',
+  });
   if (signers.headmasterNip) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
     doc.text(`NIP. ${signers.headmasterNip}`, 168, y + 26, { align: 'center' });
   }
 
-  // Blok QR Verifikasi di bawah (hindari terpotong di tepi bawah halaman A4)
+  // Blok QR Verifikasi di bawah
   let qrY = y + 32;
-  if (qrY + 24 > 285) {
+  if (qrY + 24 > 280) {
     doc.addPage();
     qrY = 20;
   }
-  doc.setDrawColor(226, 232, 240);
-  doc.line(14, qrY - 2, 196, qrY - 2);
-  doc.addImage(qrDataUrl, 'PNG', 14, qrY, 22, 22);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.25);
+  doc.line(marginX, qrY - 2, pageW - marginX, qrY - 2);
+  doc.addImage(qrDataUrl, 'PNG', marginX, qrY, 21, 21);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
-  doc.setTextColor(30, 58, 138);
-  doc.text('VERIFIKASI KEASLIAN DOKUMEN', 39, qrY + 5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('VERIFIKASI KEASLIAN DOKUMEN', marginX + 24, qrY + 5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(71, 85, 105);
-  doc.text(`Kode Verifikasi: ${verificationCode}`, 39, qrY + 10);
-  doc.text(`Pindai QR Code untuk memverifikasi keaslian Berita Acara ini secara daring.`, 39, qrY + 14.5);
-  doc.text(`Dicetak: ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`, 39, qrY + 19);
+  doc.text(`Kode Verifikasi: ${verificationCode}`, marginX + 24, qrY + 9.8);
+  doc.text(
+    'Pindai QR Code untuk memverifikasi keaslian Berita Acara ini secara daring.',
+    marginX + 24,
+    qrY + 14.3
+  );
+  const printedAt = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+  doc.text(`Dicetak: ${printedAt} WIB`, marginX + 24, qrY + 18.8);
+
+  // Footer nomor halaman di setiap halaman
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.2);
+    doc.line(marginX, 285, pageW - marginX, 285);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Berita Acara eVoting • ${summary.election.title.slice(0, 60)}`, marginX, 289.2);
+    doc.text(`Halaman ${p} dari ${totalPages}`, pageW - marginX, 289.2, { align: 'right' });
+  }
 
   return Buffer.from(doc.output('arraybuffer'));
 }

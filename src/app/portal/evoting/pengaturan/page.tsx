@@ -5,6 +5,8 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   CheckCircle2,
+  FileText,
+  ImagePlus,
   Loader2,
   LogIn,
   RefreshCw,
@@ -12,9 +14,74 @@ import {
   Save,
   Settings,
   ShieldAlert,
+  Trash2,
   X,
 } from 'lucide-react';
-import type { EvotingGlobalConfig } from '@/lib/evoting/types';
+import type { EvotingCardLogoLayout, EvotingGlobalConfig } from '@/lib/evoting/types';
+import {
+  EvotingInstitutionLogo,
+  resolveEvotingImageSrc,
+} from '@/components/evoting/evoting-media';
+
+interface InstitutionPreviewInfo {
+  name?: string;
+  shortName?: string;
+  logoUrl?: string | null;
+  address?: string;
+  phone?: string;
+  email?: string;
+  websiteUrl?: string;
+  nsm?: string;
+  npsn?: string;
+}
+
+async function convertImageFileToPngFile(file: File): Promise<File> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const natW = img.naturalWidth || 256;
+        const natH = img.naturalHeight || 256;
+        const maxDim = 512;
+        const scale = Math.min(maxDim / natW, maxDim / natH, 1);
+        const w = Math.max(1, Math.round(natW * scale));
+        const h = Math.max(1, Math.round(natH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error('Canvas tidak tersedia di browser.'));
+          return;
+        }
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl);
+            if (!blob) {
+              reject(new Error('Gagal mengonversi logo ke PNG.'));
+              return;
+            }
+            const baseName = file.name.replace(/\.[^.]+$/, '') || 'logo-kedua';
+            resolve(new File([blob], `${baseName}.png`, { type: 'image/png' }));
+          },
+          'image/png'
+        );
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Berkas gambar tidak dapat dibaca.'));
+    };
+    img.src = objectUrl;
+  });
+}
 
 async function parseJsonSafe<T>(res: Response): Promise<T | null> {
   try {
@@ -118,9 +185,12 @@ export default function PortalEvotingSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [canToggleMaintenance, setCanToggleMaintenance] = useState(false);
   const [institutionName, setInstitutionName] = useState('');
+  const [institutionInfo, setInstitutionInfo] = useState<InstitutionPreviewInfo | null>(null);
   const [config, setConfig] = useState<EvotingGlobalConfig | null>(null);
   const [initialConfig, setInitialConfig] = useState<EvotingGlobalConfig | null>(null);
   const [maxAttemptsInput, setMaxAttemptsInput] = useState('5');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [logoUploadError, setLogoUploadError] = useState('');
   const [savedBanner, setSavedBanner] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
@@ -147,7 +217,7 @@ export default function PortalEvotingSettingsPage() {
       const d = await parseJsonSafe<{
         config?: EvotingGlobalConfig;
         canToggleMaintenance?: boolean;
-        institution?: { name?: string };
+        institution?: InstitutionPreviewInfo;
         error?: string;
       }>(res);
 
@@ -170,6 +240,7 @@ export default function PortalEvotingSettingsPage() {
       setMaxAttemptsInput(String(d.config.MAX_LOGIN_ATTEMPTS));
       setCanToggleMaintenance(Boolean(d.canToggleMaintenance));
       setInstitutionName(d.institution?.name || '');
+      setInstitutionInfo(d.institution || null);
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return;
       setErrorMsg('Koneksi terganggu saat memuat pengaturan.');
@@ -221,6 +292,9 @@ export default function PortalEvotingSettingsPage() {
           VOTER_LOGIN_FIELDS: config.VOTER_LOGIN_FIELDS,
           ALLOW_PUBLIC_RESULT: config.ALLOW_PUBLIC_RESULT,
           MAX_LOGIN_ATTEMPTS: parsedAttempts,
+          PDF_KOP_TOP_LINES: config.PDF_KOP_TOP_LINES.trim(),
+          PDF_SECONDARY_LOGO_URL: config.PDF_SECONDARY_LOGO_URL.trim(),
+          PDF_CARD_LOGO_LAYOUT: config.PDF_CARD_LOGO_LAYOUT,
           ...(canToggleMaintenance ? { MAINTENANCE_MODE: config.MAINTENANCE_MODE } : {}),
         }),
       });
@@ -258,11 +332,46 @@ export default function PortalEvotingSettingsPage() {
     });
   }
 
+  async function handleUploadSecondaryLogo(e: React.ChangeEvent<HTMLInputElement>) {
+    const rawFile = e.target.files?.[0];
+    e.target.value = '';
+    if (!rawFile || !config) return;
+
+    setLogoUploadError('');
+    setUploadingLogo(true);
+    try {
+      const pngFile = await convertImageFileToPngFile(rawFile);
+      if (pngFile.size > 2 * 1024 * 1024) {
+        setLogoUploadError('Ukuran logo hasil konversi melebihi 2 MB. Gunakan gambar beresolusi lebih kecil.');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('file', pngFile);
+      const res = await fetch('/api/evoting/admin/settings/upload-logo', {
+        method: 'POST',
+        body: fd,
+      });
+      const d = await parseJsonSafe<{ logoUrl?: string; error?: string }>(res);
+      if (!res.ok || !d?.logoUrl) {
+        setLogoUploadError(d?.error || 'Gagal mengunggah Logo Kedua.');
+        return;
+      }
+      setConfig((prev) => (prev ? { ...prev, PDF_SECONDARY_LOGO_URL: d.logoUrl! } : prev));
+    } catch (err) {
+      setLogoUploadError(
+        err instanceof Error ? err.message : 'Gagal memproses file logo kedua.'
+      );
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
   function handleResetForm() {
     if (!initialConfig) return;
     setConfig(initialConfig);
     setMaxAttemptsInput(String(initialConfig.MAX_LOGIN_ATTEMPTS));
     setErrorMsg('');
+    setLogoUploadError('');
     setSavedBanner('');
   }
 
@@ -272,6 +381,9 @@ export default function PortalEvotingSettingsPage() {
       config!.APP_SUBTITLE !== initialConfig!.APP_SUBTITLE ||
       config!.ALLOW_PUBLIC_RESULT !== initialConfig!.ALLOW_PUBLIC_RESULT ||
       config!.MAINTENANCE_MODE !== initialConfig!.MAINTENANCE_MODE ||
+      config!.PDF_KOP_TOP_LINES !== initialConfig!.PDF_KOP_TOP_LINES ||
+      config!.PDF_SECONDARY_LOGO_URL !== initialConfig!.PDF_SECONDARY_LOGO_URL ||
+      config!.PDF_CARD_LOGO_LAYOUT !== initialConfig!.PDF_CARD_LOGO_LAYOUT ||
       maxAttemptsInput !== String(initialConfig!.MAX_LOGIN_ATTEMPTS) ||
       config!.VOTER_LOGIN_FIELDS.slice().sort().join(',') !==
         initialConfig!.VOTER_LOGIN_FIELDS.slice().sort().join(','));
@@ -478,6 +590,265 @@ export default function PortalEvotingSettingsPage() {
               }}
               className="w-28 min-h-[40px] rounded-xl border border-slate-300 px-3 py-1.5 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-5 shadow-xs">
+          <div>
+            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <FileText className="w-4 h-4 text-slate-700" />
+              Pengaturan KOP & Logo Cetak PDF
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Mengatur tampilan KOP resmi (hemat tinta) pada Daftar PIN PDF, Berita Acara PDF, dan
+              dukungan 2 logo pada Kartu Pemilih PDF.
+            </p>
+          </div>
+
+          <div>
+            <label
+              htmlFor="cfg-kop-top-lines"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              Teks Baris Atas KOP (Opsional, 1–2 baris)
+            </label>
+            <textarea
+              id="cfg-kop-top-lines"
+              rows={2}
+              maxLength={240}
+              placeholder={'Contoh:\nKEMENTERIAN AGAMA REPUBLIK INDONESIA\nPANITIA PEMILIHAN KETUA OSIM'}
+              value={config.PDF_KOP_TOP_LINES}
+              onChange={(e) => setConfig({ ...config, PDF_KOP_TOP_LINES: e.target.value })}
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Tampil di atas nama instansi khusus pada <strong>Daftar PIN PDF</strong> dan{' '}
+              <strong>Berita Acara PDF</strong> (tidak ditampilkan di Kartu Pemilih agar tetap
+              ringkas).
+            </p>
+          </div>
+
+          <div className="space-y-2.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Logo Kedua — OSIM / Kemenag (Khusus Kartu Pemilih PDF)
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="w-12 h-12 rounded-xl border border-slate-200 bg-slate-50 p-1 flex items-center justify-center overflow-hidden shrink-0">
+                {config.PDF_SECONDARY_LOGO_URL ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={resolveEvotingImageSrc(config.PDF_SECONDARY_LOGO_URL)}
+                    alt="Pratinjau Logo Kedua"
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <ImagePlus className="w-5 h-5 text-slate-400" />
+                )}
+              </div>
+              <label className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                {uploadingLogo ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                ) : (
+                  <ImagePlus className="w-3.5 h-3.5 text-blue-600" />
+                )}
+                {uploadingLogo
+                  ? 'Mengonversi & Mengunggah...'
+                  : config.PDF_SECONDARY_LOGO_URL
+                    ? 'Ganti Logo Kedua'
+                    : 'Unggah Logo Kedua'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={uploadingLogo}
+                  onChange={(e) => void handleUploadSecondaryLogo(e)}
+                  className="hidden"
+                />
+              </label>
+              {config.PDF_SECONDARY_LOGO_URL && (
+                <button
+                  type="button"
+                  onClick={() => setConfig({ ...config, PDF_SECONDARY_LOGO_URL: '' })}
+                  className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 px-3 py-2 text-xs font-semibold text-red-700"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Hapus Logo
+                </button>
+              )}
+            </div>
+            <input
+              type="text"
+              maxLength={2048}
+              placeholder="Atau tempel URL logo kedua (PNG/JPG) secara manual..."
+              value={config.PDF_SECONDARY_LOGO_URL}
+              onChange={(e) => setConfig({ ...config, PDF_SECONDARY_LOGO_URL: e.target.value })}
+              className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            {logoUploadError && <p className="text-xs text-red-600">{logoUploadError}</p>}
+            <p className="text-[11px] text-slate-500">
+              File yang diunggah otomatis dikonversi ke PNG transparan agar kompatibel penuh saat
+              dicetak ke PDF.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-slate-700">
+              Posisi Logo pada KOP Mini Kartu Pemilih PDF
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    value: 'inst_left_sec_right' as EvotingCardLogoLayout,
+                    label: 'Instansi (Kiri) & Logo Kedua (Kanan)',
+                  },
+                  {
+                    value: 'sec_left_inst_right' as EvotingCardLogoLayout,
+                    label: 'Logo Kedua (Kiri) & Instansi (Kanan)',
+                  },
+                  {
+                    value: 'inst_left_only' as EvotingCardLogoLayout,
+                    label: 'Hanya Logo Instansi (Kiri)',
+                  },
+                ] as const
+              ).map((opt) => (
+                <label
+                  key={opt.value}
+                  className={`flex items-start gap-2 rounded-xl border p-3 text-xs cursor-pointer transition ${
+                    config.PDF_CARD_LOGO_LAYOUT === opt.value
+                      ? 'border-slate-900 bg-slate-50 font-semibold text-slate-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="pdf-card-logo-layout"
+                    checked={config.PDF_CARD_LOGO_LAYOUT === opt.value}
+                    onChange={() => setConfig({ ...config, PDF_CARD_LOGO_LAYOUT: opt.value })}
+                    className="mt-0.5"
+                  />
+                  <span>{opt.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Mini-Preview KOP Live */}
+          <div className="space-y-2 pt-1">
+            <p className="text-xs font-semibold text-slate-700">
+              Pratinjau Mini KOP (Gaya Hemat Tinta)
+            </p>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {/* Preview 1: KOP Daftar PIN & Berita Acara */}
+              <div className="rounded-xl border border-slate-300 bg-white p-3.5 space-y-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  KOP Daftar PIN & Berita Acara (1 Logo Instansi)
+                </p>
+                <div className="flex items-center gap-2.5 pb-2 border-b-2 border-slate-900">
+                  <EvotingInstitutionLogo
+                    logoUrl={institutionInfo?.logoUrl}
+                    institutionName={institutionInfo?.name || institutionName || 'Madrasah'}
+                    shortName={institutionInfo?.shortName}
+                    sizeClass="w-10 h-10"
+                    roundedClass="rounded-lg"
+                    fallbackVariant="initials"
+                  />
+                  <div className="flex-1 text-center min-w-0">
+                    {config.PDF_KOP_TOP_LINES.split(/\r?\n/)
+                      .map((l) => l.trim())
+                      .filter(Boolean)
+                      .slice(0, 2)
+                      .map((line, i) => (
+                        <p
+                          key={i}
+                          className="text-[9px] font-bold uppercase text-slate-700 truncate"
+                        >
+                          {line}
+                        </p>
+                      ))}
+                    <p className="text-xs font-extrabold uppercase text-slate-900 truncate">
+                      {institutionInfo?.name || institutionName || 'NAMA MADRASAH / SEKOLAH'}
+                    </p>
+                    {(institutionInfo?.nsm || institutionInfo?.npsn) && (
+                      <p className="text-[9px] font-semibold text-slate-700 truncate">
+                        {[
+                          institutionInfo?.nsm ? `NSM: ${institutionInfo.nsm}` : null,
+                          institutionInfo?.npsn ? `NPSN: ${institutionInfo.npsn}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' • ')}
+                      </p>
+                    )}
+                    {institutionInfo?.address && (
+                      <p className="text-[8.5px] text-slate-500 truncate">
+                        {institutionInfo.address}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Preview 2: KOP Mini Kartu Pemilih */}
+              <div className="rounded-xl border border-slate-300 bg-white p-3.5 space-y-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  KOP Mini Kartu Pemilih (Hingga 2 Logo)
+                </p>
+                {(() => {
+                  const hasSecondary = Boolean(config.PDF_SECONDARY_LOGO_URL.trim());
+                  const layout = config.PDF_CARD_LOGO_LAYOUT;
+                  const instNode = (
+                    <EvotingInstitutionLogo
+                      logoUrl={institutionInfo?.logoUrl}
+                      institutionName={institutionInfo?.name || institutionName || 'Madrasah'}
+                      shortName={institutionInfo?.shortName}
+                      sizeClass="w-8 h-8"
+                      roundedClass="rounded-md"
+                      fallbackVariant="initials"
+                    />
+                  );
+                  const secNode = hasSecondary ? (
+                    <div className="w-8 h-8 rounded-md border border-slate-200 bg-white p-0.5 flex items-center justify-center overflow-hidden shrink-0">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={resolveEvotingImageSrc(config.PDF_SECONDARY_LOGO_URL)}
+                        alt="Logo Kedua"
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  ) : null;
+
+                  const leftLogo =
+                    layout === 'sec_left_inst_right' && secNode ? secNode : instNode;
+                  const rightLogo =
+                    layout === 'inst_left_only'
+                      ? null
+                      : layout === 'sec_left_inst_right'
+                        ? secNode
+                          ? instNode
+                          : null
+                        : secNode;
+
+                  return (
+                    <div className="rounded-lg border border-slate-400 p-2 bg-slate-50/40">
+                      <div className="flex items-center gap-2 pb-1.5 border-b border-slate-800">
+                        {leftLogo}
+                        <div className="flex-1 text-center min-w-0">
+                          <p className="text-[9.5px] font-extrabold uppercase text-slate-900 truncate">
+                            KARTU PEMILIH eVOTING
+                          </p>
+                          <p className="text-[8.5px] font-medium text-slate-600 truncate">
+                            {institutionInfo?.name || institutionName || 'NAMA MADRASAH'}
+                          </p>
+                        </div>
+                        {rightLogo}
+                      </div>
+                      <p className="text-[8.5px] text-slate-400 text-center pt-1.5">
+                        Nama Pemilih • Kelas • ID • Kotak PIN & QR Code
+                      </p>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
           </div>
         </div>
 
