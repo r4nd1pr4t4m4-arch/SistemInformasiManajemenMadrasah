@@ -1,45 +1,30 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Check, CheckCircle2, Clock, Copy, Printer } from 'lucide-react';
+import { Check, CheckCircle2, Clock, Copy, Download, Loader2, Printer } from 'lucide-react';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
 import { getPathwayLabel } from '@/lib/ppdb/pathways';
+import {
+  classifyRegistrationStatus,
+  formatRegistrationDate,
+  formatTargetGradeLabel,
+  resolveTargetGrade,
+  type RegistrationCardData,
+  type RegistrationStatusTone,
+} from '@/lib/ppdb/registration-card-utils';
+import { downloadRegistrationPdf, printRegistrationPdf } from '@/lib/ppdb/registration-pdf';
 
-export interface RegistrationCardData {
-  registrationNumber: string;
-  fullName: string;
-  nisn?: string | null;
-  pathway: string;
-  previousSchool?: string | null;
-  parentName?: string | null;
-  parentPhone?: string | null;
-  status: string;
-  createdAt?: string | null;
-  notes?: string | null;
-  documents?: { label: string; verified?: boolean }[];
-}
+export type { RegistrationCardData };
+
+const STATUS_BADGE_CLASSES: Record<RegistrationStatusTone, string> = {
+  approved: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+  rejected: 'bg-rose-100 text-rose-800 border-rose-200',
+  waitlist: 'bg-sky-100 text-sky-800 border-sky-200',
+  pending: 'bg-amber-100 text-amber-800 border-amber-200',
+};
 
 function getStatusBadgeClass(status: string): string {
-  const normalized = status.toUpperCase();
-  if (normalized.includes('DITERIMA') || normalized.includes('LULUS') || normalized.includes('TERVERIFIKASI')) {
-    return 'bg-emerald-100 text-emerald-800 border-emerald-200';
-  }
-  if (normalized.includes('DITOLAK') || normalized.includes('GUGUR')) {
-    return 'bg-rose-100 text-rose-800 border-rose-200';
-  }
-  if (normalized.includes('CADANGAN')) {
-    return 'bg-sky-100 text-sky-800 border-sky-200';
-  }
-  return 'bg-amber-100 text-amber-800 border-amber-200';
-}
-
-function formatSafeRegistrationDate(dateStr?: string | null): string {
-  if (!dateStr) return 'Terdaftar Hari Ini';
-  const parsed = new Date(dateStr);
-  if (Number.isNaN(parsed.getTime())) return 'Terdaftar Hari Ini';
-  return parsed.toLocaleDateString('id-ID', {
-    dateStyle: 'long',
-  });
+  return STATUS_BADGE_CLASSES[classifyRegistrationStatus(status)];
 }
 
 async function copyTextSafely(text: string): Promise<boolean> {
@@ -71,6 +56,8 @@ async function copyTextSafely(text: string): Promise<boolean> {
 export function PpdbRegistrationCard({ data }: { data: RegistrationCardData }) {
   const school = useInstitutionSettings();
   const [copied, setCopied] = useState(false);
+  const [pdfAction, setPdfAction] = useState<'download' | 'print' | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -81,7 +68,9 @@ export function PpdbRegistrationCard({ data }: { data: RegistrationCardData }) {
     };
   }, []);
 
-  const formattedDate = formatSafeRegistrationDate(data.createdAt);
+  const formattedDate = formatRegistrationDate(data.createdAt);
+  const isMutasi = data.pathway.toUpperCase() === 'MUTASI';
+  const targetGrade = resolveTargetGrade(data);
 
   async function handleCopyCode() {
     const ok = await copyTextSafely(data.registrationNumber);
@@ -94,6 +83,33 @@ export function PpdbRegistrationCard({ data }: { data: RegistrationCardData }) {
       setCopied(false);
       copyTimerRef.current = null;
     }, 2000);
+  }
+
+  async function handleDownloadPdf() {
+    if (pdfAction) return;
+    setPdfError(null);
+    setPdfAction('download');
+    try {
+      await downloadRegistrationPdf(data, school);
+    } catch {
+      setPdfError('Gagal membuat file PDF resmi. Silakan coba kembali.');
+    } finally {
+      setPdfAction(null);
+    }
+  }
+
+  async function handlePrintPdf() {
+    if (pdfAction) return;
+    setPdfError(null);
+    setPdfAction('print');
+    try {
+      await printRegistrationPdf(data, school);
+    } catch {
+      setPdfError('Gagal membuka cetak PDF. Menggunakan cetak halaman browser sebagai cadangan.');
+      window.print();
+    } finally {
+      setPdfAction(null);
+    }
   }
 
   return (
@@ -114,7 +130,7 @@ export function PpdbRegistrationCard({ data }: { data: RegistrationCardData }) {
             )}
             <div className="min-w-0">
               <p className="text-[11px] uppercase tracking-widest text-emerald-200 font-semibold">
-                Kartu Bukti Pendaftaran Resmi
+                {isMutasi ? 'Bukti Pengajuan Mutasi Masuk Resmi' : 'Kartu Bukti Pendaftaran Resmi'}
               </p>
               <h3 className="text-base sm:text-lg font-bold mt-0.5 [overflow-wrap:anywhere]">
                 {school.name || 'Lembaga Pendidikan'}
@@ -169,6 +185,14 @@ export function PpdbRegistrationCard({ data }: { data: RegistrationCardData }) {
                   {data.previousSchool || '-'}
                 </p>
               </div>
+              {targetGrade && (
+                <div>
+                  <span className="text-slate-500">Kelas / Tingkat Tujuan:</span>
+                  <p className="font-bold text-emerald-700">
+                    {formatTargetGradeLabel(targetGrade)}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2.5 min-w-0">
@@ -195,6 +219,12 @@ export function PpdbRegistrationCard({ data }: { data: RegistrationCardData }) {
                 <span className="text-slate-500">Tanggal Pendaftaran:</span>
                 <p className="font-semibold text-slate-800">{formattedDate}</p>
               </div>
+              {data.periodName && (
+                <div className="min-w-0">
+                  <span className="text-slate-500">Periode / Tahun Ajaran:</span>
+                  <p className="font-semibold text-slate-800 break-words">{data.periodName}</p>
+                </div>
+              )}
             </div>
           </div>
 
@@ -237,18 +267,48 @@ export function PpdbRegistrationCard({ data }: { data: RegistrationCardData }) {
             </div>
           )}
 
+          {pdfError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs print:hidden"
+            >
+              {pdfError}
+            </div>
+          )}
+
           <div className="pt-3 border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-[11px] text-slate-500">
             <span className="leading-relaxed">
               Simpan kartu bukti ini sebagai syarat verifikasi berkas &amp; daftar ulang di{' '}
               {school.short_name || school.name || 'sekolah/madrasah'}.
             </span>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="print:hidden w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl text-xs font-semibold transition shrink-0"
-            >
-              <Printer className="w-3.5 h-3.5" /> Cetak / Simpan PDF
-            </button>
+            <div className="print:hidden flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={pdfAction !== null}
+                className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-500 text-white px-4 py-2.5 rounded-xl text-xs font-semibold transition shadow-xs"
+              >
+                {pdfAction === 'download' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{pdfAction === 'download' ? 'Menyiapkan PDF...' : 'Unduh PDF Resmi'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePrintPdf}
+                disabled={pdfAction !== null}
+                className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-500 text-white px-3.5 py-2.5 rounded-xl text-xs font-semibold transition"
+              >
+                {pdfAction === 'print' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Printer className="w-3.5 h-3.5" />
+                )}
+                <span>{pdfAction === 'print' ? 'Menyiapkan...' : 'Cetak'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

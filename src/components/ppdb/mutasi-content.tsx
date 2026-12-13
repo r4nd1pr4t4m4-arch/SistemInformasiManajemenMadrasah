@@ -43,6 +43,7 @@ export function MutasiContent() {
   const [finalGradeModalOpen, setFinalGradeModalOpen] = useState(false);
   const [submittedCard, setSubmittedCard] = useState<RegistrationCardData | null>(null);
   const [checkCode, setCheckCode] = useState('');
+  const [autoLookupCode, setAutoLookupCode] = useState<string | null>(null);
 
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
@@ -51,7 +52,20 @@ export function MutasiContent() {
 
   useEffect(() => {
     isMountedRef.current = true;
+    let cancelled = false;
+    if (typeof window !== 'undefined') {
+      const codeParam = new URLSearchParams(window.location.search).get('code')?.trim().toUpperCase();
+      if (codeParam) {
+        queueMicrotask(() => {
+          if (cancelled) return;
+          setCheckCode(codeParam);
+          setAutoLookupCode(codeParam);
+          setActiveTab('cek');
+        });
+      }
+    }
     return () => {
+      cancelled = true;
       isMountedRef.current = false;
     };
   }, []);
@@ -321,6 +335,8 @@ export function MutasiContent() {
         parentPhone: form.parentPhone,
         status: data.registration?.status || 'MENUNGGU_VERIFIKASI',
         createdAt: data.registration?.created_at || new Date().toISOString(),
+        periodName: data.registration?.period_name || activePeriod?.name || null,
+        targetGrade: form.targetGrade,
         notes: `Kelas Tujuan: ${form.targetGrade} | Alasan: ${finalReason}`,
         documents: Object.values(docFiles).map((d) => ({ label: d.label, verified: false })),
       });
@@ -430,7 +446,12 @@ export function MutasiContent() {
           </div>
         ) : (
           <div id="panel-mutasi-cek" role="tabpanel" aria-labelledby="tab-mutasi-cek">
-            <MutasiStatusSection checkCode={checkCode} onCheckCodeChange={setCheckCode} />
+            <MutasiStatusSection
+              checkCode={checkCode}
+              autoLookupCode={autoLookupCode}
+              onAutoLookupHandled={() => setAutoLookupCode(null)}
+              onCheckCodeChange={setCheckCode}
+            />
           </div>
         )}
       </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import type { FormEvent } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2, RotateCcw, Search } from 'lucide-react';
 import { PpdbRegistrationCard, RegistrationCardData } from '@/components/ppdb/registration-card';
 import { mapRegistrationRecordToCard } from '../ppdb/types';
@@ -9,24 +9,24 @@ import { INPUT_CLASS } from './types';
 
 interface MutasiStatusSectionProps {
   checkCode: string;
+  autoLookupCode?: string | null;
+  onAutoLookupHandled?: () => void;
   onCheckCodeChange: (code: string) => void;
 }
 
-export function MutasiStatusSection({ checkCode, onCheckCodeChange }: MutasiStatusSectionProps) {
+export function MutasiStatusSection({
+  checkCode,
+  autoLookupCode,
+  onAutoLookupHandled,
+  onCheckCodeChange,
+}: MutasiStatusSectionProps) {
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [checkCard, setCheckCard] = useState<RegistrationCardData | null>(null);
   const checkAbortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    return () => {
-      checkAbortRef.current?.abort();
-    };
-  }, []);
-
-  async function handleCheckStatus(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const normalizedCode = checkCode.trim().toUpperCase();
+  const runLookup = useCallback(async (rawCode: string) => {
+    const normalizedCode = rawCode.trim().toUpperCase();
     if (!normalizedCode) {
       checkAbortRef.current?.abort();
       setCheckError('Masukkan nomor pendaftaran mutasi Anda terlebih dahulu.');
@@ -69,6 +69,30 @@ export function MutasiStatusSection({ checkCode, onCheckCodeChange }: MutasiStat
         setChecking(false);
       }
     }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      checkAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!autoLookupCode) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      onAutoLookupHandled?.();
+      void runLookup(autoLookupCode);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [autoLookupCode, onAutoLookupHandled, runLookup]);
+
+  async function handleCheckStatus(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    await runLookup(checkCode);
   }
 
   return (

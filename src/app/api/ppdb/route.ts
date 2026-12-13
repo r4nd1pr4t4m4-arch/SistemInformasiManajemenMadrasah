@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { DEFAULT_PATHWAY_QUOTAS } from '@/lib/ppdb/pathways';
+import { extractTargetGradeFromNotes } from '@/lib/ppdb/registration-card-utils';
 import {
   loadPpdbPathwayDocuments,
   syncPpdbPeriodsBySchedule,
@@ -172,7 +173,7 @@ export async function GET(request: NextRequest) {
   const { data, error } = await supabase
     .from('ppdb_registrations')
     .select(
-      'registration_number, full_name, nisn, pathway, previous_school, parent_name, parent_phone, status, admin_notes, created_at, ppdb_documents(document_type, file_name, is_verified)'
+      'period_id, registration_number, full_name, nisn, pathway, previous_school, parent_name, parent_phone, status, admin_notes, created_at, ppdb_documents(document_type, file_name, is_verified)'
     )
     .eq('registration_number', code)
     .maybeSingle();
@@ -188,8 +189,27 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  let periodName: string | null = null;
+  if (data.period_id) {
+    const { data: periodRow } = await supabase
+      .from('ppdb_periods')
+      .select('name')
+      .eq('id', data.period_id)
+      .maybeSingle();
+    periodName = periodRow?.name ?? null;
+  }
+
+  const targetGrade =
+    data.pathway === 'MUTASI' ? extractTargetGradeFromNotes(data.admin_notes) : null;
+
   return NextResponse.json(
-    { registration: data },
+    {
+      registration: {
+        ...data,
+        period_name: periodName,
+        target_grade: targetGrade,
+      },
+    },
     { headers: { 'Cache-Control': 'private, no-store' } }
   );
 }
@@ -343,6 +363,8 @@ export async function POST(request: NextRequest) {
         parent_phone: parsed.data.parentPhone,
         status: 'MENUNGGU_VERIFIKASI',
         admin_notes: extraMutationNote,
+        period_name: activePeriod?.name ?? null,
+        target_grade: isMutasi ? parsed.data.targetGrade.trim() || null : null,
         created_at: new Date().toISOString(),
         documents: parsed.data.documents.map((d) => ({
           label: d.fileName,

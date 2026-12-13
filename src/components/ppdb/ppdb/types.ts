@@ -3,7 +3,10 @@ import type {
   PathwayDocRequirement,
   PathwayQuotas,
 } from '@/lib/ppdb/pathways';
-import type { RegistrationCardData } from '@/components/ppdb/registration-card';
+import {
+  extractTargetGradeFromNotes,
+  type RegistrationCardData,
+} from '@/lib/ppdb/registration-card-utils';
 
 export type PpdbTab = 'daftar' | 'cek';
 
@@ -221,6 +224,8 @@ export interface RegistrationApiRecord {
   status: RegistrationCardData['status'];
   created_at: string;
   admin_notes?: string | null;
+  period_name?: string | null;
+  target_grade?: string | null;
   ppdb_documents?: Array<{
     document_type: string;
     file_name: string | null;
@@ -240,6 +245,10 @@ export function mapRegistrationRecordToCard(reg: RegistrationApiRecord): Registr
     status: reg.status,
     createdAt: reg.created_at,
     notes: reg.admin_notes,
+    periodName: reg.period_name ?? null,
+    targetGrade:
+      reg.target_grade ??
+      (reg.pathway === 'MUTASI' ? extractTargetGradeFromNotes(reg.admin_notes) : null),
     documents: (reg.ppdb_documents || []).map((d) => ({
       label: d.file_name || d.document_type,
       verified: d.is_verified,

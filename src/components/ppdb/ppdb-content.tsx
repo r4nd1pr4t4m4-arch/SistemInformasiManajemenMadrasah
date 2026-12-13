@@ -69,11 +69,70 @@ export function PpdbContent() {
   const checkAbortRef = useRef<AbortController | null>(null);
   const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
 
+  const runStatusLookup = useCallback(async (rawCode: string) => {
+    const normalizedCode = rawCode.trim().toUpperCase();
+    if (!normalizedCode) {
+      checkAbortRef.current?.abort();
+      setCheckError('Masukkan nomor pendaftaran PPDB Anda terlebih dahulu.');
+      setCheckCard(null);
+      return;
+    }
+
+    checkAbortRef.current?.abort();
+    const controller = new AbortController();
+    checkAbortRef.current = controller;
+
+    setChecking(true);
+    setCheckError(null);
+    setCheckCard(null);
+
+    try {
+      const res = await fetch(`/api/ppdb?code=${encodeURIComponent(normalizedCode)}`, {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
+      if (!res.ok || !data.registration) {
+        setCheckError(
+          data.error ||
+            (res.status === 429
+              ? 'Terlalu banyak permintaan cek status. Silakan tunggu sebentar lalu coba lagi.'
+              : 'Nomor pendaftaran tidak ditemukan.')
+        );
+      } else {
+        setCheckCard(mapRegistrationRecordToCard(data.registration));
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      if (!controller.signal.aborted) {
+        setCheckError('Gagal terhubung ke server. Periksa koneksi internet Anda.');
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setChecking(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
+    let cancelled = false;
+    if (typeof window !== 'undefined') {
+      const codeParam = new URLSearchParams(window.location.search).get('code')?.trim().toUpperCase();
+      if (codeParam) {
+        queueMicrotask(() => {
+          if (cancelled) return;
+          setCheckCode(codeParam);
+          setActiveTab('cek');
+          void runStatusLookup(codeParam);
+        });
+      }
+    }
     return () => {
+      cancelled = true;
       checkAbortRef.current?.abort();
     };
-  }, []);
+  }, [runStatusLookup]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -247,8 +306,9 @@ export function PpdbContent() {
           parentName: trimmed.parentName,
           parentPhone: form.parentPhone,
           status: 'MENUNGGU_VERIFIKASI',
-          createdAt: new Date().toISOString(),
-          documents: uploadedDocs.map((d) => ({ label: d.fileName })),
+          createdAt: data.registration?.created_at || new Date().toISOString(),
+          periodName: data.registration?.period_name || activePeriod?.name || null,
+          documents: uploadedDocs.map((d) => ({ label: d.fileName, verified: false })),
         });
         if (data.registrationNumber) {
           setCheckCode(data.registrationNumber);
@@ -264,49 +324,7 @@ export function PpdbContent() {
 
   async function handleCheckStatus(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const normalizedCode = checkCode.trim().toUpperCase();
-    if (!normalizedCode) {
-      checkAbortRef.current?.abort();
-      setCheckError('Masukkan nomor pendaftaran PPDB Anda terlebih dahulu.');
-      setCheckCard(null);
-      return;
-    }
-
-    checkAbortRef.current?.abort();
-    const controller = new AbortController();
-    checkAbortRef.current = controller;
-
-    setChecking(true);
-    setCheckError(null);
-    setCheckCard(null);
-
-    try {
-      const res = await fetch(`/api/ppdb?code=${encodeURIComponent(normalizedCode)}`, {
-        signal: controller.signal,
-        cache: 'no-store',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (controller.signal.aborted) return;
-      if (!res.ok || !data.registration) {
-        setCheckError(
-          data.error ||
-            (res.status === 429
-              ? 'Terlalu banyak permintaan cek status. Silakan tunggu sebentar lalu coba lagi.'
-              : 'Nomor pendaftaran tidak ditemukan.')
-        );
-      } else {
-        setCheckCard(mapRegistrationRecordToCard(data.registration));
-      }
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      if (!controller.signal.aborted) {
-        setCheckError('Gagal terhubung ke server. Periksa koneksi internet Anda.');
-      }
-    } finally {
-      if (!controller.signal.aborted) {
-        setChecking(false);
-      }
-    }
+    await runStatusLookup(checkCode);
   }
 
   return (
