@@ -62,6 +62,161 @@ export function extractClozeBlanksFromOptions(
     .filter((x): x is { id: string; label: string } => Boolean(x));
 }
 
+const CLOZE_MARKER_GLOBAL_REGEX = /\{\{\s*([1-9]\d*)\s*\}\}/g;
+const CLOZE_MARKER_TEST_REGEX = /\{\{\s*[1-9]\d*\s*\}\}/;
+const LATEX_PROTECTED_REGEX =
+  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?:\\.|[^$\\])+\$)/g;
+const HTML_SKIP_TAG_OPEN_REGEX = /^<(math|annotation|code|pre|script|style)(?:\s|>|\/)/i;
+const HTML_SKIP_TAG_CLOSE_REGEX = /^<\/(math|annotation|code|pre|script|style)\s*>/i;
+
+export type ClozeHtmlSegment =
+  | { type: 'html'; content: string }
+  | { type: 'marker'; num: number; raw: string };
+
+/**
+ * Memecah HTML yang sudah disanitasi menjadi segmen HTML dan penanda Cloze `{{n}}`,
+ * dengan melewati tag/atribut HTML serta isi `<math>`, `<annotation>`, `<code>`, `<pre>`,
+ * `<script>`, dan `<style>` agar rumus KaTeX/MathML (mis. `\frac{{1}}{{2}}`) tidak rusak.
+ */
+export function splitClozeHtmlSegments(html: string): ClozeHtmlSegment[] {
+  if (!html) return [];
+  if (!CLOZE_MARKER_TEST_REGEX.test(html)) {
+    return [{ type: 'html', content: html }];
+  }
+
+  const tokens = html.split(/(<[^>]+>)/g);
+  const segments: ClozeHtmlSegment[] = [];
+  let htmlBuffer = '';
+  let skipDepth = 0;
+
+  const flushBuffer = () => {
+    if (htmlBuffer) {
+      segments.push({ type: 'html', content: htmlBuffer });
+      htmlBuffer = '';
+    }
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token) continue;
+
+    if (i % 2 === 1) {
+      if (HTML_SKIP_TAG_OPEN_REGEX.test(token) && !/\/>\s*$/.test(token)) {
+        skipDepth += 1;
+      } else if (HTML_SKIP_TAG_CLOSE_REGEX.test(token) && skipDepth > 0) {
+        skipDepth -= 1;
+      }
+      htmlBuffer += token;
+      continue;
+    }
+
+    if (skipDepth > 0 || !CLOZE_MARKER_TEST_REGEX.test(token)) {
+      htmlBuffer += token;
+      continue;
+    }
+
+    const parts = token.split(/(\{\{\s*[1-9]\d*\s*\}\})/g);
+    for (const part of parts) {
+      if (!part) continue;
+      const m = part.match(/^\{\{\s*([1-9]\d*)\s*\}\}$/);
+      if (m) {
+        flushBuffer();
+        segments.push({ type: 'marker', num: Number(m[1]), raw: part });
+      } else {
+        htmlBuffer += part;
+      }
+    }
+  }
+
+  flushBuffer();
+  return segments;
+}
+
+/**
+ * Menentukan apakah penanda rumpang `{{n}}` perlu diberi nomor (`..... (1)`) saat ditampilkan.
+ * Bernomor jika jumlah blank pada `options_json` > 1, atau terdapat lebih dari 1 nomor penanda
+ * `{{n}}` unik pada teks soal (di luar segmen LaTeX).
+ */
+export function shouldNumberClozeMarkers(text: string, optionsJson?: unknown): boolean {
+  if (extractClozeBlanksFromOptions(optionsJson).length > 1) {
+    return true;
+  }
+  const uniqueNumbers = new Set<string>();
+  const chunks = text.split(LATEX_PROTECTED_REGEX);
+  for (let i = 0; i < chunks.length; i += 1) {
+    if (i % 2 === 1 || !chunks[i]) continue;
+    const re = new RegExp(CLOZE_MARKER_GLOBAL_REGEX.source, 'g');
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(chunks[i])) !== null) {
+      uniqueNumbers.add(match[1]);
+      if (uniqueNumbers.size > 1) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Mengubah penanda Cloze Test (`{{1}}`, `{{2}}`, ...) pada teks polos menjadi `.....`
+ * (atau `..... (n)` bila jumlah rumpang > 1), sambil melindungi ekspresi LaTeX (`$...$`, `$$...$$`,
+ * `\(...\)`, `\[...\]`). Hanya aktif untuk soal bertipe `ISIAN_SINGKAT`.
+ */
+export function formatClozePlainTextForDisplay(
+  text: string,
+  questionType?: string | null,
+  optionsJson?: unknown
+): string {
+  if (!text || questionType !== 'ISIAN_SINGKAT' || !CLOZE_MARKER_TEST_REGEX.test(text)) {
+    return text;
+  }
+  const numbered = shouldNumberClozeMarkers(text, optionsJson);
+  const chunks = text.split(LATEX_PROTECTED_REGEX);
+  return chunks
+    .map((chunk, idx) => {
+      if (idx % 2 === 1 || !CLOZE_MARKER_TEST_REGEX.test(chunk)) return chunk;
+      return chunk.replace(CLOZE_MARKER_GLOBAL_REGEX, (_, num: string) =>
+        numbered ? `..... (${num})` : '.....'
+      );
+    })
+    .join('');
+}
+
+/**
+ * Mengubah penanda Cloze Test (`{{1}}`, `{{2}}`, ...) pada HTML yang sudah disanitasi
+ * (`prepareRichTextHtmlForRender`) menjadi elemen visual `.....` / `..... (n)`.
+ * Aman terhadap atribut tag HTML, KaTeX/MathML (`<math>`, `<annotation>`), `<code>`/`<pre>`,
+ * sintaks LaTeX pada tipe soal lain, serta arah teks Arab (RTL).
+ */
+export function formatClozeHtmlForDisplay(
+  renderedHtml: string,
+  questionType?: string | null,
+  optionsJson?: unknown
+): string {
+  if (
+    !renderedHtml ||
+    questionType !== 'ISIAN_SINGKAT' ||
+    !CLOZE_MARKER_TEST_REGEX.test(renderedHtml)
+  ) {
+    return renderedHtml;
+  }
+  const segments = splitClozeHtmlSegments(renderedHtml);
+  const markerNums = new Set<number>();
+  for (const seg of segments) {
+    if (seg.type === 'marker') markerNums.add(seg.num);
+  }
+  if (markerNums.size === 0) return renderedHtml;
+
+  const numbered =
+    extractClozeBlanksFromOptions(optionsJson).length > 1 || markerNums.size > 1;
+
+  return segments
+    .map((seg) => {
+      if (seg.type === 'html') return seg.content;
+      const label = numbered ? `.....&nbsp;(${seg.num})` : '.....';
+      return `<span dir="ltr" class="font-semibold text-slate-600 whitespace-nowrap">${label}</span>`;
+    })
+    .join('');
+}
+
 export const DEFAULT_CBT_TYPE_QUOTAS: CbtTypeQuotas = {
   PG: { enabled: true, max: 40, durationMinutes: 30, optionCount: 5, defaultWeight: 2 },
   PG_KOMPLEKS: { enabled: true, max: 15, durationMinutes: 15, optionCount: 5, defaultWeight: 3 },

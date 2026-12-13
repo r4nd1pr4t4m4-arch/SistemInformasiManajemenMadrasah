@@ -2,6 +2,8 @@
 
 import { Fragment } from 'react';
 import { KeyRound } from 'lucide-react';
+import { splitClozeHtmlSegments } from '@/lib/domain/cbt';
+import { RICH_TEXT_SAFE_CLASSES } from '@/lib/cbt/exam-runner-helpers';
 import { prepareRichTextHtmlForRender, stripHtmlToPlainText } from '@/lib/security/rich-text';
 import { ARABIC_TEXT_CLASS, hasArabicText, isPredominantlyArabic } from '@/lib/text/arabic';
 
@@ -30,13 +32,6 @@ export interface CbtClozeRendererProps {
 }
 
 /**
- * Mengecek apakah teks soal memiliki penanda rumpang inline seperti `{{1}}`, `{{2}}`.
- */
-export function hasInlineClozeMarkers(html: string): boolean {
-  return /\{\{\s*[1-9]\d*\s*\}\}/.test(html);
-}
-
-/**
  * Merender soal Multiple Fill-in-the-Blanks / Cloze Test:
  * - Jika `contentHtml` mengandung penanda `{{1}}`, `{{2}}`, ..., kotak input dirender
  *   langsung inline di dalam kalimat soal.
@@ -60,14 +55,15 @@ export function CbtClozeRenderer({
     proxyExternalMedia: true,
   });
 
-  const parts = safeHtml.split(/(\{\{\s*[1-9]\d*\s*\}\})/g);
-  const inlinePresent = parts.length > 1;
+  const segments = splitClozeHtmlSegments(safeHtml);
+  const placedMarkerNums = new Set<number>();
+  for (const seg of segments) {
+    if (seg.type === 'marker') placedMarkerNums.add(seg.num);
+  }
+  const inlinePresent = placedMarkerNums.size > 0;
   const isArabicStem = isPredominantlyArabic(stripHtmlToPlainText(contentHtml));
 
-  const unplacedBlanks = blanks.filter((b, idx) => {
-    const markerRegex = new RegExp(`\\{\\{\\s*${idx + 1}\\s*\\}\\}`);
-    return !markerRegex.test(safeHtml);
-  });
+  const unplacedBlanks = blanks.filter((_, idx) => !placedMarkerNums.has(idx + 1));
 
   const renderInputBox = (blank: ClozeBlankDef, idx: number, inline: boolean) => {
     const val = values[blank.id] || '';
@@ -116,46 +112,45 @@ export function CbtClozeRenderer({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 min-w-0 max-w-full">
       {/* Teks Soal (dengan kotak isian inline bila memakai penanda {{1}}, {{2}}) */}
       {inlinePresent ? (
         <div
           dir={isArabicStem ? 'rtl' : undefined}
           lang={isArabicStem ? 'ar' : undefined}
-          className={`${fontClass} text-slate-900 leading-loose rich-text-content min-w-0 break-words [overflow-wrap:anywhere] ${
+          className={`${fontClass} text-slate-900 leading-loose rich-text-content ${RICH_TEXT_SAFE_CLASSES} ${
             isArabicStem ? 'arabic-block' : ''
           }`}
         >
-          {parts.map((part, pIdx) => {
-            const match = part.match(/^\{\{\s*([1-9]\d*)\s*\}\}$/);
-            if (match) {
-              const num = Number(match[1]);
-              const blank = blanks[num - 1];
+          {segments.map((seg, pIdx) => {
+            if (seg.type === 'marker') {
+              const blank = blanks[seg.num - 1];
               if (blank) {
-                return <Fragment key={`b-${pIdx}`}>{renderInputBox(blank, num - 1, true)}</Fragment>;
+                return <Fragment key={`b-${pIdx}`}>{renderInputBox(blank, seg.num - 1, true)}</Fragment>;
               }
               return (
                 <span
                   key={`b-${pIdx}`}
-                  className="inline-block mx-1 px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-xs font-mono"
+                  dir="ltr"
+                  className="font-semibold text-slate-600 whitespace-nowrap"
                 >
-                  {part}
+                  .....
                 </span>
               );
             }
-            if (!part) return null;
+            if (!seg.content) return null;
             return (
               <span
                 key={`t-${pIdx}`}
                 className="[&_p]:inline"
-                dangerouslySetInnerHTML={{ __html: part }}
+                dangerouslySetInnerHTML={{ __html: seg.content }}
               />
             );
           })}
         </div>
       ) : (
         <div
-          className={`prose max-w-none ${fontClass} text-slate-900 leading-relaxed rich-text-content min-w-0 break-words [overflow-wrap:anywhere]`}
+          className={`prose max-w-none ${fontClass} text-slate-900 leading-relaxed rich-text-content ${RICH_TEXT_SAFE_CLASSES}`}
           dangerouslySetInnerHTML={{ __html: safeHtml }}
         />
       )}
@@ -192,7 +187,7 @@ export function CbtClozeRenderer({
                 {(kb.acceptedAnswers || []).map((ans, ai) => (
                   <span
                     key={ai}
-                    className="px-2 py-0.5 rounded-md bg-white border border-amber-300 font-semibold"
+                    className="max-w-full px-2 py-0.5 rounded-md bg-white border border-amber-300 font-semibold break-words [overflow-wrap:anywhere]"
                     dangerouslySetInnerHTML={{
                       __html: prepareRichTextHtmlForRender(ans, 'inline'),
                     }}

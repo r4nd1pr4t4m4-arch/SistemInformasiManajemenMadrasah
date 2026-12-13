@@ -121,6 +121,7 @@ export async function GET(request: NextRequest) {
           question_id: q.id,
           question_type: q.question_type,
           content_html: q.content_html,
+          options_json: q.options_json ?? null,
           weight: Number(q.weight) || 1,
           essay_rubric: q.essay_rubric,
           answer_key_json: q.answer_key_json,

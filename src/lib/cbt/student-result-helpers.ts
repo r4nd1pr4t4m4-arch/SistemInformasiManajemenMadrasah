@@ -8,6 +8,7 @@ export interface StudentResultItem {
   question_id: string;
   question_type: CbtQuestionType;
   content_html: string;
+  options_json?: unknown;
   media_url?: string | null;
   weight: number;
   student_answer?: Record<string, unknown> | null;

@@ -16,6 +16,8 @@ import {
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { CBT_QUESTION_TYPE_LABELS } from '@/lib/cbt/types';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { formatClozeHtmlForDisplay } from '@/lib/domain/cbt';
+import { RICH_TEXT_SAFE_CLASSES } from '@/lib/cbt/exam-runner-helpers';
 import { ARABIC_TEXT_CLASS, hasArabicText } from '@/lib/text/arabic';
 import {
   formatStudentAnswerSummary,
@@ -112,7 +114,7 @@ export function GradingDetailModal({
           </button>
         </div>
 
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden min-h-0 space-y-3 flex-1">
           {loading ? (
             <div className="py-12 flex justify-center">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
@@ -140,7 +142,7 @@ export function GradingDetailModal({
               return (
                 <div
                   key={d.question_id}
-                  className="p-3.5 sm:p-4 rounded-xl border border-slate-200 space-y-2.5 bg-white"
+                  className="p-3.5 sm:p-4 rounded-xl border border-slate-200 space-y-2.5 bg-white min-w-0"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="font-bold text-slate-700">
@@ -152,15 +154,19 @@ export function GradingDetailModal({
                   </div>
 
                   <div
-                    className="prose prose-xs max-w-none text-slate-800 break-words"
+                    className={`prose prose-xs max-w-none text-slate-800 rich-text-content ${RICH_TEXT_SAFE_CLASSES}`}
                     dangerouslySetInnerHTML={{
-                      __html: prepareRichTextHtmlForRender(d.content_html, 'block', {
-                        proxyExternalMedia: true,
-                      }),
+                      __html: formatClozeHtmlForDisplay(
+                        prepareRichTextHtmlForRender(d.content_html, 'block', {
+                          proxyExternalMedia: true,
+                        }),
+                        d.question_type,
+                        d.options_json
+                      ),
                     }}
                   />
 
-                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs text-slate-800 break-words">
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs text-slate-800 min-w-0 break-words [overflow-wrap:anywhere]">
                     <strong>Jawaban Siswa:</strong> {formattedAnswer}
                   </div>
 

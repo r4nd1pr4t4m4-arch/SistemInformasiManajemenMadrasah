@@ -3,6 +3,7 @@ import { requireApiRoles, PERMISSIONS } from '@/lib/auth/api-guard';
 import { hasAnyRole } from '@/lib/auth/session';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
+import { formatClozePlainTextForDisplay } from '@/lib/domain/cbt';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import {
   createCbtSupabaseAdminClient,
@@ -186,8 +187,11 @@ export async function GET(request: NextRequest) {
       const difficultyLabel = classifyDifficultyLabel(pIndex);
       const recommendation = classifyItemRecommendation(totalN, dIndex);
       const stemPreview =
-        stripHtmlToPlainText(String(q.content_html || '')).slice(0, 140) ||
-        '(Soal media / tanpa teks)';
+        formatClozePlainTextForDisplay(
+          stripHtmlToPlainText(String(q.content_html || '')),
+          String(q.question_type || ''),
+          q.options_json
+        ).slice(0, 140) || '(Soal media / tanpa teks)';
 
       if (q.question_type === 'PG') {
         const dist: Record<string, number> = {};

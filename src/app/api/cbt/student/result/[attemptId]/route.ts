@@ -177,6 +177,7 @@ export async function GET(
         question_id: q.id,
         question_type: q.question_type,
         content_html: q.content_html,
+        options_json: q.question_type === 'ISIAN_SINGKAT' ? q.options_json ?? null : null,
         media_url: q.media_url,
         weight: q.weight,
         student_answer: canShowReview ? a?.answer_json ?? null : null,

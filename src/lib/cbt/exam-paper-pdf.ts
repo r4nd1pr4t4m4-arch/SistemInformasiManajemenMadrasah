@@ -7,6 +7,10 @@ import {
 } from '@/lib/cbt/types';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
 import {
+  extractClozeBlanksFromOptions,
+  formatClozePlainTextForDisplay,
+} from '@/lib/domain/cbt';
+import {
   drawLogoInBox,
   loadInstitutionLogoForPdf,
   type LoadedPdfLogo,
@@ -427,7 +431,11 @@ export async function generateCbtExamPaperPdf(
 
     for (const { no, q } of sec.items) {
       const stemClean =
-        stripHtmlToPlainText(q.content_html || '') || '(Perhatikan gambar/audio pada soal)';
+        formatClozePlainTextForDisplay(
+          stripHtmlToPlainText(q.content_html || ''),
+          q.question_type,
+          q.options_json
+        ) || '(Perhatikan gambar/audio pada soal)';
       const measuredStemEnd = drawRichLatexBlock(doc, stemClean, marginX + 7, 0, contentW - 7, {
         fontName: 'times',
         fontStyle: 'normal',
@@ -658,10 +666,36 @@ export async function generateCbtExamPaperPdf(
           }
         }
       } else if (q.question_type === 'ISIAN_SINGKAT') {
-        ensureSpace(8);
-        doc.setFontSize(9);
-        doc.text('Jawaban: ............................................................................................................', marginX + 7, y + 1);
-        y += 7;
+        const clozeBlanks = extractClozeBlanksFromOptions(q.options_json);
+        if (clozeBlanks.length > 1) {
+          const colCount = 2;
+          const rowCount = Math.ceil(clozeBlanks.length / colCount);
+          const colW = (contentW - 10) / colCount;
+          ensureSpace(rowCount * 6.5 + 3);
+          doc.setFont('times', 'normal');
+          doc.setFontSize(9);
+          const dotW = Math.max(doc.getTextWidth('.'), 0.4);
+          for (let bi = 0; bi < clozeBlanks.length; bi += 1) {
+            const col = bi % colCount;
+            const row = Math.floor(bi / colCount);
+            const cellX = marginX + 7 + col * (colW + 3);
+            const cellY = y + 1 + row * 6.5;
+            const prefix = `(${bi + 1}) `;
+            const availW = Math.max(colW - 2 - doc.getTextWidth(prefix), 12);
+            const dotCount = Math.max(12, Math.floor(availW / dotW));
+            doc.text(`${prefix}${'.'.repeat(dotCount)}`, cellX, cellY);
+          }
+          y += rowCount * 6.5 + 2;
+        } else {
+          ensureSpace(8);
+          doc.setFontSize(9);
+          doc.text(
+            'Jawaban: ............................................................................................................',
+            marginX + 7,
+            y + 1
+          );
+          y += 7;
+        }
       } else {
         // ESAI
         ensureSpace(18);

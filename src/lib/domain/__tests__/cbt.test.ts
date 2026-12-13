@@ -9,12 +9,16 @@ import {
   computeResumeTrimMs,
   computeUnlockExtensionMs,
   evaluateExamQuotaCompleteness,
+  formatClozeHtmlForDisplay,
+  formatClozePlainTextForDisplay,
   getEarlyActionThresholdSeconds,
   gradeQuestionAnswer,
   isSameScopeParallelExamCopy,
   normalizeCbtTypeQuotas,
   parseBatchQuestionsText,
   shiftSectionStateDeadlines,
+  shouldNumberClozeMarkers,
+  splitClozeHtmlSegments,
   syncSectionStateWithWallClock,
   validateMasterBankImportQuota,
   validatePerTypeDurations,
@@ -3613,4 +3617,116 @@ test('signCbtExamGateToken & verifyCbtExamGateToken round-trip, reject tampering
       process.env.CBT_SESSION_SECRET = prevSecret;
     }
   }
+});
+
+test('formatClozePlainTextForDisplay & formatClozeHtmlForDisplay mengubah {{n}} sesuai jumlah rumpang & tipe soal', () => {
+  // 1 rumpang -> "....." tanpa nomor
+  assert.equal(
+    formatClozePlainTextForDisplay('Ibukota Indonesia adalah {{1}}.', 'ISIAN_SINGKAT', [
+      { id: 'B1', label: 'Isian 1' },
+    ]),
+    'Ibukota Indonesia adalah ......'
+  );
+
+  // > 1 rumpang di teks -> "..... (1)", "..... (2)"
+  assert.equal(
+    formatClozePlainTextForDisplay(
+      'Ibukota Indonesia adalah {{1}} di pulau {{2}}.',
+      'ISIAN_SINGKAT'
+    ),
+    'Ibukota Indonesia adalah ..... (1) di pulau ..... (2).'
+  );
+
+  // Opsi B: hanya 1 penanda {{1}} di teks, tetapi options_json punya 2 blank -> tetap bernomor "..... (1)"
+  assert.equal(
+    shouldNumberClozeMarkers('Teks dengan {{1}} saja', [
+      { id: 'B1', label: 'Isian 1' },
+      { id: 'B2', label: 'Isian 2' },
+    ]),
+    true
+  );
+  assert.equal(
+    formatClozePlainTextForDisplay('Teks dengan {{1}} saja', 'ISIAN_SINGKAT', [
+      { id: 'B1', label: 'Isian 1' },
+      { id: 'B2', label: 'Isian 2' },
+    ]),
+    'Teks dengan ..... (1) saja'
+  );
+
+  // Tipe soal non-ISIAN_SINGKAT (misal PG dengan LaTeX) tidak disentuh
+  assert.equal(
+    formatClozePlainTextForDisplay('Hitung \\frac{{1}}{{2}} + x', 'PG'),
+    'Hitung \\frac{{1}}{{2}} + x'
+  );
+  assert.equal(
+    formatClozeHtmlForDisplay('<p>Hitung {{1}} dan {{2}}</p>', 'ESAI'),
+    '<p>Hitung {{1}} dan {{2}}</p>'
+  );
+
+  // HTML display: span styling + dir="ltr" + non-breaking space + aman terhadap atribut tag HTML
+  const renderedHtml = formatClozeHtmlForDisplay(
+    '<p data-marker="{{1}}">Isi {{1}} lalu {{ 2 }} selesai.</p>',
+    'ISIAN_SINGKAT',
+    [
+      { id: 'B1', label: 'Isian 1' },
+      { id: 'B2', label: 'Isian 2' },
+    ]
+  );
+  assert.match(renderedHtml, /data-marker="\{\{1\}\}"/);
+  assert.match(
+    renderedHtml,
+    /<span dir="ltr" class="font-semibold text-slate-600 whitespace-nowrap">\.\.\.\.\.&nbsp;\(1\)<\/span>/
+  );
+  assert.match(
+    renderedHtml,
+    /<span dir="ltr" class="font-semibold text-slate-600 whitespace-nowrap">\.\.\.\.\.&nbsp;\(2\)<\/span>/
+  );
+
+  // Teks Arab (RTL) + cloze tunggal -> "....." tetap terisolasi dir="ltr"
+  const arabicPrepared = prepareRichTextHtmlForRender(
+    '<p>ذَهَبَ {{1}} إِلَى الْمَدْرَسَةِ</p>',
+    'block'
+  );
+  const arabicFormatted = formatClozeHtmlForDisplay(arabicPrepared, 'ISIAN_SINGKAT', [
+    { id: 'B1', label: 'Isian 1' },
+  ]);
+  assert.match(arabicFormatted, /<p dir="rtl" lang="ar">/);
+  assert.match(
+    arabicFormatted,
+    /<span dir="ltr" class="font-semibold text-slate-600 whitespace-nowrap">\.\.\.\.\.<\/span>/
+  );
+  assert.doesNotMatch(arabicFormatted, /\{\{1\}\}/);
+
+  // ISIAN_SINGKAT yang mengandung LaTeX \frac{{1}}{{2}} (plain text & KaTeX MathML)
+  // tidak merusak rumus dan tidak memicu penomoran palsu
+  assert.equal(
+    formatClozePlainTextForDisplay(
+      'Hasil dari $\\frac{{1}}{{2}} + \\frac{{1}}{{2}}$ adalah {{1}}.',
+      'ISIAN_SINGKAT',
+      [{ id: 'B1', label: 'Isian 1' }]
+    ),
+    'Hasil dari $\\frac{{1}}{{2}} + \\frac{{1}}{{2}}$ adalah ......'
+  );
+
+  const mathClozePrepared = prepareRichTextHtmlForRender(
+    '<p>Nilai $\\frac{{1}}{{2}}$ sama dengan {{1}}.</p>',
+    'block'
+  );
+  const mathClozeFormatted = formatClozeHtmlForDisplay(mathClozePrepared, 'ISIAN_SINGKAT', [
+    { id: 'B1', label: 'Isian 1' },
+  ]);
+  assert.match(mathClozeFormatted, /\\frac\{\{1\}\}\{\{2\}\}/);
+  assert.match(
+    mathClozeFormatted,
+    /<span dir="ltr" class="font-semibold text-slate-600 whitespace-nowrap">\.\.\.\.\.<\/span>/
+  );
+  assert.doesNotMatch(mathClozeFormatted, /\.\.\.\.\.&nbsp;\(1\)/);
+
+  // splitClozeHtmlSegments melewati <code>, <pre>, <math>/<annotation>, dan atribut HTML
+  const segs = splitClozeHtmlSegments(
+    '<p title="{{9}}"><code>{{8}}</code> dan <math><annotation>\\frac{{1}}{{2}}</annotation></math> lalu {{1}}</p>'
+  );
+  const markerSegs = segs.filter((s) => s.type === 'marker');
+  assert.equal(markerSegs.length, 1);
+  assert.equal(markerSegs[0].num, 1);
 });

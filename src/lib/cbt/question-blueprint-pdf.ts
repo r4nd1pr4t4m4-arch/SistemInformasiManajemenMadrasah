@@ -8,6 +8,7 @@ import {
   type CbtQuestionType,
 } from '@/lib/cbt/types';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
+import { formatClozePlainTextForDisplay } from '@/lib/domain/cbt';
 import { loadInstitutionLogoForPdf } from '@/lib/domain/pdf-logo-helper';
 import {
   drawInstitutionalKopPdf,
@@ -119,7 +120,12 @@ function summarizeAnswerKeyClean(q: BlueprintQuestionItem): string {
 }
 
 function formatQuestionBodyForCard(q: BlueprintQuestionItem): string {
-  const stem = stripHtmlToPlainText(q.content_html || '') || '(Soal berbasis media gambar/audio)';
+  const stem =
+    formatClozePlainTextForDisplay(
+      stripHtmlToPlainText(q.content_html || ''),
+      q.question_type,
+      q.options_json
+    ) || '(Soal berbasis media gambar/audio)';
   const stemInline = extractInlineMediaFromHtml(q.content_html);
   const lines: string[] = [stem];
   if (q.audio_url?.trim() || stemInline.hasAudio) {

@@ -19,6 +19,7 @@ import { CBT_QUESTION_TYPE_LABELS } from '@/lib/cbt/types';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { useCbtBodyScrollLock } from '@/lib/cbt/modal-scroll-lock';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { formatClozeHtmlForDisplay } from '@/lib/domain/cbt';
 import { ARABIC_TEXT_CLASS, hasArabicText } from '@/lib/text/arabic';
 import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
 import { isSafeCanvasImageUrl } from '@/lib/cbt/nilai-helpers';
@@ -198,10 +199,14 @@ function ResultItemDetailModalBody({
 
   const stemHtml = useMemo(
     () =>
-      prepareRichTextHtmlForRender(item.content_html, 'block', {
-        proxyExternalMedia: true,
-      }),
-    [item.content_html]
+      formatClozeHtmlForDisplay(
+        prepareRichTextHtmlForRender(item.content_html, 'block', {
+          proxyExternalMedia: true,
+        }),
+        item.question_type,
+        item.options_json
+      ),
+    [item.content_html, item.question_type, item.options_json]
   );
 
   const rubricHtml = useMemo(

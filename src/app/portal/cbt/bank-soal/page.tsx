@@ -45,6 +45,7 @@ import {
   type CbtQuestionType,
 } from '@/lib/cbt/types';
 import {
+  formatClozePlainTextForDisplay,
   normalizeCbtTypeQuotas,
   parseBatchQuestionsText,
   validateQuestionAgainstQuotas,
@@ -3251,8 +3252,12 @@ export default function CbtBankSoalPage() {
                                     {m.usage_count}x
                                   </span>
                                 </div>
-                                <p className="text-slate-800 line-clamp-2 break-words">
-                                  {stripHtmlToPlainText(m.content_html)}
+                                <p className="text-slate-800 line-clamp-2 break-words [overflow-wrap:anywhere]">
+                                  {formatClozePlainTextForDisplay(
+                                    stripHtmlToPlainText(m.content_html),
+                                    m.question_type,
+                                    m.options_json
+                                  )}
                                 </p>
                                 {m.kd_tp && (
                                   <p className="text-[10px] text-slate-500 truncate">
@@ -3452,8 +3457,12 @@ export default function CbtBankSoalPage() {
                                 </span>
                               )}
                             </div>
-                            <p className="text-xs text-slate-800 line-clamp-2 break-words">
-                              {stripHtmlToPlainText(q.content_html)}
+                            <p className="text-xs text-slate-800 line-clamp-2 break-words [overflow-wrap:anywhere]">
+                              {formatClozePlainTextForDisplay(
+                                stripHtmlToPlainText(q.content_html),
+                                q.question_type,
+                                q.options_json
+                              )}
                             </p>
                             {q.kd_tp && (
                               <p className="text-[10px] text-slate-500 truncate mt-0.5">

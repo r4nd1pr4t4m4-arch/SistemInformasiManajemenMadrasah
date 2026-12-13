@@ -41,6 +41,7 @@ export interface AnswerDetailRow {
   question_id: string;
   question_type: CbtQuestionType;
   content_html: string;
+  options_json?: unknown;
   weight: number;
   essay_rubric: string | null;
   answer_json: Record<string, unknown> | null;

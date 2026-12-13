@@ -25,7 +25,9 @@ import type {
   PgOptionDraft,
 } from '@/lib/cbt/bank-soal-helpers';
 import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
+import { RICH_TEXT_SAFE_CLASSES } from '@/lib/cbt/exam-runner-helpers';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
+import { formatClozeHtmlForDisplay } from '@/lib/domain/cbt';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 function useModalEscape(active: boolean, onClose: () => void, blocked = false) {
@@ -194,7 +196,7 @@ function AnswerKeyPreview({ question }: { question: BankSoalQuestionRow }) {
               >
                 <span className="font-bold">{b.label || `Isian ${idx + 1}`}:</span>
                 <span
-                  className="prose prose-xs max-w-none font-semibold [&_p]:inline [&_p]:m-0 break-words"
+                  className="prose prose-xs max-w-full min-w-0 font-semibold [&_p]:inline [&_p]:m-0 break-words [overflow-wrap:anywhere]"
                   dangerouslySetInnerHTML={{
                     __html: prepareRichTextHtmlForRender(rawSource, 'inline'),
                   }}
@@ -213,7 +215,7 @@ function AnswerKeyPreview({ question }: { question: BankSoalQuestionRow }) {
         : '';
     return rawSource ? (
       <span
-        className="prose prose-xs max-w-none font-semibold text-emerald-950 [&_p]:inline [&_p]:m-0 break-words"
+        className="prose prose-xs max-w-full min-w-0 font-semibold text-emerald-950 [&_p]:inline [&_p]:m-0 break-words [overflow-wrap:anywhere]"
         dangerouslySetInnerHTML={{ __html: prepareRichTextHtmlForRender(rawSource, 'inline') }}
       />
     ) : (
@@ -243,11 +245,15 @@ function QuestionPreviewContent({
   return (
     <div className="space-y-3 min-w-0">
       <div
-        className="prose prose-sm max-w-none text-slate-900 leading-relaxed break-words"
+        className={`prose prose-sm max-w-none text-slate-900 leading-relaxed rich-text-content ${RICH_TEXT_SAFE_CLASSES}`}
         dangerouslySetInnerHTML={{
-          __html: prepareRichTextHtmlForRender(question.content_html, 'block', {
-            proxyExternalMedia: true,
-          }),
+          __html: formatClozeHtmlForDisplay(
+            prepareRichTextHtmlForRender(question.content_html, 'block', {
+              proxyExternalMedia: true,
+            }),
+            question.question_type,
+            question.options_json
+          ),
         }}
       />
 
@@ -482,7 +488,7 @@ export function QuestionPreviewModal({
           </button>
         </div>
 
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4">
+        <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden min-h-0 flex-1 space-y-4">
           {question.kd_tp && (
             <p className="text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
               <strong className="text-slate-800">KD / TP:</strong> {question.kd_tp}
@@ -613,7 +619,7 @@ export function PreviewAllQuestionsModal({
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4">
+        <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden min-h-0 flex-1 space-y-4">
           {questions.map((q, qIdx) => (
             <div
               key={q.id}

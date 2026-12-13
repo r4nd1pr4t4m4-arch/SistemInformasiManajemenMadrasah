@@ -53,6 +53,7 @@ export interface MasterQuestionRow {
   semester: string;
   question_type: CbtQuestionType;
   content_html: string;
+  options_json?: unknown;
   default_weight: number;
   kd_tp?: string | null;
   cognitive_level?: CbtCognitiveLevel | null;
