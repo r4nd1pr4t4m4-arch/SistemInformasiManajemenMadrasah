@@ -16,6 +16,8 @@ import {
   EvotingCandidatePhoto,
   EvotingInstitutionLogo,
 } from '@/components/evoting/evoting-media';
+import { EvotingRichTextContent } from '@/components/evoting/evoting-rich-text';
+import { stripHtmlToPlainText } from '@/lib/security/rich-text';
 
 interface CandidateItem {
   id: string;
@@ -436,18 +438,30 @@ export default function EvotingBoothPage() {
 
       {/* Modal Detail Kandidat */}
       {detailTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDetailTarget(null);
+          }}
+        >
           <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-xl">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="font-bold text-slate-900">
+            <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <h3 className="font-bold text-slate-900 min-w-0 break-words">
                 No. {detailTarget.candidate.order_number} — {detailTarget.candidate.name}
                 {detailTarget.candidate.pair_name ? ` & ${detailTarget.candidate.pair_name}` : ''}
               </h3>
-              <button onClick={() => setDetailTarget(null)} className="p-1 text-slate-400 hover:text-slate-700">
+              <button
+                type="button"
+                onClick={() => setDetailTarget(null)}
+                aria-label="Tutup detail kandidat"
+                className="p-1 text-slate-400 hover:text-slate-700 shrink-0"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-5 overflow-y-auto text-sm text-slate-700 space-y-3">
+            <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden text-sm text-slate-700 space-y-3 min-w-0">
               <EvotingCandidatePhoto
                 isEmptyBox={detailTarget.candidate.is_empty_box}
                 isPair={
@@ -462,17 +476,23 @@ export default function EvotingBoothPage() {
                 roundedClass="rounded-xl border border-slate-200"
               />
               <div>
-                <p className="font-semibold text-slate-900">Visi</p>
-                <p className="whitespace-pre-line">{detailTarget.candidate.vision || '-'}</p>
+                <p className="font-semibold text-slate-900 mb-1">Visi</p>
+                <EvotingRichTextContent html={detailTarget.candidate.vision} emptyText="-" />
               </div>
               <div>
-                <p className="font-semibold text-slate-900">Misi</p>
-                <p className="whitespace-pre-line">{detailTarget.candidate.mission || '-'}</p>
+                <p className="font-semibold text-slate-900 mb-1">Misi</p>
+                <EvotingRichTextContent html={detailTarget.candidate.mission} emptyText="-" />
               </div>
               <div>
-                <p className="font-semibold text-slate-900">Program</p>
-                <p className="whitespace-pre-line">{detailTarget.candidate.programs || '-'}</p>
+                <p className="font-semibold text-slate-900 mb-1">Program Kerja</p>
+                <EvotingRichTextContent html={detailTarget.candidate.programs} emptyText="-" />
               </div>
+              {stripHtmlToPlainText(detailTarget.candidate.additional_info) && (
+                <div>
+                  <p className="font-semibold text-slate-900 mb-1">Informasi Tambahan</p>
+                  <EvotingRichTextContent html={detailTarget.candidate.additional_info} emptyText="-" />
+                </div>
+              )}
             </div>
             {!detailTarget.hasVoted && (
               <div className="px-5 py-3 border-t border-slate-200 flex justify-end">
@@ -496,8 +516,12 @@ export default function EvotingBoothPage() {
 
       {/* Modal Konfirmasi Pilihan */}
       {confirmTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 shadow-xl">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden p-5 sm:p-6 space-y-4 shadow-xl">
             <h3 className="text-lg font-bold text-slate-900">Konfirmasi Pilihan Anda</h3>
             <p className="text-sm text-slate-600">
               Anda akan memberikan suara pada <b>{confirmTarget.electionTitle}</b> untuk:

@@ -739,7 +739,7 @@ export default function PortalEvotingSettingsPage() {
             </p>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {/* Preview 1: KOP Daftar PIN & Berita Acara */}
-              <div className="rounded-xl border border-slate-300 bg-white p-3.5 space-y-2">
+              <div className="rounded-xl border border-slate-300 bg-white p-3.5 space-y-2 min-w-0 max-w-full overflow-hidden">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   KOP Daftar PIN & Berita Acara (1 Logo Instansi)
                 </p>
@@ -788,7 +788,7 @@ export default function PortalEvotingSettingsPage() {
               </div>
 
               {/* Preview 2: KOP Mini Kartu Pemilih */}
-              <div className="rounded-xl border border-slate-300 bg-white p-3.5 space-y-2">
+              <div className="rounded-xl border border-slate-300 bg-white p-3.5 space-y-2 min-w-0 max-w-full overflow-hidden">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   KOP Mini Kartu Pemilih (Hingga 2 Logo)
                 </p>

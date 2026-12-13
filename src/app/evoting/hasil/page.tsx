@@ -201,8 +201,8 @@ function PublicResultsContent() {
 
             {/* Banner Pemenang / Seri */}
             {summary.winner && (
-              <div className="bg-gradient-to-r from-amber-50 to-yellow-50 border border-amber-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center gap-4">
-                <div className="w-28 sm:w-32 shrink-0">
+              <div className="bg-gradient-to-r from-amber-50 to-yellow-50 border border-amber-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-4 overflow-hidden">
+                <div className="w-full max-w-[140px] sm:w-32 shrink-0">
                   <EvotingCandidatePhoto
                     isEmptyBox={summary.winner.isEmptyBox}
                     isPair={!summary.winner.isEmptyBox && Boolean(summary.winner.pairName)}
@@ -249,8 +249,8 @@ function PublicResultsContent() {
                 const pct = usePoints ? c.pointPercentage : c.votePercentage;
                 const barColor = BAR_COLORS[idx % BAR_COLORS.length];
                 return (
-                  <div key={c.candidateId} className="flex items-center gap-3">
-                    <div className="w-16 sm:w-20 shrink-0">
+                  <div key={c.candidateId} className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                    <div className="w-14 sm:w-20 shrink-0">
                       <EvotingCandidatePhoto
                         isEmptyBox={c.isEmptyBox}
                         isPair={!c.isEmptyBox && Boolean(c.pairName)}

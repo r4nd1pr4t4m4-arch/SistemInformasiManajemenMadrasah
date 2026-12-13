@@ -310,3 +310,48 @@ test('generateVoterCardsPdfBuffer produces valid PDFs for pin_list and cards mod
   });
   assert.equal(cardsBuf.subarray(0, 5).toString('ascii'), '%PDF-');
 });
+
+test('eVoting candidate rich text sanitization preserves Tiptap formatting and strips XSS', async () => {
+  const { sanitizeRichTextHtml, stripHtmlToPlainText } = await import('@/lib/security/rich-text');
+
+  const dirty =
+    '<h3>Program Unggulan</h3>' +
+    '<p style="text-align: justify">Mewujudkan <strong>madrasah</strong> <em>unggul</em> <u>berprestasi</u> ' +
+    '<span style="color: #1d4ed8">biru</span> <mark data-color="#fef08a" style="background-color: #fef08a">penting</mark></p>' +
+    '<ol><li>Pertama</li><li>Kedua</li></ol>' +
+    '<ul><li>Poin A</li></ul>' +
+    '<blockquote><p>Bersama membangun</p></blockquote>' +
+    '<script>alert(1)</script><img src="x" onerror="alert(2)" />';
+
+  const clean = sanitizeRichTextHtml(dirty, 'block');
+  assert.ok(clean.includes('<h3>Program Unggulan</h3>'));
+  assert.ok(clean.includes('text-align: justify'));
+  assert.ok(clean.includes('<strong>madrasah</strong>'));
+  assert.ok(clean.includes('<em>unggul</em>'));
+  assert.ok(clean.includes('<u>berprestasi</u>'));
+  assert.ok(clean.includes('<ol><li>Pertama</li><li>Kedua</li></ol>'));
+  assert.ok(clean.includes('<ul><li>Poin A</li></ul>'));
+  assert.ok(clean.includes('<blockquote><p>Bersama membangun</p></blockquote>'));
+  assert.ok(!clean.includes('<script'));
+  assert.ok(!clean.includes('onerror'));
+
+  assert.equal(sanitizeRichTextHtml('<p></p><p><br></p>', 'block'), '');
+  assert.equal(
+    stripHtmlToPlainText('<p><strong>Visi</strong> <em>Utama</em></p>'),
+    'Visi Utama'
+  );
+
+  const {
+    safeCandidatePhotoUrlSchema,
+    sanitizeCandidateRichField,
+  } = await import('@/lib/evoting/candidate-sanitize');
+  assert.equal(
+    safeCandidatePhotoUrlSchema.safeParse('/api/public/media?key=evoting-candidates%2Fa.jpg').success,
+    true
+  );
+  assert.equal(safeCandidatePhotoUrlSchema.safeParse('https://example.com/a.jpg').success, true);
+  assert.equal(safeCandidatePhotoUrlSchema.safeParse('http://insecure.example/a.jpg').success, false);
+  assert.equal(safeCandidatePhotoUrlSchema.safeParse('//evil.example/a.jpg').success, false);
+  assert.equal(safeCandidatePhotoUrlSchema.safeParse('javascript:alert(1)').success, false);
+  assert.equal(sanitizeCandidateRichField('<p>  </p>'), '');
+});

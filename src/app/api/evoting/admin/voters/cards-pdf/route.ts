@@ -14,10 +14,12 @@ import { generateVoterCardsPdfBuffer } from '@/lib/evoting/voter-cards-pdf';
 import { buildEvotingPdfFilename, loadServerPdfImage } from '@/lib/evoting/pdf-image-helper';
 import { logEvotingActivity } from '@/lib/evoting/audit';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
 const cardsPdfSchema = z.object({
   electionId: z.string().uuid(),
   mode: z.enum(['cards', 'pin_list']).optional().default('cards'),
-  classes: z.array(z.string()).optional().default([]),
+  classes: z.array(z.string().trim().max(80)).max(100).optional().default([]),
   statusFilter: z.enum(['all', 'voted', 'not_voted']).optional(),
   onlyNotVoted: z.boolean().optional().default(false),
   search: z.string().trim().max(120).optional().default(''),
@@ -30,7 +32,10 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const parsed = cardsPdfSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Parameter cetak PDF pemilih tidak valid.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Parameter cetak PDF pemilih tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const { electionId, mode, classes, onlyNotVoted, search } = parsed.data;
@@ -41,7 +46,7 @@ export async function POST(req: NextRequest) {
   if (!role || (!canManageElection(role) && role !== 'panitia')) {
     return NextResponse.json(
       { error: 'Anda tidak memiliki izin mencetak Kartu/Daftar PIN Pemilih.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -50,7 +55,7 @@ export async function POST(req: NextRequest) {
     if (!gate.unlocked) {
       return NextResponse.json(
         { error: 'Verifikasi PIN Akses Panitia diperlukan untuk mencetak kartu pemilih.' },
-        { status: 423 }
+        { status: 423, headers: NO_STORE_HEADERS }
       );
     }
   }
@@ -75,7 +80,7 @@ export async function POST(req: NextRequest) {
       .eq('is_active', true)
       .order('name', { ascending: true }),
     db
-      .from('evoting_committee')
+      .from('evoting_committee_assignments')
       .select('user_name_snapshot')
       .eq('election_id', electionId)
       .eq('role', 'ketua_panitia')
@@ -88,7 +93,10 @@ export async function POST(req: NextRequest) {
   ]);
 
   if (error || !election) {
-    return NextResponse.json({ error: error?.message || 'Pemilihan tidak ditemukan.' }, { status: 404 });
+    return NextResponse.json(
+      { error: error?.message || 'Pemilihan tidak ditemukan.' },
+      { status: 404, headers: NO_STORE_HEADERS }
+    );
   }
 
   const searchLower = search.trim().toLowerCase();
@@ -106,7 +114,7 @@ export async function POST(req: NextRequest) {
   if (filtered.length === 0) {
     return NextResponse.json(
       { error: 'Tidak ada data pemilih yang sesuai filter untuk dicetak.' },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -188,7 +196,8 @@ export async function POST(req: NextRequest) {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="${fileName}"`,
-      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store, private',
     },
   });
 }

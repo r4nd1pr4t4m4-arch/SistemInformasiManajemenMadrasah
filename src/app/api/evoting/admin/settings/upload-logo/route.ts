@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireEvotingApiAccess } from '@/lib/evoting/access';
+import { logEvotingActivity } from '@/lib/evoting/audit';
 import { isR2Configured, uploadBufferToR2 } from '@/lib/storage/r2';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
@@ -95,6 +96,14 @@ export async function POST(req: NextRequest) {
     });
 
     const logoUrl = `/api/public/media?key=${encodeURIComponent(uploaded.objectKey)}`;
+    await logEvotingActivity({
+      action: 'SECONDARY_LOGO_UPLOADED',
+      actorId: ctx.session.userId,
+      actorType: 'admin',
+      actorName: ctx.session.fullName || '',
+      detail: { objectKey: uploaded.objectKey },
+    });
+
     return NextResponse.json(
       {
         logoUrl,

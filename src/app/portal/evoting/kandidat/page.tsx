@@ -21,6 +21,8 @@ import {
   EvotingCandidatePhoto,
   resolveEvotingImageSrc,
 } from '@/components/evoting/evoting-media';
+import { EvotingRichTextEditor } from '@/components/evoting/evoting-rich-text';
+import { stripHtmlToPlainText } from '@/lib/security/rich-text';
 
 interface ElectionOption {
   id: string;
@@ -787,9 +789,14 @@ export default function PortalEvotingCandidatesPage() {
                     {isPairMode && c.pair_class_name ? ` / ${c.pair_class_name}` : ''}
                   </p>
                 )}
-                {c.vision && (
-                  <p className="text-xs text-slate-600 mt-2 line-clamp-2 break-words">{c.vision}</p>
-                )}
+                {(() => {
+                  const visionPlain = stripHtmlToPlainText(c.vision);
+                  return visionPlain ? (
+                    <p className="text-xs text-slate-600 mt-2 line-clamp-2 break-words">
+                      {visionPlain}
+                    </p>
+                  ) : null;
+                })()}
                 <div className="mt-auto pt-4 flex items-center justify-end gap-2">
                   {canManage ? (
                     <>
@@ -831,7 +838,7 @@ export default function PortalEvotingCandidatesPage() {
             if (e.target === e.currentTarget) closeFormModal();
           }}
         >
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-2xl w-full max-h-[90dvh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-3xl w-full max-h-[90dvh] flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
               <h3
                 id="candidate-form-modal-title"
@@ -851,7 +858,7 @@ export default function PortalEvotingCandidatesPage() {
             </div>
 
             <form onSubmit={handleSave} className="flex flex-col min-h-0 flex-1">
-              <div className="p-5 overflow-y-auto space-y-4 text-sm">
+              <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden space-y-4 text-sm min-w-0">
                 {errorMsg && (
                   <div
                     role="alert"
@@ -1069,44 +1076,79 @@ export default function PortalEvotingCandidatesPage() {
                   </div>
                 )}
 
-                <div>
-                  <label htmlFor="cand-vision" className="block font-semibold text-slate-700 mb-1">
-                    Visi
-                  </label>
-                  <textarea
-                    id="cand-vision"
-                    rows={2}
-                    maxLength={2000}
-                    value={form.vision}
-                    onChange={(e) => setForm({ ...form, vision: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="cand-mission" className="block font-semibold text-slate-700 mb-1">
-                    Misi
-                  </label>
-                  <textarea
-                    id="cand-mission"
-                    rows={3}
-                    maxLength={4000}
-                    value={form.mission}
-                    onChange={(e) => setForm({ ...form, mission: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="cand-programs" className="block font-semibold text-slate-700 mb-1">
-                    Program Kerja
-                  </label>
-                  <textarea
-                    id="cand-programs"
-                    rows={2}
-                    maxLength={4000}
-                    value={form.programs}
-                    onChange={(e) => setForm({ ...form, programs: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
+                <div className="space-y-4 pt-1 border-t border-slate-100">
+                  <div>
+                    <label
+                      htmlFor="cand-vision"
+                      className="block font-semibold text-slate-700 mb-1.5"
+                    >
+                      Visi
+                    </label>
+                    <EvotingRichTextEditor
+                      key={`vision-${editing?.id || 'new'}`}
+                      id="cand-vision"
+                      ariaLabel="Visi kandidat"
+                      placeholder="Tulis visi kandidat atau pasangan calon..."
+                      minHeightClass="min-h-[88px]"
+                      disabled={saving}
+                      value={form.vision}
+                      onChange={(html) => setForm((prev) => ({ ...prev, vision: html }))}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="cand-mission"
+                      className="block font-semibold text-slate-700 mb-1.5"
+                    >
+                      Misi
+                    </label>
+                    <EvotingRichTextEditor
+                      key={`mission-${editing?.id || 'new'}`}
+                      id="cand-mission"
+                      ariaLabel="Misi kandidat"
+                      placeholder="Tulis poin-poin misi (gunakan Numbering / Bullet agar rapi)..."
+                      minHeightClass="min-h-[116px]"
+                      disabled={saving}
+                      value={form.mission}
+                      onChange={(html) => setForm((prev) => ({ ...prev, mission: html }))}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="cand-programs"
+                      className="block font-semibold text-slate-700 mb-1.5"
+                    >
+                      Program Kerja
+                    </label>
+                    <EvotingRichTextEditor
+                      key={`programs-${editing?.id || 'new'}`}
+                      id="cand-programs"
+                      ariaLabel="Program kerja kandidat"
+                      placeholder="Tulis program kerja unggulan kandidat..."
+                      minHeightClass="min-h-[116px]"
+                      disabled={saving}
+                      value={form.programs}
+                      onChange={(html) => setForm((prev) => ({ ...prev, programs: html }))}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="cand-additional-info"
+                      className="block font-semibold text-slate-700 mb-1.5"
+                    >
+                      Informasi Tambahan (Opsional)
+                    </label>
+                    <EvotingRichTextEditor
+                      key={`additional-${editing?.id || 'new'}`}
+                      id="cand-additional-info"
+                      ariaLabel="Informasi tambahan kandidat"
+                      placeholder="Prestasi, pengalaman organisasi, slogan, atau catatan tambahan..."
+                      minHeightClass="min-h-[88px]"
+                      disabled={saving}
+                      value={form.additionalInfo}
+                      onChange={(html) => setForm((prev) => ({ ...prev, additionalInfo: html }))}
+                    />
+                  </div>
                 </div>
 
                 <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer pt-1">

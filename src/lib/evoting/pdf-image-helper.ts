@@ -150,13 +150,17 @@ function isSafeExternalHttpsUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
+      !host ||
       host === 'localhost' ||
+      host === '0.0.0.0' ||
       host === '127.0.0.1' ||
       host === '::1' ||
       host.endsWith('.local') ||
-      /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.)/.test(host)
+      host.endsWith('.internal') ||
+      /^(10\.|127\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|0\.)/.test(host) ||
+      /^(fc|fd|fe80:|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/i.test(host)
     ) {
       return false;
     }
@@ -201,8 +205,15 @@ export async function loadServerPdfImage(
 
   if (isSafeExternalHttpsUrl(trimmed)) {
     try {
-      const res = await fetch(trimmed, { signal: AbortSignal.timeout(5000) });
+      const res = await fetch(trimmed, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
       if (!res.ok) return null;
+      const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (contentType && contentType !== 'image/png' && contentType !== 'image/jpeg' && contentType !== 'image/jpg') {
+        return null;
+      }
       const arr = await res.arrayBuffer();
       if (arr.byteLength === 0 || arr.byteLength > 5 * 1024 * 1024) return null;
       return bufferToLoadedPdfImage(Buffer.from(arr));

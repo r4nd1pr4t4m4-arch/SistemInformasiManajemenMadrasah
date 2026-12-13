@@ -9,46 +9,31 @@ import {
 import { logEvotingActivity } from '@/lib/evoting/audit';
 import { isValidEvotingUuid } from '@/lib/evoting/crypto';
 import { deleteR2Object, isR2Configured } from '@/lib/storage/r2';
+import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
+import {
+  isOwnedCandidateR2Key,
+  safeCandidatePhotoUrlSchema,
+  safeCandidateR2KeySchema,
+  sanitizeCandidateRichField,
+} from '@/lib/evoting/candidate-sanitize';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
-
-const safePhotoUrlSchema = z
-  .string()
-  .trim()
-  .max(2048)
-  .refine(
-    (v) => v === '' || v.startsWith('https://') || v.startsWith('http://') || v.startsWith('/'),
-    'URL foto tidak valid'
-  );
-
-const safeR2KeySchema = z
-  .string()
-  .trim()
-  .max(512)
-  .refine(
-    (v) => v === '' || (v.startsWith('evoting-candidates/') && !v.includes('..')),
-    'Key penyimpanan foto tidak valid'
-  );
-
-function isOwnedCandidateR2Key(key: string): boolean {
-  return key.startsWith('evoting-candidates/') && !key.includes('..');
-}
 
 const updateCandidateSchema = z.object({
   orderNumber: z.number().int().min(1).max(99).optional(),
   isEmptyBox: z.boolean().optional(),
   name: z.string().trim().min(2).max(120).optional(),
-  photoUrl: safePhotoUrlSchema.optional(),
-  photoR2Key: safeR2KeySchema.optional(),
+  photoUrl: safeCandidatePhotoUrlSchema.optional(),
+  photoR2Key: safeCandidateR2KeySchema.optional(),
   className: z.string().trim().max(60).optional(),
   pairName: z.string().trim().max(120).optional(),
-  pairPhotoUrl: safePhotoUrlSchema.optional(),
-  pairPhotoR2Key: safeR2KeySchema.optional(),
+  pairPhotoUrl: safeCandidatePhotoUrlSchema.optional(),
+  pairPhotoR2Key: safeCandidateR2KeySchema.optional(),
   pairClassName: z.string().trim().max(60).optional(),
-  vision: z.string().trim().max(2000).optional(),
-  mission: z.string().trim().max(4000).optional(),
-  programs: z.string().trim().max(4000).optional(),
-  additionalInfo: z.string().trim().max(2000).optional(),
+  vision: z.string().trim().max(8000).optional(),
+  mission: z.string().trim().max(15000).optional(),
+  programs: z.string().trim().max(15000).optional(),
+  additionalInfo: z.string().trim().max(8000).optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -114,10 +99,12 @@ export async function PATCH(
     if (d.pairPhotoR2Key !== undefined) updatePayload.pair_photo_r2_key = d.pairPhotoR2Key;
     if (d.pairClassName !== undefined) updatePayload.pair_class_name = d.pairClassName;
   }
-  if (d.vision !== undefined) updatePayload.vision = d.vision;
-  if (d.mission !== undefined) updatePayload.mission = d.mission;
-  if (d.programs !== undefined) updatePayload.programs = d.programs;
-  if (d.additionalInfo !== undefined) updatePayload.additional_info = d.additionalInfo;
+  if (d.vision !== undefined) updatePayload.vision = sanitizeCandidateRichField(d.vision);
+  if (d.mission !== undefined) updatePayload.mission = sanitizeCandidateRichField(d.mission);
+  if (d.programs !== undefined) updatePayload.programs = sanitizeCandidateRichField(d.programs);
+  if (d.additionalInfo !== undefined) {
+    updatePayload.additional_info = sanitizeCandidateRichField(d.additionalInfo);
+  }
   if (d.isActive !== undefined) updatePayload.is_active = d.isActive;
 
   const { data: updated, error } = await db
@@ -171,7 +158,13 @@ export async function PATCH(
     detail: { candidateId: id, name: updated.name },
   });
 
-  return NextResponse.json({ candidate: updated }, { headers: NO_STORE_HEADERS });
+  const normalizedUpdated = {
+    ...updated,
+    photo_url: toPublicMediaProxyUrl(updated.photo_url),
+    pair_photo_url: toPublicMediaProxyUrl(updated.pair_photo_url),
+  };
+
+  return NextResponse.json({ candidate: normalizedUpdated }, { headers: NO_STORE_HEADERS });
 }
 
 export async function DELETE(

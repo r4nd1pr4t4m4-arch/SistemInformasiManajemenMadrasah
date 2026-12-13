@@ -17,11 +17,9 @@ export interface BapSignerInfo {
 
 export async function generateBapPdfBuffer(params: {
   summary: EvotingElectionResultSummary;
-  institution?: EvotingInstitutionInfo;
+  institution: EvotingInstitutionInfo;
   institutionLogo?: LoadedServerPdfImage | null;
   kopTopLines?: string;
-  institutionName?: string;
-  institutionAddress?: string;
   letterNumber: string;
   verificationCode: string;
   verificationUrl: string;
@@ -29,31 +27,14 @@ export async function generateBapPdfBuffer(params: {
 }): Promise<Buffer> {
   const {
     summary,
-    institution,
+    institution: resolvedInstitution,
     institutionLogo = null,
     kopTopLines = '',
-    institutionName,
-    institutionAddress,
     letterNumber,
     verificationCode,
     verificationUrl,
     signers,
   } = params;
-
-  const resolvedInstitution: EvotingInstitutionInfo = institution ?? {
-    name: institutionName || 'Madrasah',
-    shortName: '',
-    logoUrl: null,
-    address: institutionAddress || '',
-    phone: '',
-    email: '',
-    websiteUrl: '',
-    nsm: '',
-    npsn: '',
-    headmasterName: signers.headmasterName || '',
-    headmasterNip: signers.headmasterNip || '',
-    headTitleLabel: 'Kepala Madrasah',
-  };
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();

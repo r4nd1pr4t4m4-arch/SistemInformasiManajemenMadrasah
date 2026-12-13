@@ -4,6 +4,9 @@ import { createEvotingSupabaseAdminClient, resolveEvotingDbError } from '@/lib/s
 import { requireEvotingApiAccess } from '@/lib/evoting/access';
 import { getEvotingGlobalConfig, getEvotingInstitutionInfo } from '@/lib/evoting/config';
 import { logEvotingActivity } from '@/lib/evoting/audit';
+import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
+import { deleteR2Object, isR2Configured } from '@/lib/storage/r2';
+import { extractR2KeyFromPdfImageUrl } from '@/lib/evoting/pdf-image-helper';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 
@@ -11,15 +14,13 @@ const safeLogoUrlSchema = z
   .string()
   .trim()
   .max(2048)
-  .refine(
-    (v) =>
-      v === '' ||
-      v.startsWith('https://') ||
-      v.startsWith('http://') ||
-      v.startsWith('/') ||
-      v.startsWith('data:image/'),
-    'URL Logo Kedua tidak valid'
-  );
+  .refine((v) => {
+    if (v === '') return true;
+    if (v.startsWith('/api/public/media') || v.startsWith('/api/cms/logo')) return true;
+    if (v.startsWith('https://')) return true;
+    if (/^data:image\/(png|jpeg|jpg);base64,/i.test(v)) return true;
+    return false;
+  }, 'URL Logo Kedua harus berupa unggahan R2, HTTPS, atau gambar PNG/JPG yang valid.');
 
 const updateSettingsSchema = z.object({
   APP_TITLE: z.string().trim().min(2).max(100).optional(),
@@ -68,7 +69,7 @@ export async function PATCH(req: NextRequest) {
   if (!ctx.canManageGlobal) {
     return NextResponse.json(
       { error: 'Hanya Admin Global yang dapat mengubah Pengaturan Global eVoting.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -77,7 +78,7 @@ export async function PATCH(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || 'Data pengaturan tidak valid.' },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -85,9 +86,12 @@ export async function PATCH(req: NextRequest) {
   if (d.MAINTENANCE_MODE !== undefined && !ctx.canSuperManage) {
     return NextResponse.json(
       { error: 'Hanya Superadmin yang dapat mengubah Mode Maintenance Bilik Suara.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
+
+  const previousConfig =
+    d.PDF_SECONDARY_LOGO_URL !== undefined ? await getEvotingGlobalConfig() : null;
 
   const now = new Date().toISOString();
   const rows: Array<{ key: string; value: string; updated_by: string; updated_at: string }> = [];
@@ -139,9 +143,12 @@ export async function PATCH(req: NextRequest) {
     });
   }
   if (d.PDF_SECONDARY_LOGO_URL !== undefined) {
+    const normalizedSecondaryLogo = d.PDF_SECONDARY_LOGO_URL
+      ? toPublicMediaProxyUrl(d.PDF_SECONDARY_LOGO_URL)
+      : '';
     rows.push({
       key: 'PDF_SECONDARY_LOGO_URL',
-      value: d.PDF_SECONDARY_LOGO_URL,
+      value: normalizedSecondaryLogo,
       updated_by: ctx.session.userId,
       updated_at: now,
     });
@@ -164,6 +171,17 @@ export async function PATCH(req: NextRequest) {
         { error: diag.message },
         { status: diag.status, headers: NO_STORE_HEADERS }
       );
+    }
+
+    // Bersihkan file logo kedua lama di R2 bila diganti atau dihapus
+    if (previousConfig && d.PDF_SECONDARY_LOGO_URL !== undefined && isR2Configured()) {
+      const oldKey = extractR2KeyFromPdfImageUrl(previousConfig.PDF_SECONDARY_LOGO_URL);
+      const newKey = extractR2KeyFromPdfImageUrl(
+        d.PDF_SECONDARY_LOGO_URL ? toPublicMediaProxyUrl(d.PDF_SECONDARY_LOGO_URL) : ''
+      );
+      if (oldKey && oldKey.startsWith('evoting-logos/') && oldKey !== newKey) {
+        await deleteR2Object(oldKey).catch(() => null);
+      }
     }
 
     await logEvotingActivity({

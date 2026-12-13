@@ -13,6 +13,8 @@ import { generateBapPdfBuffer } from '@/lib/evoting/bap-pdf';
 import { buildEvotingPdfFilename, loadServerPdfImage } from '@/lib/evoting/pdf-image-helper';
 import { logEvotingActivity } from '@/lib/evoting/audit';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
 const bapPdfSchema = z.object({
   electionId: z.string().uuid(),
   letterNumber: z.string().trim().max(120).optional().default(''),
@@ -29,7 +31,10 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const parsed = bapPdfSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Parameter cetak Berita Acara PDF tidak valid.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Parameter cetak Berita Acara PDF tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const d = parsed.data;
@@ -37,7 +42,7 @@ export async function POST(req: NextRequest) {
   if (!canViewResultsVotes(role)) {
     return NextResponse.json(
       { error: 'Anda tidak memiliki izin mencetak Berita Acara Hasil Pemilihan.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -49,7 +54,10 @@ export async function POST(req: NextRequest) {
   ]);
 
   if (!summary) {
-    return NextResponse.json({ error: 'Pemilihan tidak ditemukan.' }, { status: 404 });
+    return NextResponse.json(
+      { error: 'Pemilihan tidak ditemukan.' },
+      { status: 404, headers: NO_STORE_HEADERS }
+    );
   }
 
   const verificationCode = generateVerificationCode();
@@ -146,6 +154,7 @@ export async function POST(req: NextRequest) {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="${fileName}"`,
+      'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store, private',
     },
   });

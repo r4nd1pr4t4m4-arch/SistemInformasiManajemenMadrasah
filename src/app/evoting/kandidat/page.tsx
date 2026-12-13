@@ -14,6 +14,8 @@ import {
   EvotingCandidatePhoto,
   EvotingInstitutionLogo,
 } from '@/components/evoting/evoting-media';
+import { EvotingRichTextContent } from '@/components/evoting/evoting-rich-text';
+import { stripHtmlToPlainText } from '@/lib/security/rich-text';
 
 interface CandidateItem {
   id: string;
@@ -249,9 +251,12 @@ function PublicCandidatesContent() {
                             {isPair && c.pair_class_name ? ` / ${c.pair_class_name}` : ''}
                           </p>
                         )}
-                        {c.vision && (
-                          <p className="text-sm text-slate-600 mt-3 line-clamp-3">{c.vision}</p>
-                        )}
+                        {(() => {
+                          const visionPlain = stripHtmlToPlainText(c.vision);
+                          return visionPlain ? (
+                            <p className="text-sm text-slate-600 mt-3 line-clamp-3">{visionPlain}</p>
+                          ) : null;
+                        })()}
                         <div className="mt-auto pt-4">
                           <button
                             onClick={() => {
@@ -276,32 +281,42 @@ function PublicCandidatesContent() {
 
       {/* Modal Profil Kandidat 3 Tab */}
       {detailCandidate && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDetailCandidate(null);
+          }}
+        >
           <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-xl">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
+            <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
                 <span className="text-xs font-bold text-blue-600 uppercase">
                   No. Urut {detailCandidate.order_number}
                 </span>
-                <h3 className="text-lg font-bold text-slate-900">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 break-words">
                   {detailCandidate.name}
                   {detailCandidate.pair_name ? ` & ${detailCandidate.pair_name}` : ''}
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setDetailCandidate(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Tutup profil kandidat"
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="flex border-b border-slate-200 px-6 gap-4 text-sm font-semibold">
+            <div className="flex border-b border-slate-200 px-4 sm:px-6 gap-4 text-sm font-semibold overflow-x-auto whitespace-nowrap shrink-0">
               {(['bio', 'visi', 'program'] as const).map((t) => (
                 <button
                   key={t}
+                  type="button"
                   onClick={() => setDetailTab(t)}
-                  className={`py-3 border-b-2 transition ${
+                  className={`py-3 border-b-2 transition shrink-0 ${
                     detailTab === t
                       ? 'border-blue-600 text-blue-600'
                       : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -312,7 +327,7 @@ function PublicCandidatesContent() {
               ))}
             </div>
 
-            <div className="p-6 overflow-y-auto text-sm text-slate-700 space-y-4">
+            <div className="p-4 sm:p-6 overflow-y-auto overflow-x-hidden text-sm text-slate-700 space-y-4 min-w-0">
               <EvotingCandidatePhoto
                 isEmptyBox={detailCandidate.is_empty_box}
                 isPair={
@@ -355,10 +370,10 @@ function PublicCandidatesContent() {
                       )}
                     </>
                   )}
-                  {detailCandidate.additional_info && (
+                  {stripHtmlToPlainText(detailCandidate.additional_info) && (
                     <div>
-                      <p className="font-semibold text-slate-900 mb-1">Informasi Tambahan</p>
-                      <p className="whitespace-pre-line">{detailCandidate.additional_info}</p>
+                      <p className="font-semibold text-slate-900 mb-1.5">Informasi Tambahan</p>
+                      <EvotingRichTextContent html={detailCandidate.additional_info} />
                     </div>
                   )}
                 </div>
@@ -367,20 +382,20 @@ function PublicCandidatesContent() {
               {detailTab === 'visi' && (
                 <div className="space-y-4">
                   <div>
-                    <p className="font-semibold text-slate-900 mb-1">Visi</p>
-                    <p className="whitespace-pre-line">{detailCandidate.vision || 'Belum diisi.'}</p>
+                    <p className="font-semibold text-slate-900 mb-1.5">Visi</p>
+                    <EvotingRichTextContent html={detailCandidate.vision} emptyText="Belum diisi." />
                   </div>
                   <div>
-                    <p className="font-semibold text-slate-900 mb-1">Misi</p>
-                    <p className="whitespace-pre-line">{detailCandidate.mission || 'Belum diisi.'}</p>
+                    <p className="font-semibold text-slate-900 mb-1.5">Misi</p>
+                    <EvotingRichTextContent html={detailCandidate.mission} emptyText="Belum diisi." />
                   </div>
                 </div>
               )}
 
               {detailTab === 'program' && (
                 <div>
-                  <p className="font-semibold text-slate-900 mb-1">Program Kerja Unggulan</p>
-                  <p className="whitespace-pre-line">{detailCandidate.programs || 'Belum diisi.'}</p>
+                  <p className="font-semibold text-slate-900 mb-1.5">Program Kerja Unggulan</p>
+                  <EvotingRichTextContent html={detailCandidate.programs} emptyText="Belum diisi." />
                 </div>
               )}
             </div>

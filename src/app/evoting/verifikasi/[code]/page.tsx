@@ -143,10 +143,10 @@ export default function EvotingBapVerificationPage() {
         </div>
 
         <div className="p-6 space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-sm">
-            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
-              <CheckCircle2 className="w-4 h-4" />
-              Kode: <span className="font-mono">{v.verificationCode}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-sm min-w-0">
+            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800 min-w-0 break-all">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              Kode: <span className="font-mono break-all">{v.verificationCode}</span>
             </span>
             <span className="text-xs text-emerald-700">
               Dicetak: {new Date(v.printedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB
