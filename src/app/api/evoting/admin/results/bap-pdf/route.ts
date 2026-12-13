@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
     institutionName: institution.name,
   };
 
-  await db.from('evoting_bap_verifications').insert({
+  const { error: verifError } = await db.from('evoting_bap_verifications').insert({
     verification_code: verificationCode,
     election_id: d.electionId,
     letter_number: d.letterNumber || '',
@@ -104,6 +104,13 @@ export async function POST(req: NextRequest) {
     printed_by_name: ctx.session.fullName || '',
     snapshot_json: snapshotJson,
   });
+
+  if (verifError) {
+    return NextResponse.json(
+      { error: 'Gagal menyimpan kode verifikasi Berita Acara. Silakan coba lagi.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store, private' } }
+    );
+  }
 
   const buffer = await generateBapPdfBuffer({
     summary,
@@ -124,17 +131,19 @@ export async function POST(req: NextRequest) {
     detail: { verificationCode, letterNumber: d.letterNumber },
   });
 
-  const slug = summary.election.title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .slice(0, 40);
+  const slug =
+    summary.election.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'pemilihan';
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="berita-acara-${slug}.pdf"`,
-      'Cache-Control': 'no-store',
+      'Cache-Control': 'no-store, private',
     },
   });
 }

@@ -15,6 +15,8 @@ const assignCommitteeSchema = z.object({
   role: z.enum(['ketua_panitia', 'panitia', 'viewer']),
 });
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -48,14 +50,17 @@ export async function GET(
       .order('full_name', { ascending: true })
       .limit(20);
 
-    return NextResponse.json({
-      users: (profiles || []).map((p) => ({
-        userId: String(p.id),
-        fullName: String(p.full_name || p.email || 'Tanpa Nama'),
-        email: String(p.email || ''),
-        primaryRole: String(p.primary_role || ''),
-      })),
-    });
+    return NextResponse.json(
+      {
+        users: (profiles || []).map((p) => ({
+          userId: String(p.id),
+          fullName: String(p.full_name || p.email || 'Tanpa Nama'),
+          email: String(p.email || ''),
+          primaryRole: String(p.primary_role || ''),
+        })),
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 
   const { data: assignments, error } = await db
@@ -65,10 +70,13 @@ export async function GET(
     .order('created_at', { ascending: false });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memuat daftar panitia.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
-  return NextResponse.json({ assignments: assignments || [] });
+  return NextResponse.json({ assignments: assignments || [] }, { headers: NO_STORE_HEADERS });
 }
 
 export async function POST(
@@ -113,6 +121,19 @@ export async function POST(
   }
 
   const db = createEvotingSupabaseAdminClient();
+  const { data: electionRow } = await db
+    .from('evoting_elections')
+    .select('id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (!electionRow) {
+    return NextResponse.json(
+      { error: 'Pemilihan tidak ditemukan.' },
+      { status: 404, headers: NO_STORE_HEADERS }
+    );
+  }
+
   const { data, error } = await db
     .from('evoting_committee_assignments')
     .upsert(
@@ -132,7 +153,10 @@ export async function POST(
     .single();
 
   if (error || !data) {
-    return NextResponse.json({ error: error?.message || 'Gagal menyimpan penugasan panitia.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal menyimpan penugasan panitia.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   await logEvotingActivity({
@@ -144,7 +168,7 @@ export async function POST(
     detail: { targetUserId: parsed.data.userId, targetName: userName, role: parsed.data.role },
   });
 
-  return NextResponse.json({ assignment: data }, { status: 201 });
+  return NextResponse.json({ assignment: data }, { status: 201, headers: NO_STORE_HEADERS });
 }
 
 export async function DELETE(
@@ -176,7 +200,10 @@ export async function DELETE(
     .eq('election_id', id);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal mencabut penugasan panitia.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   await logEvotingActivity({
@@ -188,5 +215,5 @@ export async function DELETE(
     detail: { assignmentId },
   });
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
 }

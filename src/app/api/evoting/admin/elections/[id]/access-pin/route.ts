@@ -53,6 +53,16 @@ export async function GET(
   }
 
   const db = createEvotingSupabaseAdminClient();
+  const { data: electionRow } = await db
+    .from('evoting_elections')
+    .select('id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (!electionRow) {
+    return NextResponse.json({ error: 'Pemilihan tidak ditemukan.' }, { status: 404 });
+  }
+
   const { data: existing } = await db
     .from('evoting_access_pins')
     .select('pin_encrypted, expires_at')
@@ -78,10 +88,10 @@ export async function GET(
   try {
     const fresh = await rotateAccessPin(id, ctx.session.userId);
     return NextResponse.json(fresh, { headers: { 'Cache-Control': 'no-store, private' } });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Gagal membuat PIN akses.' },
-      { status: 500 }
+      { error: 'Gagal membuat PIN akses panitia.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store, private' } }
     );
   }
 }
@@ -102,6 +112,17 @@ export async function POST(
     return NextResponse.json({ error: 'Hanya Admin atau Ketua Panitia yang dapat merotasi PIN akses.' }, { status: 403 });
   }
 
+  const db = createEvotingSupabaseAdminClient();
+  const { data: electionRow } = await db
+    .from('evoting_elections')
+    .select('id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (!electionRow) {
+    return NextResponse.json({ error: 'Pemilihan tidak ditemukan.' }, { status: 404 });
+  }
+
   try {
     const fresh = await rotateAccessPin(id, ctx.session.userId);
     await logEvotingActivity({
@@ -112,10 +133,10 @@ export async function POST(
       actorName: ctx.session.fullName || '',
     });
     return NextResponse.json(fresh, { headers: { 'Cache-Control': 'no-store, private' } });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Gagal merotasi PIN akses.' },
-      { status: 500 }
+      { error: 'Gagal merotasi PIN akses panitia.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store, private' } }
     );
   }
 }

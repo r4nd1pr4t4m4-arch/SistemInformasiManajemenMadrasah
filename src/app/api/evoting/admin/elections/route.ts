@@ -25,6 +25,8 @@ const createElectionSchema = z.object({
   classPoints: z.record(z.string(), z.number().int().min(1).max(9999)).optional().default({}),
 });
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
 export async function GET() {
   const { ctx, errorResponse } = await requireEvotingApiAccess();
   if (errorResponse) return errorResponse;
@@ -40,18 +42,24 @@ export async function GET() {
 
   if (scopedIds !== null) {
     if (scopedIds.length === 0) {
-      return NextResponse.json({
-        elections: [],
-        canCreate: ctx.canManageGlobal,
-        canSuperManage: ctx.canSuperManage,
-      });
+      return NextResponse.json(
+        {
+          elections: [],
+          canCreate: ctx.canManageGlobal,
+          canSuperManage: ctx.canSuperManage,
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     }
     query = query.in('id', scopedIds);
   }
 
   const { data: electionsRaw, error } = await query;
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memuat daftar pemilihan.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   const elections = (electionsRaw || []) as EvotingElectionRow[];
@@ -95,11 +103,14 @@ export async function GET() {
     };
   });
 
-  return NextResponse.json({
-    elections: enriched,
-    canCreate: ctx.canManageGlobal,
-    canSuperManage: ctx.canSuperManage,
-  });
+  return NextResponse.json(
+    {
+      elections: enriched,
+      canCreate: ctx.canManageGlobal,
+      canSuperManage: ctx.canSuperManage,
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -152,7 +163,10 @@ export async function POST(req: NextRequest) {
     .single();
 
   if (error || !data) {
-    return NextResponse.json({ error: error?.message || 'Gagal membuat pemilihan.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal membuat pemilihan baru.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   await logEvotingActivity({
@@ -164,5 +178,5 @@ export async function POST(req: NextRequest) {
     detail: { title: d.title, status: d.status, candidateMode: d.candidateMode },
   });
 
-  return NextResponse.json({ election: data }, { status: 201 });
+  return NextResponse.json({ election: data }, { status: 201, headers: NO_STORE_HEADERS });
 }

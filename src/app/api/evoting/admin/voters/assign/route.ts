@@ -42,7 +42,22 @@ export async function GET(req: NextRequest) {
       canManageElection(resolveEffectiveRoleForElection(ctx, eid))
     );
     if (manageable.length === 0) {
-      return NextResponse.json({ error: 'Tidak ada pemilihan dalam wewenang Anda.' }, { status: 403 });
+      return NextResponse.json(
+        { error: 'Tidak ada pemilihan dalam wewenang Anda.' },
+        { status: 403, headers: { 'Cache-Control': 'no-store, private' } }
+      );
+    }
+    elQuery = elQuery.in('id', manageable);
+  } else if (!ctx.canManageGlobal) {
+    // Global viewer (mis. KEPALA_LEMBAGA) hanya boleh assign pada pemilihan di mana ia ditugaskan sbg ketua_panitia
+    const manageable = Object.keys(ctx.assignedRoles).filter((eid) =>
+      canManageElection(resolveEffectiveRoleForElection(ctx, eid))
+    );
+    if (manageable.length === 0) {
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin melakukan assign pemilih.' },
+        { status: 403, headers: { 'Cache-Control': 'no-store, private' } }
+      );
     }
     elQuery = elQuery.in('id', manageable);
   }
@@ -65,21 +80,24 @@ export async function GET(req: NextRequest) {
   const existingElectionIds = new Set(matchedVoters.map((v) => String(v.election_id)));
   const sample = matchedVoters[0];
 
-  return NextResponse.json({
-    voter: {
-      identifier: sample.identifier,
-      identifierType: sample.identifier_type,
-      name: sample.name,
-      className: sample.class_name,
-      sourceElectionId: sample.election_id,
+  return NextResponse.json(
+    {
+      voter: {
+        identifier: sample.identifier,
+        identifierType: sample.identifier_type,
+        name: sample.name,
+        className: sample.class_name,
+        sourceElectionId: sample.election_id,
+      },
+      elections: (elections || []).map((e) => ({
+        id: e.id,
+        title: e.title,
+        status: e.status,
+        alreadyAssigned: existingElectionIds.has(String(e.id)),
+      })),
     },
-    elections: (elections || []).map((e) => ({
-      id: e.id,
-      title: e.title,
-      status: e.status,
-      alreadyAssigned: existingElectionIds.has(String(e.id)),
-    })),
-  });
+    { headers: { 'Cache-Control': 'no-store, private' } }
+  );
 }
 
 export async function POST(req: NextRequest) {

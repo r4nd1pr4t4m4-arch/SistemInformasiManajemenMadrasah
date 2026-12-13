@@ -8,14 +8,15 @@ import {
 import { fetchElectionResultSummary } from '@/lib/evoting/results';
 import { buildResultsXlsxBuffer } from '@/lib/evoting/xlsx-export';
 import { logEvotingActivity } from '@/lib/evoting/audit';
+import { isValidEvotingUuid } from '@/lib/evoting/crypto';
 
 export async function GET(req: NextRequest) {
   const { ctx, errorResponse } = await requireEvotingApiAccess();
   if (errorResponse) return errorResponse;
 
   const electionId = req.nextUrl.searchParams.get('electionId')?.trim() || '';
-  if (!electionId) {
-    return NextResponse.json({ error: 'electionId wajib diisi.' }, { status: 400 });
+  if (!electionId || !isValidEvotingUuid(electionId)) {
+    return NextResponse.json({ error: 'electionId tidak valid.' }, { status: 400 });
   }
 
   const role = resolveEffectiveRoleForElection(ctx, electionId);
@@ -33,10 +34,12 @@ export async function GET(req: NextRequest) {
   }
 
   const buffer = buildResultsXlsxBuffer(summary);
-  const slug = summary.election.title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .slice(0, 40);
+  const slug =
+    summary.election.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'pemilihan';
 
   await logEvotingActivity({
     electionId,
@@ -51,7 +54,7 @@ export async function GET(req: NextRequest) {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename="hasil-evoting-${slug}.xlsx"`,
-      'Cache-Control': 'no-store',
+      'Cache-Control': 'no-store, private',
     },
   });
 }

@@ -6,6 +6,7 @@ import {
 } from '@/lib/evoting/access';
 import {
   EVOTING_PANITIA_GATE_TTL_SECONDS,
+  isValidEvotingUuid,
   verifyEvotingPin,
 } from '@/lib/evoting/crypto';
 import { setPanitiaGateCookie } from '@/lib/evoting/session';
@@ -19,6 +20,9 @@ export async function POST(
   if (errorResponse) return errorResponse;
 
   const { id } = await context.params;
+  if (!isValidEvotingUuid(id)) {
+    return NextResponse.json({ error: 'ID pemilihan tidak valid.' }, { status: 400 });
+  }
   const role = resolveEffectiveRoleForElection(ctx, id);
   if (!role) {
     return NextResponse.json({ error: 'Anda tidak memiliki akses ke pemilihan ini.' }, { status: 403 });
@@ -57,12 +61,15 @@ export async function POST(
   });
 
   const expiresAt = Date.now() + EVOTING_PANITIA_GATE_TTL_SECONDS * 1000;
-  const res = NextResponse.json({
-    ok: true,
-    unlocked: true,
-    expiresAt,
-    ttlSeconds: EVOTING_PANITIA_GATE_TTL_SECONDS,
-  });
+  const res = NextResponse.json(
+    {
+      ok: true,
+      unlocked: true,
+      expiresAt,
+      ttlSeconds: EVOTING_PANITIA_GATE_TTL_SECONDS,
+    },
+    { headers: { 'Cache-Control': 'no-store, private' } }
+  );
 
   return setPanitiaGateCookie(res, {
     userId: ctx.session.userId,

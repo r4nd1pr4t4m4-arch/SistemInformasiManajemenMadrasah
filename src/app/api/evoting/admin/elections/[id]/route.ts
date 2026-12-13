@@ -23,6 +23,8 @@ const updateElectionSchema = z.object({
   classPoints: z.record(z.string(), z.number().int().min(1).max(9999)).optional(),
 });
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
 export async function GET(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -50,11 +52,14 @@ export async function GET(
     return NextResponse.json({ error: 'Pemilihan tidak ditemukan.' }, { status: 404 });
   }
 
-  return NextResponse.json({
-    election,
-    effectiveRole: role,
-    canManage: canManageElection(role),
-  });
+  return NextResponse.json(
+    {
+      election,
+      effectiveRole: role,
+      canManage: canManageElection(role),
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function PATCH(
@@ -125,7 +130,10 @@ export async function PATCH(
     .single();
 
   if (error || !updated) {
-    return NextResponse.json({ error: error?.message || 'Gagal memperbarui pemilihan.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memperbarui pemilihan.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   await logEvotingActivity({
@@ -141,7 +149,7 @@ export async function PATCH(
     },
   });
 
-  return NextResponse.json({ election: updated });
+  return NextResponse.json({ election: updated }, { headers: NO_STORE_HEADERS });
 }
 
 export async function DELETE(
@@ -206,12 +214,24 @@ export async function DELETE(
 
   // Hapus votes lebih dulu (karena FK candidate_id ON DELETE RESTRICT)
   if ((voteCount ?? 0) > 0) {
-    await db.from('evoting_votes').delete().eq('election_id', id);
+    const { error: deleteVotesError } = await db
+      .from('evoting_votes')
+      .delete()
+      .eq('election_id', id);
+    if (deleteVotesError) {
+      return NextResponse.json(
+        { error: 'Gagal menghapus data suara terkait sebelum menghapus pemilihan.' },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
   }
 
   const { error } = await db.from('evoting_elections').delete().eq('id', id);
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal menghapus pemilihan.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   // Bersihkan foto R2 secara best-effort
@@ -232,5 +252,5 @@ export async function DELETE(
     detail: { deletedElectionId: id, title: election.title, deletedVotes: voteCount ?? 0 },
   });
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
 }

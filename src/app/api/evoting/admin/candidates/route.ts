@@ -7,18 +7,39 @@ import {
   resolveEffectiveRoleForElection,
 } from '@/lib/evoting/access';
 import { logEvotingActivity } from '@/lib/evoting/audit';
+import { isValidEvotingUuid } from '@/lib/evoting/crypto';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
+const safePhotoUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (v) => v === '' || v.startsWith('https://') || v.startsWith('http://') || v.startsWith('/'),
+    'URL foto tidak valid'
+  );
+
+const safeR2KeySchema = z
+  .string()
+  .trim()
+  .max(512)
+  .refine(
+    (v) => v === '' || (v.startsWith('evoting-candidates/') && !v.includes('..')),
+    'Key penyimpanan foto tidak valid'
+  );
 
 const createCandidateSchema = z.object({
   electionId: z.string().uuid('electionId tidak valid'),
   orderNumber: z.number().int().min(1).max(99).optional(),
   isEmptyBox: z.boolean().optional().default(false),
   name: z.string().trim().min(2, 'Nama kandidat wajib diisi').max(120),
-  photoUrl: z.string().trim().optional().default(''),
-  photoR2Key: z.string().trim().optional().default(''),
+  photoUrl: safePhotoUrlSchema.optional().default(''),
+  photoR2Key: safeR2KeySchema.optional().default(''),
   className: z.string().trim().max(60).optional().default(''),
   pairName: z.string().trim().max(120).optional().default(''),
-  pairPhotoUrl: z.string().trim().optional().default(''),
-  pairPhotoR2Key: z.string().trim().optional().default(''),
+  pairPhotoUrl: safePhotoUrlSchema.optional().default(''),
+  pairPhotoR2Key: safeR2KeySchema.optional().default(''),
   pairClassName: z.string().trim().max(60).optional().default(''),
   vision: z.string().trim().max(2000).optional().default(''),
   mission: z.string().trim().max(4000).optional().default(''),
@@ -31,14 +52,20 @@ export async function GET(req: NextRequest) {
   const { ctx, errorResponse } = await requireEvotingApiAccess();
   if (errorResponse) return errorResponse;
 
-  const electionId = req.nextUrl.searchParams.get('electionId');
-  if (!electionId) {
-    return NextResponse.json({ error: 'electionId wajib diisi.' }, { status: 400 });
+  const electionId = req.nextUrl.searchParams.get('electionId')?.trim() || '';
+  if (!electionId || !isValidEvotingUuid(electionId)) {
+    return NextResponse.json(
+      { error: 'electionId tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const role = resolveEffectiveRoleForElection(ctx, electionId);
   if (!role) {
-    return NextResponse.json({ error: 'Anda tidak memiliki akses ke pemilihan ini.' }, { status: 403 });
+    return NextResponse.json(
+      { error: 'Anda tidak memiliki akses ke pemilihan ini.' },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
   }
 
   const db = createEvotingSupabaseAdminClient();
@@ -52,14 +79,20 @@ export async function GET(req: NextRequest) {
   ]);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memuat daftar kandidat.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
-  return NextResponse.json({
-    election,
-    candidates: candidates || [],
-    canManage: canManageElection(role),
-  });
+  return NextResponse.json(
+    {
+      election,
+      candidates: candidates || [],
+      canManage: canManageElection(role),
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -82,6 +115,19 @@ export async function POST(req: NextRequest) {
   }
 
   const db = createEvotingSupabaseAdminClient();
+  const { data: electionRow } = await db
+    .from('evoting_elections')
+    .select('id')
+    .eq('id', d.electionId)
+    .maybeSingle();
+
+  if (!electionRow) {
+    return NextResponse.json(
+      { error: 'Pemilihan tidak ditemukan.' },
+      { status: 404, headers: NO_STORE_HEADERS }
+    );
+  }
+
   let orderNumber = d.orderNumber;
   if (!orderNumber) {
     const { data: existing } = await db
@@ -120,10 +166,13 @@ export async function POST(req: NextRequest) {
     if (error?.code === '23505') {
       return NextResponse.json(
         { error: `Nomor urut ${orderNumber} sudah digunakan pada pemilihan ini.` },
-        { status: 409 }
+        { status: 409, headers: NO_STORE_HEADERS }
       );
     }
-    return NextResponse.json({ error: error?.message || 'Gagal menambah kandidat.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal menambah kandidat.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   await logEvotingActivity({
@@ -135,5 +184,5 @@ export async function POST(req: NextRequest) {
     detail: { candidateId: data.id, orderNumber, name: d.name, isEmptyBox: d.isEmptyBox },
   });
 
-  return NextResponse.json({ candidate: data }, { status: 201 });
+  return NextResponse.json({ candidate: data }, { status: 201, headers: NO_STORE_HEADERS });
 }

@@ -1,11 +1,18 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
+  AlertTriangle,
   Box,
+  CheckCircle2,
   Edit3,
   Loader2,
+  LogIn,
   Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
   Trash2,
   Upload,
   User,
@@ -17,7 +24,6 @@ interface ElectionOption {
   id: string;
   title: string;
   candidate_mode: 'pair' | 'single';
-  canManage: boolean;
 }
 
 interface CandidateRow {
@@ -40,99 +46,298 @@ interface CandidateRow {
   is_active: boolean;
 }
 
+const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+const INITIAL_FORM = {
+  orderNumber: '',
+  isEmptyBox: false,
+  name: '',
+  className: '',
+  photoUrl: '',
+  photoR2Key: '',
+  pairName: '',
+  pairClassName: '',
+  pairPhotoUrl: '',
+  pairPhotoR2Key: '',
+  vision: '',
+  mission: '',
+  programs: '',
+  additionalInfo: '',
+  isActive: true,
+};
+
+async function parseJsonSafe<T>(res: Response): Promise<T | null> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+function useModalLifecycle(open: boolean, busy: boolean, onClose: () => void) {
+  useEffect(() => {
+    if (!open) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        onClose();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open, busy, onClose]);
+}
+
+function CandidateGridSkeleton() {
+  return (
+    <div
+      className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 animate-pulse"
+      role="status"
+      aria-label="Memuat daftar kandidat"
+    >
+      {[0, 1, 2].map((idx) => (
+        <div
+          key={idx}
+          className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs"
+        >
+          <div className="h-44 bg-slate-200" />
+          <div className="p-4 space-y-2.5">
+            <div className="h-5 w-44 bg-slate-200 rounded" />
+            <div className="h-3.5 w-28 bg-slate-100 rounded" />
+            <div className="h-8 w-full bg-slate-100 rounded" />
+          </div>
+        </div>
+      ))}
+      <span className="sr-only">Memuat daftar kandidat...</span>
+    </div>
+  );
+}
+
 export default function PortalEvotingCandidatesPage() {
   const [elections, setElections] = useState<ElectionOption[]>([]);
   const [selectedElectionId, setSelectedElectionId] = useState('');
   const [candidates, setCandidates] = useState<CandidateRow[]>([]);
   const [canManage, setCanManage] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loadingElections, setLoadingElections] = useState(true);
+  const [loadingCandidates, setLoadingCandidates] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
 
+  // Modal Tambah / Edit Kandidat
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CandidateRow | null>(null);
   const [uploadingField, setUploadingField] = useState<'main' | 'pair' | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [form, setForm] = useState(INITIAL_FORM);
 
-  const [form, setForm] = useState({
-    orderNumber: '',
-    isEmptyBox: false,
-    name: '',
-    className: '',
-    photoUrl: '',
-    photoR2Key: '',
-    pairName: '',
-    pairClassName: '',
-    pairPhotoUrl: '',
-    pairPhotoR2Key: '',
-    vision: '',
-    mission: '',
-    programs: '',
-    additionalInfo: '',
-    isActive: true,
-  });
+  // Modal Konfirmasi Hapus Kandidat
+  const [deleteTarget, setDeleteTarget] = useState<CandidateRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
-  useEffect(() => {
-    fetch('/api/evoting/admin/elections', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((d) => {
-        const list = (d.elections || []) as ElectionOption[];
-        setElections(list);
-        if (list[0]?.id) setSelectedElectionId(list[0].id);
-        else setLoading(false);
-      });
+  const electionsAbortRef = useRef<AbortController | null>(null);
+  const candidatesAbortRef = useRef<AbortController | null>(null);
+  const candidatesSeqRef = useRef(0);
+  const saveLockRef = useRef(false);
+  const deleteLockRef = useRef(false);
+
+  const handleUnauthorized = useCallback(() => {
+    setModalOpen(false);
+    setEditing(null);
+    setDeleteTarget(null);
+    setElections([]);
+    setCandidates([]);
+    setCanManage(false);
+    setErrorStatus(401);
+    setPageError('Sesi Anda telah berakhir. Silakan login kembali ke Portal SIMMS.');
   }, []);
 
-  const loadCandidates = useCallback(async () => {
-    if (!selectedElectionId) return;
-    setLoading(true);
+  const closeFormModal = useCallback(() => {
+    if (saving || uploadingField) return;
+    setModalOpen(false);
+    setEditing(null);
+    setErrorMsg('');
+  }, [saving, uploadingField]);
+
+  const closeDeleteModal = useCallback(() => {
+    if (deleting) return;
+    setDeleteTarget(null);
+    setDeleteError('');
+  }, [deleting]);
+
+  useModalLifecycle(modalOpen, saving || Boolean(uploadingField), closeFormModal);
+  useModalLifecycle(Boolean(deleteTarget), deleting, closeDeleteModal);
+
+  const loadElections = useCallback(async () => {
+    electionsAbortRef.current?.abort();
+    const controller = new AbortController();
+    electionsAbortRef.current = controller;
+
+    setLoadingElections(true);
+    setPageError('');
+    setErrorStatus(null);
     try {
-      const res = await fetch(`/api/evoting/admin/candidates?electionId=${selectedElectionId}`, {
+      const res = await fetch('/api/evoting/admin/elections', {
         cache: 'no-store',
+        signal: controller.signal,
       });
-      const d = await res.json();
-      if (res.ok) {
-        setCandidates(d.candidates || []);
-        setCanManage(Boolean(d.canManage));
+      const d = await parseJsonSafe<{ elections?: ElectionOption[]; error?: string }>(res);
+      if (!res.ok || !d) {
+        setErrorStatus(res.status);
+        setPageError(
+          d?.error ||
+            (res.status === 401
+              ? 'Sesi Anda telah berakhir. Silakan login kembali ke Portal SIMMS.'
+              : res.status === 403
+                ? 'Anda tidak memiliki izin mengakses halaman Manajemen Kandidat.'
+                : 'Gagal memuat daftar pemilihan.')
+        );
+        return;
       }
+      const list = d.elections || [];
+      setElections(list);
+      setSelectedElectionId((prev) =>
+        prev && list.some((e) => e.id === prev) ? prev : list[0]?.id || ''
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setPageError('Koneksi terganggu saat memuat daftar pemilihan.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoadingElections(false);
+      }
     }
-  }, [selectedElectionId]);
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadCandidates();
+      void loadElections();
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      electionsAbortRef.current?.abort();
+      candidatesAbortRef.current?.abort();
+    };
+  }, [loadElections]);
+
+  const loadCandidates = useCallback(
+    async (isRefresh = false) => {
+      if (!selectedElectionId) {
+        setCandidates([]);
+        setCanManage(false);
+        return;
+      }
+      candidatesAbortRef.current?.abort();
+      const controller = new AbortController();
+      candidatesAbortRef.current = controller;
+      const seq = ++candidatesSeqRef.current;
+
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoadingCandidates(true);
+        setCanManage(false);
+      }
+      setPageError('');
+      setErrorStatus(null);
+
+      try {
+        const res = await fetch(
+          `/api/evoting/admin/candidates?electionId=${encodeURIComponent(selectedElectionId)}`,
+          { cache: 'no-store', signal: controller.signal }
+        );
+        if (seq !== candidatesSeqRef.current) return;
+
+        const d = await parseJsonSafe<{
+          candidates?: CandidateRow[];
+          canManage?: boolean;
+          error?: string;
+        }>(res);
+
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (!res.ok || !d) {
+          setErrorStatus(res.status);
+          setPageError(d?.error || 'Gagal memuat daftar kandidat.');
+          setCandidates([]);
+          setCanManage(false);
+          return;
+        }
+
+        setCandidates(d.candidates || []);
+        setCanManage(Boolean(d.canManage));
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (seq !== candidatesSeqRef.current) return;
+        setPageError('Koneksi terganggu saat memuat daftar kandidat.');
+      } finally {
+        if (seq === candidatesSeqRef.current) {
+          setLoadingCandidates(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [selectedElectionId, handleUnauthorized]
+  );
+
+  useEffect(() => {
+    if (!selectedElectionId) return;
+    const timer = window.setTimeout(() => {
+      void loadCandidates(false);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadCandidates]);
+  }, [selectedElectionId, loadCandidates]);
 
-  const currentElection = elections.find((e) => e.id === selectedElectionId);
+  const currentElection = useMemo(
+    () => elections.find((e) => e.id === selectedElectionId) || null,
+    [elections, selectedElectionId]
+  );
   const isPairMode = currentElection?.candidate_mode !== 'single';
 
+  const visibleCandidates = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return candidates;
+    return candidates.filter((c) => {
+      return (
+        c.name.toLowerCase().includes(q) ||
+        (c.pair_name || '').toLowerCase().includes(q) ||
+        (c.class_name || '').toLowerCase().includes(q) ||
+        (c.pair_class_name || '').toLowerCase().includes(q) ||
+        String(c.order_number).includes(q)
+      );
+    });
+  }, [candidates, searchQuery]);
+
   function openCreate() {
+    if (!canManage || !selectedElectionId) {
+      setNotice({ type: 'error', text: 'Anda tidak memiliki izin menambah kandidat.' });
+      return;
+    }
     setEditing(null);
     setErrorMsg('');
-    setForm({
-      orderNumber: '',
-      isEmptyBox: false,
-      name: '',
-      className: '',
-      photoUrl: '',
-      photoR2Key: '',
-      pairName: '',
-      pairClassName: '',
-      pairPhotoUrl: '',
-      pairPhotoR2Key: '',
-      vision: '',
-      mission: '',
-      programs: '',
-      additionalInfo: '',
-      isActive: true,
-    });
+    setForm(INITIAL_FORM);
     setModalOpen(true);
   }
 
   function openEdit(c: CandidateRow) {
+    if (!canManage) {
+      setNotice({ type: 'error', text: 'Anda tidak memiliki izin mengubah kandidat.' });
+      return;
+    }
     setEditing(c);
     setErrorMsg('');
     setForm({
@@ -155,8 +360,24 @@ export default function PortalEvotingCandidatesPage() {
     setModalOpen(true);
   }
 
-  async function handleUploadPhoto(target: 'main' | 'pair', file: File | undefined) {
-    if (!file || !selectedElectionId) return;
+  async function handleUploadPhoto(
+    target: 'main' | 'pair',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    // Reset input value agar file yang sama dapat dipilih ulang bila retry
+    e.target.value = '';
+    if (!file || !selectedElectionId || !canManage || uploadingField) return;
+
+    if (!ALLOWED_IMAGE_MIME.has(file.type)) {
+      setErrorMsg('Format foto harus JPG, PNG, atau WebP.');
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
+      setErrorMsg('Ukuran foto maksimal 5 MB.');
+      return;
+    }
+
     setUploadingField(target);
     setErrorMsg('');
     try {
@@ -167,16 +388,22 @@ export default function PortalEvotingCandidatesPage() {
         method: 'POST',
         body: fd,
       });
-      const d = await res.json();
-      if (!res.ok) {
-        setErrorMsg(d.error || 'Upload foto gagal.');
+      const d = await parseJsonSafe<{ photoUrl?: string; photoR2Key?: string; error?: string }>(res);
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok || !d?.photoUrl || !d?.photoR2Key) {
+        setErrorMsg(d?.error || 'Upload foto gagal.');
         return;
       }
       if (target === 'main') {
-        setForm((f) => ({ ...f, photoUrl: d.photoUrl, photoR2Key: d.photoR2Key }));
+        setForm((f) => ({ ...f, photoUrl: d.photoUrl!, photoR2Key: d.photoR2Key! }));
       } else {
-        setForm((f) => ({ ...f, pairPhotoUrl: d.photoUrl, pairPhotoR2Key: d.photoR2Key }));
+        setForm((f) => ({ ...f, pairPhotoUrl: d.photoUrl!, pairPhotoR2Key: d.photoR2Key! }));
       }
+    } catch {
+      setErrorMsg('Koneksi terganggu saat mengunggah foto.');
     } finally {
       setUploadingField(null);
     }
@@ -184,113 +411,358 @@ export default function PortalEvotingCandidatesPage() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (uploadingField) return;
+    if (uploadingField || saveLockRef.current) return;
+    if (!canManage || !selectedElectionId) {
+      setErrorMsg('Anda tidak memiliki izin menyimpan kandidat.');
+      return;
+    }
+
+    const trimmedName = form.name.trim();
+    if (trimmedName.length < 2) {
+      setErrorMsg('Nama kandidat minimal 2 karakter.');
+      return;
+    }
+    if (trimmedName.length > 120) {
+      setErrorMsg('Nama kandidat maksimal 120 karakter.');
+      return;
+    }
+
+    let parsedOrder: number | undefined;
+    if (form.orderNumber.trim() !== '') {
+      const num = Number.parseInt(form.orderNumber, 10);
+      if (!Number.isFinite(num) || num < 1 || num > 99) {
+        setErrorMsg('Nomor urut harus berupa angka antara 1 sampai 99.');
+        return;
+      }
+      parsedOrder = num;
+    }
+
+    saveLockRef.current = true;
     setSaving(true);
     setErrorMsg('');
     try {
       const payload = {
         electionId: selectedElectionId,
-        orderNumber: form.orderNumber ? Number(form.orderNumber) : undefined,
+        orderNumber: parsedOrder,
         isEmptyBox: form.isEmptyBox,
-        name: form.name,
-        className: form.className,
-        photoUrl: form.photoUrl,
-        photoR2Key: form.photoR2Key,
-        pairName: isPairMode ? form.pairName : '',
-        pairClassName: isPairMode ? form.pairClassName : '',
-        pairPhotoUrl: isPairMode ? form.pairPhotoUrl : '',
-        pairPhotoR2Key: isPairMode ? form.pairPhotoR2Key : '',
-        vision: form.vision,
-        mission: form.mission,
-        programs: form.programs,
-        additionalInfo: form.additionalInfo,
+        name: trimmedName,
+        className: form.isEmptyBox ? '' : form.className.trim(),
+        photoUrl: form.isEmptyBox ? '' : form.photoUrl,
+        photoR2Key: form.isEmptyBox ? '' : form.photoR2Key,
+        pairName: !form.isEmptyBox && isPairMode ? form.pairName.trim() : '',
+        pairClassName: !form.isEmptyBox && isPairMode ? form.pairClassName.trim() : '',
+        pairPhotoUrl: !form.isEmptyBox && isPairMode ? form.pairPhotoUrl : '',
+        pairPhotoR2Key: !form.isEmptyBox && isPairMode ? form.pairPhotoR2Key : '',
+        vision: form.vision.trim(),
+        mission: form.mission.trim(),
+        programs: form.programs.trim(),
+        additionalInfo: form.additionalInfo.trim(),
         isActive: form.isActive,
       };
       const url = editing
-        ? `/api/evoting/admin/candidates/${editing.id}`
+        ? `/api/evoting/admin/candidates/${encodeURIComponent(editing.id)}`
         : '/api/evoting/admin/candidates';
       const res = await fetch(url, {
         method: editing ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const d = await res.json();
-      if (!res.ok) {
-        setErrorMsg(d.error || 'Gagal menyimpan kandidat.');
+      const d = await parseJsonSafe<{ error?: string }>(res);
+      if (res.status === 401) {
+        handleUnauthorized();
         return;
       }
+      if (!res.ok) {
+        setErrorMsg(d?.error || 'Gagal menyimpan kandidat.');
+        return;
+      }
+      const wasEditing = Boolean(editing);
       setModalOpen(false);
-      await loadCandidates();
+      setEditing(null);
+      setNotice({
+        type: 'success',
+        text: wasEditing ? 'Perubahan kandidat berhasil disimpan.' : 'Kandidat baru berhasil ditambahkan.',
+      });
+      await loadCandidates(true);
+    } catch {
+      setErrorMsg('Koneksi terganggu saat menyimpan kandidat.');
     } finally {
+      saveLockRef.current = false;
       setSaving(false);
     }
   }
 
-  async function handleDelete(c: CandidateRow) {
-    if (!window.confirm(`Hapus kandidat "${c.name}"?`)) return;
-    const res = await fetch(`/api/evoting/admin/candidates/${c.id}`, { method: 'DELETE' });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      alert(d.error || 'Gagal menghapus kandidat.');
+  function requestDelete(c: CandidateRow) {
+    if (!canManage) {
+      setNotice({ type: 'error', text: 'Anda tidak memiliki izin menghapus kandidat.' });
       return;
     }
-    await loadCandidates();
+    setDeleteTarget(c);
+    setDeleteError('');
   }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget || !canManage || deleteLockRef.current) return;
+    deleteLockRef.current = true;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const res = await fetch(
+        `/api/evoting/admin/candidates/${encodeURIComponent(deleteTarget.id)}`,
+        { method: 'DELETE' }
+      );
+      const d = await parseJsonSafe<{ error?: string }>(res);
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok) {
+        setDeleteError(d?.error || 'Gagal menghapus kandidat.');
+        return;
+      }
+      const deletedName = deleteTarget.name;
+      setDeleteTarget(null);
+      setNotice({ type: 'success', text: `Kandidat "${deletedName}" berhasil dihapus.` });
+      await loadCandidates(true);
+    } catch {
+      setDeleteError('Koneksi terganggu saat menghapus kandidat.');
+    } finally {
+      deleteLockRef.current = false;
+      setDeleting(false);
+    }
+  }
+
+  if (!loadingElections && pageError && elections.length === 0) {
+    const isUnauth = errorStatus === 401;
+    const isForbidden = errorStatus === 403;
+    return (
+      <div className="p-4 sm:p-6 max-w-2xl mx-auto">
+        <div
+          role="alert"
+          className="bg-white border border-red-200 rounded-2xl p-6 shadow-xs space-y-4"
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h2 className="text-base font-bold text-slate-900">
+                {isUnauth
+                  ? 'Sesi Login Berakhir'
+                  : isForbidden
+                    ? 'Akses Dibatasi'
+                    : 'Gagal Memuat Manajemen Kandidat'}
+              </h2>
+              <p className="text-sm text-slate-600 break-words">{pageError}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            {isUnauth ? (
+              <Link
+                href="/login?next=/portal/evoting/kandidat"
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 text-sm font-semibold"
+              >
+                <LogIn className="w-4 h-4" />
+                Login Kembali
+              </Link>
+            ) : isForbidden ? (
+              <Link
+                href="/portal"
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 text-sm font-semibold"
+              >
+                Kembali ke Portal
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loadElections()}
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 text-sm font-semibold"
+              >
+                <RefreshCw className="w-4 h-4" />
+                Coba Lagi
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isLoadingList = loadingElections || loadingCandidates;
 
   return (
     <div className="p-4 sm:p-6 space-y-6 max-w-7xl w-full overflow-x-hidden mx-auto">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
-            <Users className="w-6 h-6 text-blue-600" />
-            Manajemen Kandidat
+      {/* Header */}
+      <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2">
+            <Users className="w-6 h-6 text-blue-600 shrink-0" />
+            <span className="truncate">Manajemen Kandidat</span>
           </h1>
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-slate-500 mt-0.5">
             Kelola paslon, calon tunggal, atau opsi Kotak Kosong beserta foto R2 & visi misi.
           </p>
         </div>
-        {canManage && selectedElectionId && (
-          <button
-            onClick={openCreate}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 text-sm font-semibold"
-          >
-            <Plus className="w-4 h-4" />
-            Tambah Kandidat
-          </button>
-        )}
-      </div>
-
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center gap-3">
-        <label className="text-xs font-bold text-slate-600 uppercase">Pilih Pemilihan:</label>
-        <select
-          value={selectedElectionId}
-          onChange={(e) => setSelectedElectionId(e.target.value)}
-          className="w-full sm:flex-1 sm:min-w-[240px] min-w-0 rounded-xl border border-slate-300 px-3 py-2 text-sm font-medium"
-        >
-          {elections.map((el) => (
-            <option key={el.id} value={el.id}>
-              {el.title} ({el.candidate_mode === 'pair' ? 'Pasangan' : 'Tunggal'})
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {loading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedElectionId && (
+            <button
+              type="button"
+              onClick={() => void loadCandidates(true)}
+              disabled={refreshing || isLoadingList}
+              aria-busy={refreshing}
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              {refreshing ? 'Memperbarui...' : 'Refresh'}
+            </button>
+          )}
+          {canManage && selectedElectionId && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            >
+              <Plus className="w-4 h-4" />
+              Tambah Kandidat
+            </button>
+          )}
         </div>
-      ) : candidates.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-500 text-sm">
-          Belum ada kandidat pada pemilihan ini.
+      </div>
+
+      {/* Feedback Banner */}
+      {notice && (
+        <div
+          role={notice.type === 'error' ? 'alert' : 'status'}
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
+            notice.type === 'error'
+              ? 'border-red-200 bg-red-50 text-red-700'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {notice.type === 'error' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span className="break-words">{notice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Tutup notifikasi"
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {pageError && elections.length > 0 && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700"
+        >
+          <span>{pageError}</span>
+          <button
+            type="button"
+            onClick={() => void loadCandidates(true)}
+            className="font-semibold underline hover:no-underline shrink-0"
+          >
+            Coba Lagi
+          </button>
+        </div>
+      )}
+
+      {/* Selector Pemilihan + Pencarian Kandidat */}
+      {elections.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row md:items-center gap-3 shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1 min-w-0">
+            <label
+              htmlFor="candidate-election-select"
+              className="text-xs font-bold text-slate-600 uppercase shrink-0"
+            >
+              Pilih Pemilihan:
+            </label>
+            <select
+              id="candidate-election-select"
+              value={selectedElectionId}
+              onChange={(e) => {
+                setSelectedElectionId(e.target.value);
+                setSearchQuery('');
+                setNotice(null);
+              }}
+              className="w-full sm:flex-1 min-w-0 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              {elections.map((el) => (
+                <option key={el.id} value={el.id}>
+                  {el.title} ({el.candidate_mode === 'pair' ? 'Pasangan' : 'Tunggal'})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="relative w-full md:w-64 shrink-0">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari nama, kelas, no. urut..."
+              aria-label="Cari kandidat"
+              className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Daftar Kandidat */}
+      {isLoadingList ? (
+        <CandidateGridSkeleton />
+      ) : elections.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2 shadow-xs">
+          <p className="text-sm font-semibold text-slate-700">
+            Belum ada jadwal pemilihan dalam wewenang Anda.
+          </p>
+          <p className="text-xs text-slate-500">
+            Buat pemilihan terlebih dahulu pada halaman Manajemen Pemilihan.
+          </p>
+        </div>
+      ) : visibleCandidates.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2 shadow-xs">
+          <p className="text-sm font-semibold text-slate-700">
+            {searchQuery.trim()
+              ? 'Tidak ada kandidat yang sesuai kata kunci pencarian.'
+              : 'Belum ada kandidat pada pemilihan ini.'}
+          </p>
+          {searchQuery.trim() && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="text-xs font-semibold text-blue-600 hover:underline"
+            >
+              Reset Pencarian
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {candidates.map((c) => (
-            <div key={c.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs flex flex-col">
+          {visibleCandidates.map((c) => (
+            <div
+              key={c.id}
+              className={`bg-white rounded-2xl border overflow-hidden shadow-xs flex flex-col ${
+                c.is_active ? 'border-slate-200' : 'border-slate-200 opacity-75'
+              }`}
+            >
               <div className="relative bg-slate-100">
-                <span className="absolute top-3 left-3 z-10 bg-blue-600 text-white text-xs font-bold px-3 py-1 rounded-full">
+                <span className="absolute top-3 left-3 z-10 bg-blue-600 text-white text-xs font-bold px-3 py-1 rounded-full shadow-xs">
                   No. {c.order_number}
                 </span>
+                {!c.is_active && (
+                  <span className="absolute top-3 right-3 z-10 bg-slate-900/80 text-white text-[10px] font-bold uppercase px-2.5 py-1 rounded-full">
+                    Nonaktif
+                  </span>
+                )}
                 {c.is_empty_box ? (
                   <div className="h-44 flex flex-col items-center justify-center text-slate-500">
                     <Box className="w-12 h-12" />
@@ -308,7 +780,11 @@ export default function PortalEvotingCandidatesPage() {
                     )}
                     {c.pair_photo_url ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={c.pair_photo_url} alt={c.pair_name} className="w-full h-full object-cover" />
+                      <img
+                        src={c.pair_photo_url}
+                        alt={c.pair_name}
+                        className="w-full h-full object-cover"
+                      />
                     ) : (
                       <div className="bg-slate-100 flex items-center justify-center text-slate-400">
                         <User className="w-10 h-10" />
@@ -325,31 +801,35 @@ export default function PortalEvotingCandidatesPage() {
                 )}
               </div>
 
-              <div className="p-4 flex-1 flex flex-col">
-                <h3 className="font-bold text-slate-900">
+              <div className="p-4 flex-1 flex flex-col min-w-0">
+                <h3 className="font-bold text-slate-900 break-words">
                   {c.name}
                   {isPairMode && c.pair_name ? ` & ${c.pair_name}` : ''}
                 </h3>
-                {!c.is_empty_box && c.class_name && (
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {c.class_name}
+                {!c.is_empty_box && (c.class_name || (isPairMode && c.pair_class_name)) && (
+                  <p className="text-xs text-slate-500 mt-0.5 break-words">
+                    {c.class_name || '-'}
                     {isPairMode && c.pair_class_name ? ` / ${c.pair_class_name}` : ''}
                   </p>
                 )}
-                {c.vision && <p className="text-xs text-slate-600 mt-2 line-clamp-2">{c.vision}</p>}
+                {c.vision && (
+                  <p className="text-xs text-slate-600 mt-2 line-clamp-2 break-words">{c.vision}</p>
+                )}
                 <div className="mt-auto pt-4 flex items-center justify-end gap-2">
                   {canManage ? (
                     <>
                       <button
+                        type="button"
                         onClick={() => openEdit(c)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50"
+                        className="min-h-[38px] inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                         Edit
                       </button>
                       <button
-                        onClick={() => handleDelete(c)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
+                        type="button"
+                        onClick={() => requestDelete(c)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         Hapus
@@ -367,178 +847,391 @@ export default function PortalEvotingCandidatesPage() {
 
       {/* Modal Tambah / Edit Kandidat */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-900">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="candidate-form-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeFormModal();
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-2xl w-full max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <h3
+                id="candidate-form-modal-title"
+                className="text-base sm:text-lg font-bold text-slate-900 truncate"
+              >
                 {editing ? 'Edit Kandidat' : 'Tambah Kandidat'}
               </h3>
-              <button onClick={() => setModalOpen(false)} className="p-1 text-slate-400">
+              <button
+                type="button"
+                onClick={closeFormModal}
+                disabled={saving || Boolean(uploadingField)}
+                aria-label="Tutup form kandidat"
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            {errorMsg && <p className="text-xs text-red-600 font-semibold">{errorMsg}</p>}
-            <form onSubmit={handleSave} className="space-y-4 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                <label className="flex items-center gap-2 text-xs font-bold text-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={form.isEmptyBox}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        isEmptyBox: e.target.checked,
-                        name: e.target.checked && !form.name ? 'Kotak Kosong' : form.name,
-                      })
-                    }
-                  />
-                  Tandai sebagai Kotak Kosong (tanpa foto orang / kelas)
-                </label>
-                <div className="flex items-center gap-2">
-                  <label className="text-xs font-semibold text-slate-600">No. Urut:</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={99}
-                    placeholder="Auto"
-                    value={form.orderNumber}
-                    onChange={(e) => setForm({ ...form, orderNumber: e.target.value })}
-                    className="w-20 rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
-                  />
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    {form.isEmptyBox ? 'Label Kotak Kosong' : isPairMode ? 'Nama Calon Ketua' : 'Nama Calon'}
-                  </label>
-                  <input
-                    required
-                    value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2"
-                  />
-                </div>
-                {!form.isEmptyBox && (
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Kelas / Unit</label>
-                    <input
-                      value={form.className}
-                      onChange={(e) => setForm({ ...form, className: e.target.value })}
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2"
-                    />
+            <form onSubmit={handleSave} className="flex flex-col min-h-0 flex-1">
+              <div className="p-5 overflow-y-auto space-y-4 text-sm">
+                {errorMsg && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 font-medium"
+                  >
+                    {errorMsg}
                   </div>
                 )}
-              </div>
 
-              {!form.isEmptyBox && (
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Foto Calon Utama (R2)</label>
-                  <div className="flex items-center gap-3">
-                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      {uploadingField === 'main' ? 'Mengunggah...' : 'Pilih Foto'}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        className="hidden"
-                        onChange={(e) => handleUploadPhoto('main', e.target.files?.[0])}
-                      />
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.isEmptyBox}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          isEmptyBox: e.target.checked,
+                          name: e.target.checked && !form.name.trim() ? 'Kotak Kosong' : form.name,
+                        })
+                      }
+                    />
+                    Tandai sebagai Kotak Kosong (tanpa foto orang / kelas)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="cand-order" className="text-xs font-semibold text-slate-600">
+                      No. Urut:
                     </label>
-                    {form.photoUrl && (
-                      <span className="text-xs text-emerald-700 truncate max-w-xs">Foto siap tersimpan</span>
-                    )}
+                    <input
+                      id="cand-order"
+                      type="number"
+                      min={1}
+                      max={99}
+                      placeholder="Auto"
+                      value={form.orderNumber}
+                      onChange={(e) => setForm({ ...form, orderNumber: e.target.value })}
+                      className="w-20 min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
                   </div>
                 </div>
-              )}
 
-              {!form.isEmptyBox && isPairMode && (
-                <div className="border-t border-slate-100 pt-3 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Nama Calon Wakil</label>
-                      <input
-                        value={form.pairName}
-                        onChange={(e) => setForm({ ...form, pairName: e.target.value })}
-                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Kelas / Unit Wakil</label>
-                      <input
-                        value={form.pairClassName}
-                        onChange={(e) => setForm({ ...form, pairClassName: e.target.value })}
-                        className="w-full rounded-xl border border-slate-300 px-3 py-2"
-                      />
-                    </div>
-                  </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Foto Calon Wakil (R2)</label>
-                    <div className="flex items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold cursor-pointer">
-                        <Upload className="w-3.5 h-3.5" />
-                        {uploadingField === 'pair' ? 'Mengunggah...' : 'Pilih Foto Wakil'}
+                    <label htmlFor="cand-name" className="block font-semibold text-slate-700 mb-1">
+                      {form.isEmptyBox
+                        ? 'Label Kotak Kosong'
+                        : isPairMode
+                          ? 'Nama Calon Ketua'
+                          : 'Nama Calon'}{' '}
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      id="cand-name"
+                      required
+                      minLength={2}
+                      maxLength={120}
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  {!form.isEmptyBox && (
+                    <div>
+                      <label htmlFor="cand-class" className="block font-semibold text-slate-700 mb-1">
+                        Kelas / Unit
+                      </label>
+                      <input
+                        id="cand-class"
+                        maxLength={60}
+                        value={form.className}
+                        onChange={(e) => setForm({ ...form, className: e.target.value })}
+                        className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {!form.isEmptyBox && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1.5">
+                      Foto Calon Utama (JPG/PNG/WebP, maks. 5 MB)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {form.photoUrl && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={form.photoUrl}
+                          alt="Pratinjau foto utama"
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0"
+                        />
+                      )}
+                      <label
+                        className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold cursor-pointer ${
+                          uploadingField ? 'opacity-60 pointer-events-none' : ''
+                        }`}
+                      >
+                        {uploadingField === 'main' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        {uploadingField === 'main'
+                          ? 'Mengunggah...'
+                          : form.photoUrl
+                            ? 'Ganti Foto'
+                            : 'Pilih Foto'}
                         <input
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
+                          disabled={Boolean(uploadingField)}
                           className="hidden"
-                          onChange={(e) => handleUploadPhoto('pair', e.target.files?.[0])}
+                          onChange={(e) => void handleUploadPhoto('main', e)}
                         />
                       </label>
-                      {form.pairPhotoUrl && (
-                        <span className="text-xs text-emerald-700">Foto wakil siap tersimpan</span>
+                      {form.photoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setForm((f) => ({ ...f, photoUrl: '', photoR2Key: '' }))}
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-red-600 hover:bg-red-50"
+                        >
+                          Hapus Foto
+                        </button>
                       )}
                     </div>
                   </div>
+                )}
+
+                {!form.isEmptyBox && isPairMode && (
+                  <div className="border-t border-slate-100 pt-3.5 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="cand-pair-name"
+                          className="block font-semibold text-slate-700 mb-1"
+                        >
+                          Nama Calon Wakil
+                        </label>
+                        <input
+                          id="cand-pair-name"
+                          maxLength={120}
+                          value={form.pairName}
+                          onChange={(e) => setForm({ ...form, pairName: e.target.value })}
+                          className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="cand-pair-class"
+                          className="block font-semibold text-slate-700 mb-1"
+                        >
+                          Kelas / Unit Wakil
+                        </label>
+                        <input
+                          id="cand-pair-class"
+                          maxLength={60}
+                          value={form.pairClassName}
+                          onChange={(e) => setForm({ ...form, pairClassName: e.target.value })}
+                          className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1.5">
+                        Foto Calon Wakil (JPG/PNG/WebP, maks. 5 MB)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-3">
+                        {form.pairPhotoUrl && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={form.pairPhotoUrl}
+                            alt="Pratinjau foto wakil"
+                            className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0"
+                          />
+                        )}
+                        <label
+                          className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold cursor-pointer ${
+                            uploadingField ? 'opacity-60 pointer-events-none' : ''
+                          }`}
+                        >
+                          {uploadingField === 'pair' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5" />
+                          )}
+                          {uploadingField === 'pair'
+                            ? 'Mengunggah...'
+                            : form.pairPhotoUrl
+                              ? 'Ganti Foto Wakil'
+                              : 'Pilih Foto Wakil'}
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            disabled={Boolean(uploadingField)}
+                            className="hidden"
+                            onChange={(e) => void handleUploadPhoto('pair', e)}
+                          />
+                        </label>
+                        {form.pairPhotoUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm((f) => ({ ...f, pairPhotoUrl: '', pairPhotoR2Key: '' }))
+                            }
+                            className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-red-600 hover:bg-red-50"
+                          >
+                            Hapus Foto
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="cand-vision" className="block font-semibold text-slate-700 mb-1">
+                    Visi
+                  </label>
+                  <textarea
+                    id="cand-vision"
+                    rows={2}
+                    maxLength={2000}
+                    value={form.vision}
+                    onChange={(e) => setForm({ ...form, vision: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
                 </div>
-              )}
+                <div>
+                  <label htmlFor="cand-mission" className="block font-semibold text-slate-700 mb-1">
+                    Misi
+                  </label>
+                  <textarea
+                    id="cand-mission"
+                    rows={3}
+                    maxLength={4000}
+                    value={form.mission}
+                    onChange={(e) => setForm({ ...form, mission: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cand-programs" className="block font-semibold text-slate-700 mb-1">
+                    Program Kerja
+                  </label>
+                  <textarea
+                    id="cand-programs"
+                    rows={2}
+                    maxLength={4000}
+                    value={form.programs}
+                    onChange={(e) => setForm({ ...form, programs: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Visi</label>
-                <textarea
-                  rows={2}
-                  value={form.vision}
-                  onChange={(e) => setForm({ ...form, vision: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Misi</label>
-                <textarea
-                  rows={3}
-                  value={form.mission}
-                  onChange={(e) => setForm({ ...form, mission: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Program Kerja</label>
-                <textarea
-                  rows={2}
-                  value={form.programs}
-                  onChange={(e) => setForm({ ...form, programs: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2"
-                />
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={form.isActive}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                  />
+                  Kandidat aktif (tampil di bilik pemungutan suara)
+                </label>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
+                  onClick={closeFormModal}
+                  disabled={saving || Boolean(uploadingField)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={saving || Boolean(uploadingField)}
-                  className="px-5 py-2 rounded-xl bg-blue-600 disabled:bg-slate-300 text-white text-xs font-bold"
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-bold inline-flex items-center justify-center gap-2"
                 >
+                  {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   {saving ? 'Menyimpan...' : 'Simpan Kandidat'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus Kandidat */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-candidate-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeDeleteModal();
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-md w-full max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+              <div
+                id="delete-candidate-modal-title"
+                className="flex items-center gap-2 text-red-600 font-bold text-sm sm:text-base min-w-0"
+              >
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <span className="truncate">Hapus Kandidat?</span>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={deleting}
+                aria-label="Tutup dialog hapus kandidat"
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 disabled:opacity-50 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3 text-sm text-slate-600">
+              <p className="break-words">
+                Kandidat{' '}
+                <strong className="text-slate-900">
+                  No. {deleteTarget.order_number} — {deleteTarget.name}
+                  {isPairMode && deleteTarget.pair_name ? ` & ${deleteTarget.pair_name}` : ''}
+                </strong>{' '}
+                akan dihapus permanen beserta foto penyimpanannya.
+              </p>
+              {deleteError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 font-medium"
+                >
+                  {deleteError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={deleting}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDelete()}
+                disabled={deleting}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-2"
+              >
+                {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {deleting ? 'Menghapus...' : 'Ya, Hapus Kandidat'}
+              </button>
+            </div>
           </div>
         </div>
       )}

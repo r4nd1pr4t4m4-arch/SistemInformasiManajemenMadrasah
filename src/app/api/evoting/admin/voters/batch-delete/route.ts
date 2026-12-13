@@ -47,7 +47,10 @@ export async function POST(req: NextRequest) {
       .eq('election_id', electionId)
       .in('id', deletableIds);
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json(
+        { error: 'Gagal menghapus pemilih secara massal.' },
+        { status: 500, headers: { 'Cache-Control': 'no-store, private' } }
+      );
     }
     deletedCount = deletableIds.length;
   }
@@ -61,9 +64,12 @@ export async function POST(req: NextRequest) {
     detail: { deletedCount, skippedVotedCount },
   });
 
-  return NextResponse.json({
-    ok: true,
-    deletedCount,
-    skippedVotedCount,
-  });
+  return NextResponse.json(
+    {
+      ok: true,
+      deletedCount,
+      skippedVotedCount,
+    },
+    { headers: { 'Cache-Control': 'no-store, private' } }
+  );
 }

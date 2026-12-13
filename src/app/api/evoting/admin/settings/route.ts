@@ -5,6 +5,8 @@ import { requireEvotingApiAccess } from '@/lib/evoting/access';
 import { getEvotingGlobalConfig, getEvotingInstitutionInfo } from '@/lib/evoting/config';
 import { logEvotingActivity } from '@/lib/evoting/audit';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
 const updateSettingsSchema = z.object({
   APP_TITLE: z.string().trim().min(2).max(100).optional(),
   APP_SUBTITLE: z.string().trim().max(200).optional(),
@@ -21,7 +23,7 @@ export async function GET() {
   if (!ctx.canManageGlobal) {
     return NextResponse.json(
       { error: 'Hanya Admin Global yang dapat mengakses Pengaturan Global eVoting.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -30,11 +32,14 @@ export async function GET() {
     getEvotingInstitutionInfo(),
   ]);
 
-  return NextResponse.json({
-    config,
-    institution,
-    canToggleMaintenance: ctx.canSuperManage,
-  });
+  return NextResponse.json(
+    {
+      config,
+      institution,
+      canToggleMaintenance: ctx.canSuperManage,
+    },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function PATCH(req: NextRequest) {
@@ -111,7 +116,10 @@ export async function PATCH(req: NextRequest) {
     const db = createEvotingSupabaseAdminClient();
     const { error } = await db.from('evoting_config').upsert(rows, { onConflict: 'key' });
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json(
+        { error: 'Gagal menyimpan pengaturan global eVoting.' },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
     }
 
     await logEvotingActivity({
@@ -125,5 +133,5 @@ export async function PATCH(req: NextRequest) {
   }
 
   const updated = await getEvotingGlobalConfig();
-  return NextResponse.json({ config: updated });
+  return NextResponse.json({ config: updated }, { headers: NO_STORE_HEADERS });
 }

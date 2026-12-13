@@ -8,14 +8,20 @@ import {
 import { syncEvotingElectionStatusesIfNeeded } from '@/lib/evoting/auto-sync';
 import { fetchElectionResultSummary } from '@/lib/evoting/results';
 import { getEvotingInstitutionInfo } from '@/lib/evoting/config';
+import { isValidEvotingUuid } from '@/lib/evoting/crypto';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 
 export async function GET(req: NextRequest) {
   const { ctx, errorResponse } = await requireEvotingApiAccess();
   if (errorResponse) return errorResponse;
 
   const electionId = req.nextUrl.searchParams.get('electionId')?.trim() || '';
-  if (!electionId) {
-    return NextResponse.json({ error: 'electionId wajib diisi.' }, { status: 400 });
+  if (!electionId || !isValidEvotingUuid(electionId)) {
+    return NextResponse.json(
+      { error: 'electionId tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const role = resolveEffectiveRoleForElection(ctx, electionId);
@@ -36,26 +42,34 @@ export async function GET(req: NextRequest) {
 
   const canViewVotes = canViewResultsVotes(role);
 
-  return NextResponse.json({
-    summary: canViewVotes
-      ? summary
-      : {
-          ...summary,
-          candidates: [],
-          winner: null,
-          isTie: false,
-          tiedCandidates: [],
-          classBreakdown: summary.classBreakdown.map((cls) => ({
-            ...cls,
-            candidateVotes: {},
-            candidatePoints: {},
-          })),
-        },
-    permissions: {
-      effectiveRole: role,
-      canViewVotes,
-      canPrintBap: canViewVotes,
+  return NextResponse.json(
+    {
+      summary: canViewVotes
+        ? summary
+        : {
+            ...summary,
+            stats: {
+              ...summary.stats,
+              totalPoints: 0,
+            },
+            candidates: [],
+            winner: null,
+            isTie: false,
+            tiedCandidates: [],
+            classBreakdown: summary.classBreakdown.map((cls) => ({
+              ...cls,
+              totalPoints: 0,
+              candidateVotes: {},
+              candidatePoints: {},
+            })),
+          },
+      permissions: {
+        effectiveRole: role,
+        canViewVotes,
+        canPrintBap: canViewVotes,
+      },
+      institution,
     },
-    institution,
-  });
+    { headers: NO_STORE_HEADERS }
+  );
 }

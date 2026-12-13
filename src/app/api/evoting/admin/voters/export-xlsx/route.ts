@@ -7,7 +7,7 @@ import {
   resolveEffectiveRoleForElection,
 } from '@/lib/evoting/access';
 import { getPanitiaGateStatus } from '@/lib/evoting/session';
-import { decryptEvotingSecret } from '@/lib/evoting/crypto';
+import { decryptEvotingSecret, isValidEvotingUuid } from '@/lib/evoting/crypto';
 import { buildVotersXlsxBuffer } from '@/lib/evoting/xlsx-export';
 import { logEvotingActivity } from '@/lib/evoting/audit';
 
@@ -17,8 +17,8 @@ export async function GET(req: NextRequest) {
 
   const sp = req.nextUrl.searchParams;
   const electionId = sp.get('electionId')?.trim() || '';
-  if (!electionId) {
-    return NextResponse.json({ error: 'electionId wajib diisi.' }, { status: 400 });
+  if (!electionId || !isValidEvotingUuid(electionId)) {
+    return NextResponse.json({ error: 'electionId tidak valid.' }, { status: 400 });
   }
 
   const role = resolveEffectiveRoleForElection(ctx, electionId);
@@ -54,7 +54,7 @@ export async function GET(req: NextRequest) {
   ]);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'Gagal mengekspor data pemilih.' }, { status: 500 });
   }
 
   const filtered = (voters || []).filter((v) => {

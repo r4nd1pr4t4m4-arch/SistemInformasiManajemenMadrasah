@@ -10,16 +10,40 @@ import { logEvotingActivity } from '@/lib/evoting/audit';
 import { isValidEvotingUuid } from '@/lib/evoting/crypto';
 import { deleteR2Object, isR2Configured } from '@/lib/storage/r2';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
+const safePhotoUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (v) => v === '' || v.startsWith('https://') || v.startsWith('http://') || v.startsWith('/'),
+    'URL foto tidak valid'
+  );
+
+const safeR2KeySchema = z
+  .string()
+  .trim()
+  .max(512)
+  .refine(
+    (v) => v === '' || (v.startsWith('evoting-candidates/') && !v.includes('..')),
+    'Key penyimpanan foto tidak valid'
+  );
+
+function isOwnedCandidateR2Key(key: string): boolean {
+  return key.startsWith('evoting-candidates/') && !key.includes('..');
+}
+
 const updateCandidateSchema = z.object({
   orderNumber: z.number().int().min(1).max(99).optional(),
   isEmptyBox: z.boolean().optional(),
   name: z.string().trim().min(2).max(120).optional(),
-  photoUrl: z.string().trim().optional(),
-  photoR2Key: z.string().trim().optional(),
+  photoUrl: safePhotoUrlSchema.optional(),
+  photoR2Key: safeR2KeySchema.optional(),
   className: z.string().trim().max(60).optional(),
   pairName: z.string().trim().max(120).optional(),
-  pairPhotoUrl: z.string().trim().optional(),
-  pairPhotoR2Key: z.string().trim().optional(),
+  pairPhotoUrl: safePhotoUrlSchema.optional(),
+  pairPhotoR2Key: safeR2KeySchema.optional(),
   pairClassName: z.string().trim().max(60).optional(),
   vision: z.string().trim().max(2000).optional(),
   mission: z.string().trim().max(4000).optional(),
@@ -107,19 +131,30 @@ export async function PATCH(
     if (error?.code === '23505') {
       return NextResponse.json(
         { error: 'Nomor urut tersebut sudah dipakai kandidat lain pada pemilihan ini.' },
-        { status: 409 }
+        { status: 409, headers: NO_STORE_HEADERS }
       );
     }
-    return NextResponse.json({ error: error?.message || 'Gagal memperbarui kandidat.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memperbarui kandidat.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   // Bersihkan foto lama di R2 bila diganti atau diubah menjadi Kotak Kosong
   if (isR2Configured()) {
     const oldKeys: string[] = [];
-    if (existing.photo_r2_key && existing.photo_r2_key !== updated.photo_r2_key) {
+    if (
+      existing.photo_r2_key &&
+      existing.photo_r2_key !== updated.photo_r2_key &&
+      isOwnedCandidateR2Key(String(existing.photo_r2_key))
+    ) {
       oldKeys.push(String(existing.photo_r2_key));
     }
-    if (existing.pair_photo_r2_key && existing.pair_photo_r2_key !== updated.pair_photo_r2_key) {
+    if (
+      existing.pair_photo_r2_key &&
+      existing.pair_photo_r2_key !== updated.pair_photo_r2_key &&
+      isOwnedCandidateR2Key(String(existing.pair_photo_r2_key))
+    ) {
       oldKeys.push(String(existing.pair_photo_r2_key));
     }
     if (oldKeys.length > 0) {
@@ -136,7 +171,7 @@ export async function PATCH(
     detail: { candidateId: id, name: updated.name },
   });
 
-  return NextResponse.json({ candidate: updated });
+  return NextResponse.json({ candidate: updated }, { headers: NO_STORE_HEADERS });
 }
 
 export async function DELETE(
@@ -180,14 +215,17 @@ export async function DELETE(
 
   const { error } = await db.from('evoting_candidates').delete().eq('id', id);
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal menghapus kandidat.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (isR2Configured()) {
-    const keys = [existing.photo_r2_key, existing.pair_photo_r2_key].filter(
-      (k): k is string => Boolean(k && String(k).trim())
-    );
-    await Promise.allSettled(keys.map((k) => deleteR2Object(String(k))));
+    const keys = [existing.photo_r2_key, existing.pair_photo_r2_key]
+      .map((k) => String(k || '').trim())
+      .filter((k) => Boolean(k) && isOwnedCandidateR2Key(k));
+    await Promise.allSettled(keys.map((k) => deleteR2Object(k)));
   }
 
   await logEvotingActivity({
@@ -199,5 +237,5 @@ export async function DELETE(
     detail: { candidateId: id, name: existing.name },
   });
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
 }

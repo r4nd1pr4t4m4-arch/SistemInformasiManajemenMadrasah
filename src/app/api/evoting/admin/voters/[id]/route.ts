@@ -9,6 +9,8 @@ import {
 import { logEvotingActivity } from '@/lib/evoting/audit';
 import { isValidEvotingUuid } from '@/lib/evoting/crypto';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
+
 const updateVoterSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   className: z.string().trim().min(1).max(60).optional(),
@@ -67,11 +69,16 @@ export async function PATCH(
     .from('evoting_voters')
     .update(payload)
     .eq('id', id)
-    .select('*')
+    .select(
+      'id, election_id, identifier, identifier_type, name, class_name, birth_place, birth_date, has_voted, voted_at, is_active, updated_at'
+    )
     .single();
 
   if (error || !updated) {
-    return NextResponse.json({ error: error?.message || 'Gagal memperbarui pemilih.' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memperbarui data pemilih.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   await logEvotingActivity({
@@ -83,7 +90,7 @@ export async function PATCH(
     detail: { voterId: id, identifier: existing.identifier },
   });
 
-  return NextResponse.json({ voter: updated });
+  return NextResponse.json({ voter: updated }, { headers: NO_STORE_HEADERS });
 }
 
 export async function DELETE(
@@ -122,7 +129,10 @@ export async function DELETE(
 
   const { error } = await db.from('evoting_voters').delete().eq('id', id);
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal menghapus data pemilih.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   await logEvotingActivity({
@@ -134,5 +144,5 @@ export async function DELETE(
     detail: { voterId: id, identifier: existing.identifier, name: existing.name },
   });
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
 }

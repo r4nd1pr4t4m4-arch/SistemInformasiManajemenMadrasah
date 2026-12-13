@@ -6,6 +6,9 @@ import {
   requireEvotingApiAccess,
   resolveEffectiveRoleForElection,
 } from '@/lib/evoting/access';
+import { isValidEvotingUuid, sanitizePostgrestSearch } from '@/lib/evoting/crypto';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 
 export async function GET(req: NextRequest) {
   const { ctx, errorResponse } = await requireEvotingApiAccess();
@@ -13,9 +16,16 @@ export async function GET(req: NextRequest) {
 
   const electionId = req.nextUrl.searchParams.get('electionId')?.trim() || '';
   const level = req.nextUrl.searchParams.get('level')?.trim() || '';
-  const action = req.nextUrl.searchParams.get('action')?.trim() || '';
+  const action = sanitizePostgrestSearch(req.nextUrl.searchParams.get('action') || '');
   const limitRaw = Number.parseInt(req.nextUrl.searchParams.get('limit') || '100', 10);
   const limit = Math.max(10, Math.min(300, Number.isFinite(limitRaw) ? limitRaw : 100));
+
+  if (electionId && !isValidEvotingUuid(electionId)) {
+    return NextResponse.json(
+      { error: 'electionId tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
 
   const db = createEvotingSupabaseAdminClient();
   let query = db
@@ -27,16 +37,22 @@ export async function GET(req: NextRequest) {
   if (electionId) {
     const role = resolveEffectiveRoleForElection(ctx, electionId);
     if (!canManageElection(role)) {
-      return NextResponse.json({ error: 'Anda tidak memiliki izin melihat log pemilihan ini.' }, { status: 403 });
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin melihat log pemilihan ini.' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
     }
     query = query.eq('election_id', electionId);
   } else if (!ctx.canManageGlobal) {
-    const scopedIds = getScopedElectionIds(ctx) || [];
-    const manageableIds = scopedIds.filter((eid) =>
+    const candidateIds = getScopedElectionIds(ctx) ?? Object.keys(ctx.assignedRoles);
+    const manageableIds = candidateIds.filter((eid) =>
       canManageElection(resolveEffectiveRoleForElection(ctx, eid))
     );
     if (manageableIds.length === 0) {
-      return NextResponse.json({ error: 'Anda tidak memiliki izin melihat log aktivitas.' }, { status: 403 });
+      return NextResponse.json(
+        { error: 'Anda tidak memiliki izin melihat log aktivitas.' },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
     }
     query = query.in('election_id', manageableIds);
   }
@@ -50,8 +66,11 @@ export async function GET(req: NextRequest) {
 
   const { data, error } = await query;
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Gagal memuat log aktivitas eVoting.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
-  return NextResponse.json({ logs: data || [] });
+  return NextResponse.json({ logs: data || [] }, { headers: NO_STORE_HEADERS });
 }
