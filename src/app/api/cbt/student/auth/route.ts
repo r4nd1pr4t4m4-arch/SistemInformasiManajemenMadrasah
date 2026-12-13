@@ -35,6 +35,7 @@ import {
 import {
   CBT_SESSION_COOKIE,
   CBT_SESSION_TTL_SECONDS,
+  clearCbtExamGateCookie,
   getCurrentCbtStudent,
   signCbtStudentSession,
   toPublicCbtStudent,
@@ -70,6 +71,7 @@ function clearCbtSessionCookie(res: NextResponse) {
     path: '/',
     maxAge: 0,
   });
+  clearCbtExamGateCookie(res);
 }
 
 function setCbtSessionCookie(res: NextResponse, signedCookie: string) {

@@ -112,29 +112,52 @@ export function MonitoringLogDrawer({ student, onClose }: MonitoringLogDrawerPro
           </span>
         </div>
 
-        <div className="p-5 overflow-y-auto flex-1">
+        <div className="p-5 overflow-y-auto overflow-x-hidden flex-1">
           {student.logs.length === 0 ? (
             <p className="text-xs text-slate-500 text-center py-12">
               Belum ada log aktivitas pengawasan untuk peserta ini.
             </p>
           ) : (
             <ul className="space-y-2.5">
-              {student.logs.map((l) => (
-                <li
-                  key={l.id}
-                  className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 text-xs space-y-1"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono font-bold text-slate-800">{l.event_type}</span>
-                    <span className="text-[10px] text-slate-500">
-                      {formatWibDateTime(l.created_at)}
-                    </span>
-                  </div>
-                  {l.actor_name && (
-                    <p className="text-[11px] text-slate-600">Oleh: {l.actor_name}</p>
-                  )}
-                </li>
-              ))}
+              {student.logs.map((l) => {
+                const isResumePin = l.event_type === 'RESUME';
+                const resumeSource =
+                  isResumePin && typeof l.detail_json?.source === 'string'
+                    ? l.detail_json.source
+                    : null;
+                return (
+                  <li
+                    key={l.id}
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 text-xs space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="font-mono font-bold text-slate-800 break-words">
+                          {l.event_type}
+                        </span>
+                        {isResumePin && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
+                            Lanjutkan Ujian (PIN)
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-slate-500 shrink-0">
+                        {formatWibDateTime(l.created_at)}
+                      </span>
+                    </div>
+                    {isResumePin && (
+                      <p className="text-[11px] text-slate-600 break-words">
+                        {resumeSource === 'direct_url'
+                          ? 'Verifikasi ulang PIN melalui akses langsung ruang ujian.'
+                          : 'Verifikasi ulang PIN melalui tombol Lanjutkan di dashboard CBT.'}
+                      </p>
+                    )}
+                    {l.actor_name && (
+                      <p className="text-[11px] text-slate-600">Oleh: {l.actor_name}</p>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

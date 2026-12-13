@@ -130,12 +130,22 @@ export function generateExamPin(digits = 6): string {
 
 export const CBT_SESSION_COOKIE = 'simms_cbt_session';
 export const CBT_SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 jam
+export const CBT_EXAM_GATE_COOKIE = 'simms_cbt_exam_gate';
+export const CBT_EXAM_GATE_TTL_SECONDS = CBT_SESSION_TTL_SECONDS;
 
 export interface CbtStudentSessionPayload {
   accountId: string;
   studentId: string;
   username: string;
   sessionToken: string;
+  exp: number;
+}
+
+export interface CbtExamGatePayload {
+  studentId: string;
+  sessionToken: string;
+  examId: string;
+  attemptId: string;
   exp: number;
 }
 
@@ -221,6 +231,62 @@ export function verifyCbtStudentSessionToken(rawCookie: string | undefined | nul
       !decoded.accountId ||
       !decoded.studentId ||
       !decoded.sessionToken
+    ) {
+      return null;
+    }
+    if (typeof decoded.exp !== 'number' || decoded.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export function signCbtExamGateToken(payload: Omit<CbtExamGatePayload, 'exp'>): string {
+  const fullPayload: CbtExamGatePayload = {
+    ...payload,
+    exp: Math.floor(Date.now() / 1000) + CBT_EXAM_GATE_TTL_SECONDS,
+  };
+  const body = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getCbtSessionSecret())
+    .update(`cbt-exam-gate-v1.${body}`)
+    .digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyCbtExamGateToken(
+  rawCookie: string | undefined | null
+): CbtExamGatePayload | null {
+  if (!rawCookie) return null;
+  const parts = rawCookie.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', getCbtSessionSecret())
+      .update(`cbt-exam-gate-v1.${body}`)
+      .digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return null;
+    }
+    const decoded = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8')
+    ) as CbtExamGatePayload;
+    if (
+      typeof decoded?.studentId !== 'string' ||
+      typeof decoded?.sessionToken !== 'string' ||
+      typeof decoded?.examId !== 'string' ||
+      typeof decoded?.attemptId !== 'string' ||
+      !decoded.studentId ||
+      !decoded.sessionToken ||
+      !decoded.examId ||
+      !decoded.attemptId
     ) {
       return null;
     }

@@ -28,9 +28,11 @@ import {
   generateExamPin,
   hashCbtPassword,
   parseCbtQrLoginToken,
+  signCbtExamGateToken,
   signCbtQrLoginToken,
   signCbtStudentSession,
   toPublicCbtStudent,
+  verifyCbtExamGateToken,
   verifyCbtPassword,
   verifyCbtQrLoginToken,
   verifyCbtStudentSessionToken,
@@ -3554,4 +3556,61 @@ test('prepareRichTextHtmlForRender menganotasi teks Arab otomatis tanpa merusak 
     ayatInline,
     /<span dir="rtl" lang="ar" class="arabic-inline">قُلْ هُوَ اللَّهُ أَحَدٌ \(1\) اللَّهُ الصَّمَدُ<\/span>/
   );
+});
+
+test('signCbtExamGateToken & verifyCbtExamGateToken round-trip, reject tampering, and isolate from session tokens', () => {
+  const prevSecret = process.env.CBT_SESSION_SECRET;
+  process.env.CBT_SESSION_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef';
+  try {
+    const token = signCbtExamGateToken({
+      studentId: 'stu-1',
+      sessionToken: 'sess-abc',
+      examId: 'exam-1',
+      attemptId: 'att-1',
+    });
+
+    const verified = verifyCbtExamGateToken(token);
+    assert.ok(verified);
+    assert.equal(verified.studentId, 'stu-1');
+    assert.equal(verified.sessionToken, 'sess-abc');
+    assert.equal(verified.examId, 'exam-1');
+    assert.equal(verified.attemptId, 'att-1');
+    assert.ok(verified.exp > Math.floor(Date.now() / 1000));
+
+    // Tampered signature must fail
+    const [body, sig] = token.split('.');
+    const tamperedSig = `${sig.slice(0, -1)}${sig.endsWith('a') ? 'b' : 'a'}`;
+    assert.equal(verifyCbtExamGateToken(`${body}.${tamperedSig}`), null);
+
+    // Tampered payload must fail
+    const forgedBody = Buffer.from(
+      JSON.stringify({
+        studentId: 'stu-1',
+        sessionToken: 'sess-abc',
+        examId: 'exam-2',
+        attemptId: 'att-1',
+        exp: verified.exp,
+      }),
+      'utf8'
+    ).toString('base64url');
+    assert.equal(verifyCbtExamGateToken(`${forgedBody}.${sig}`), null);
+
+    // Session cookie token must NOT verify as exam gate token (domain separation)
+    const sessionToken = signCbtStudentSession({
+      accountId: 'acc-1',
+      studentId: 'stu-1',
+      username: 'S-12345',
+      sessionToken: 'sess-abc',
+    });
+    assert.equal(verifyCbtExamGateToken(sessionToken), null);
+    assert.equal(verifyCbtStudentSessionToken(token), null);
+    assert.equal(verifyCbtExamGateToken(null), null);
+    assert.equal(verifyCbtExamGateToken(''), null);
+  } finally {
+    if (prevSecret === undefined) {
+      delete process.env.CBT_SESSION_SECRET;
+    } else {
+      process.env.CBT_SESSION_SECRET = prevSecret;
+    }
+  }
 });

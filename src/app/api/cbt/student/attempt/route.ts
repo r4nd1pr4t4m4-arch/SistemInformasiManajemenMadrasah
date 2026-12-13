@@ -4,7 +4,15 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { createCbtSupabaseAdminClient } from '@/lib/supabase/cbt-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
-import { CBT_SESSION_COOKIE, getCurrentCbtStudent } from '@/lib/cbt/session';
+import {
+  CBT_EXAM_GATE_COOKIE,
+  CBT_SESSION_COOKIE,
+  clearCbtExamGateCookie,
+  getCurrentCbtStudent,
+  setCbtExamGateCookie,
+  verifyCbtExamGateToken,
+  type AuthenticatedCbtStudent,
+} from '@/lib/cbt/session';
 import { isEqualTokenTimingSafe } from '@/lib/cbt/crypto';
 import {
   clearRateLimit,
@@ -32,6 +40,7 @@ import type {
 const StartSchema = z.object({
   exam_id: z.string().uuid(),
   pin: z.string().trim().max(16).optional(),
+  source: z.enum(['dashboard', 'direct_url']).optional(),
 });
 
 const MAX_ESSAY_CANVAS_URL_LENGTH = 2_000_000;
@@ -192,6 +201,87 @@ function jsonNoStore(
   });
 }
 
+function hasValidExamGateCookie(
+  request: NextRequest,
+  student: AuthenticatedCbtStudent,
+  examId: string,
+  attemptId: string
+): boolean {
+  const raw = request.cookies.get(CBT_EXAM_GATE_COOKIE)?.value;
+  const parsed = verifyCbtExamGateToken(raw);
+  if (!parsed) return false;
+  return (
+    parsed.studentId === student.studentId &&
+    parsed.examId === examId &&
+    parsed.attemptId === attemptId &&
+    isEqualTokenTimingSafe(parsed.sessionToken, student.sessionToken)
+  );
+}
+
+async function verifyExamPinWithRateLimit(params: {
+  exam: Record<string, unknown>;
+  examId: string;
+  studentId: string;
+  providedPin: string | undefined;
+  nowMs: number;
+}): Promise<NextResponse | null> {
+  const { exam, examId, studentId, providedPin, nowMs } = params;
+  const expectedPin = typeof exam.exam_pin === 'string' ? exam.exam_pin.trim() : '';
+  if (!/^\d{6}$/.test(expectedPin)) {
+    return jsonNoStore(
+      { error: 'PIN sesi ujian belum tersedia. Hubungi Pengawas atau Panitia Ujian.' },
+      { status: 403 }
+    );
+  }
+
+  const pinRateKey = `cbt_exam_pin:${studentId}:${examId}`;
+  const pinRate = await getRateLimitState(pinRateKey);
+  if (pinRate.lockedUntil && pinRate.lockedUntil > nowMs) {
+    const retryAfter = Math.max(1, Math.ceil((pinRate.lockedUntil - nowMs) / 1000));
+    const waitMin = Math.max(1, Math.ceil(retryAfter / 60));
+    return jsonNoStore(
+      {
+        error: `Terlalu banyak percobaan PIN salah. Silakan tunggu ${waitMin} menit atau konfirmasi PIN ke Pengawas.`,
+      },
+      { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+    );
+  }
+
+  const cleanPin = (providedPin ?? '').trim();
+  if (!/^\d{6}$/.test(cleanPin)) {
+    return jsonNoStore(
+      { error: 'PIN sesi ujian harus berupa tepat 6 digit angka.' },
+      { status: 400 }
+    );
+  }
+
+  if (!isEqualTokenTimingSafe(cleanPin, expectedPin)) {
+    const nextPinRate = await incrementRateLimit(pinRateKey, {
+      ttlSeconds: 300,
+      lockoutThreshold: 5,
+      lockoutDurationMs: 300_000,
+    });
+    if (nextPinRate.lockedUntil && nextPinRate.lockedUntil > nowMs) {
+      const retryAfter = Math.max(1, Math.ceil((nextPinRate.lockedUntil - nowMs) / 1000));
+      return jsonNoStore(
+        {
+          error:
+            'Terlalu banyak percobaan PIN salah. Akses verifikasi PIN ditangguhkan sementara selama 5 menit.',
+        },
+        { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+      );
+    }
+    const remainingAttempts = Math.max(1, 5 - nextPinRate.count);
+    return jsonNoStore(
+      { error: `PIN sesi ujian tidak sesuai. Sisa percobaan: ${remainingAttempts} kali.` },
+      { status: 403 }
+    );
+  }
+
+  await clearRateLimit(pinRateKey);
+  return null;
+}
+
 function withNoStoreCookieClearOn401(res: NextResponse, clearCookie = false): NextResponse {
   res.headers.set('Cache-Control', 'no-store, private');
   res.headers.set('Pragma', 'no-cache');
@@ -203,6 +293,7 @@ function withNoStoreCookieClearOn401(res: NextResponse, clearCookie = false): Ne
       path: '/',
       maxAge: 0,
     });
+    clearCbtExamGateCookie(res);
   }
   return res;
 }
@@ -239,7 +330,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { exam_id, pin } = parsed.data;
+    const { exam_id, pin, source } = parsed.data;
     const cbtDb = createCbtSupabaseAdminClient();
 
     const [{ data: exam }, { data: config }, { data: existingAttemptRaw }] = await Promise.all([
@@ -273,39 +364,89 @@ export async function POST(request: NextRequest) {
     }
 
     if (existingAttemptRaw?.status === 'DISQUALIFIED') {
-      return jsonNoStore(
-        {
-          error:
-            'Anda telah didiskualifikasi karena melebihi batas maksimal buka kunci (Unlock 3x). Hubungi Pengawas.',
-          locked: true,
-          disqualified: true,
-        },
-        { status: 403 }
+      return clearCbtExamGateCookie(
+        jsonNoStore(
+          {
+            error:
+              'Anda telah didiskualifikasi karena melebihi batas maksimal buka kunci (Unlock 3x). Hubungi Pengawas.',
+            locked: true,
+            disqualified: true,
+          },
+          { status: 403 }
+        )
       );
     }
 
     if (existingAttemptRaw?.status === 'LOCKED') {
-      return jsonNoStore(
-        {
-          error:
-            'Akses ujian Anda terkunci karena pelanggaran. Timer dijeda hingga Pengawas membuka kunci (Unlock).',
-          locked: true,
-        },
-        { status: 403 }
+      return clearCbtExamGateCookie(
+        jsonNoStore(
+          {
+            error:
+              'Akses ujian Anda terkunci karena pelanggaran. Timer dijeda hingga Pengawas membuka kunci (Unlock).',
+            locked: true,
+          },
+          { status: 403 }
+        )
       );
     }
 
     if (existingAttemptRaw?.status === 'SUBMITTED' || existingAttemptRaw?.status === 'GRADED') {
-      return jsonNoStore(
-        { error: 'Anda sudah menyelesaikan ujian ini.', submitted: true, attemptId: existingAttemptRaw.id },
-        { status: 409 }
+      return clearCbtExamGateCookie(
+        jsonNoStore(
+          { error: 'Anda sudah menyelesaikan ujian ini.', submitted: true, attemptId: existingAttemptRaw.id },
+          { status: 409 }
+        )
       );
     }
 
     const nowMs = Date.now();
     let existingAttempt = existingAttemptRaw as Record<string, unknown> | null;
+    let shouldLogResumePin = false;
 
     if (existingAttempt && existingAttempt.status === 'IN_PROGRESS') {
+      if (exam.require_pin) {
+        const hasProvidedPin = typeof pin === 'string' && pin.trim().length > 0;
+        if (hasProvidedPin) {
+          const pinErrRes = await verifyExamPinWithRateLimit({
+            exam: exam as Record<string, unknown>,
+            examId: exam_id,
+            studentId: student.studentId,
+            providedPin: pin,
+            nowMs,
+          });
+          if (pinErrRes) return pinErrRes;
+          shouldLogResumePin = true;
+        } else if (
+          !hasValidExamGateCookie(request, student, exam_id, String(existingAttempt.id))
+        ) {
+          let subjectName: string | null = null;
+          if (exam.subject_id && isSupabaseAdminConfigured()) {
+            const mainDb = createSupabaseAdminClient();
+            const { data: subj } = await mainDb
+              .from('subjects')
+              .select('name')
+              .eq('id', exam.subject_id)
+              .maybeSingle();
+            subjectName = (subj?.name as string | undefined) || null;
+          }
+          return clearCbtExamGateCookie(
+            jsonNoStore(
+              {
+                error: 'Masukkan PIN sesi ujian untuk melanjutkan ujian.',
+                requirePin: true,
+                isResume: true,
+                exam: {
+                  id: exam.id,
+                  title: exam.title,
+                  subject_name: subjectName,
+                },
+              },
+              { status: 403 }
+            )
+          );
+        }
+      }
+
       existingAttempt = await applyPendingUnlockResumeIfNeeded(cbtDb, existingAttempt, nowMs);
 
       if (exam.timing_mode === 'PER_TYPE' && existingAttempt.section_state_json) {
@@ -322,25 +463,49 @@ export async function POST(request: NextRequest) {
         }
         if (synced.allFinished) {
           await finalizeAndGradeAttempt(cbtDb, existingAttempt.id as string, 'SUBMIT');
-          return jsonNoStore(
-            {
-              error: 'Waktu pengerjaan seluruh bagian ujian telah habis dan jawaban sudah dikumpulkan otomatis.',
-              submitted: true,
-              attemptId: existingAttempt.id,
-            },
-            { status: 409 }
+          return clearCbtExamGateCookie(
+            jsonNoStore(
+              {
+                error: 'Waktu pengerjaan seluruh bagian ujian telah habis dan jawaban sudah dikumpulkan otomatis.',
+                submitted: true,
+                attemptId: existingAttempt.id,
+              },
+              { status: 409 }
+            )
           );
         }
       } else if (nowMs > new Date(existingAttempt.ends_at as string).getTime()) {
         await finalizeAndGradeAttempt(cbtDb, existingAttempt.id as string, 'SUBMIT');
-        return jsonNoStore(
-          {
-            error: 'Waktu pengerjaan ujian Anda telah habis dan jawaban sudah dikumpulkan otomatis.',
-            submitted: true,
-            attemptId: existingAttempt.id,
-          },
-          { status: 409 }
+        return clearCbtExamGateCookie(
+          jsonNoStore(
+            {
+              error: 'Waktu pengerjaan ujian Anda telah habis dan jawaban sudah dikumpulkan otomatis.',
+              submitted: true,
+              attemptId: existingAttempt.id,
+            },
+            { status: 409 }
+          )
         );
+      }
+
+      if (shouldLogResumePin) {
+        try {
+          const { error: resumeLogErr } = await cbtDb.from('cbt_proctoring_logs').insert({
+            attempt_id: existingAttempt.id,
+            exam_id,
+            student_id: student.studentId,
+            event_type: 'RESUME',
+            detail_json: {
+              pin_verified: true,
+              source: source ?? 'dashboard',
+              resumed_at: new Date(nowMs).toISOString(),
+            },
+          });
+          // Non-blocking: jangan menghambat siswa jika migrasi 0005 belum dijalankan di DB-3
+          void resumeLogErr;
+        } catch {
+          // Non-blocking
+        }
       }
     }
 
@@ -355,59 +520,25 @@ export async function POST(request: NextRequest) {
         return jsonNoStore({ error: 'Waktu masuk ujian telah berakhir.' }, { status: 403 });
       }
       if (exam.require_pin) {
-        const expectedPin = typeof exam.exam_pin === 'string' ? exam.exam_pin.trim() : '';
-        if (!/^\d{6}$/.test(expectedPin)) {
-          return jsonNoStore(
-            { error: 'PIN sesi ujian belum tersedia. Hubungi Pengawas atau Panitia Ujian.' },
-            { status: 403 }
-          );
-        }
-
-        const pinRateKey = `cbt_exam_pin:${student.studentId}:${exam_id}`;
-        const pinRate = await getRateLimitState(pinRateKey);
-        if (pinRate.lockedUntil && pinRate.lockedUntil > nowMs) {
-          const retryAfter = Math.max(1, Math.ceil((pinRate.lockedUntil - nowMs) / 1000));
-          const waitMin = Math.max(1, Math.ceil(retryAfter / 60));
-          return jsonNoStore(
-            {
-              error: `Terlalu banyak percobaan PIN salah. Silakan tunggu ${waitMin} menit atau konfirmasi PIN ke Pengawas.`,
-            },
-            { status: 429, headers: { 'Retry-After': String(retryAfter) } }
-          );
-        }
-
-        const providedPin = (pin ?? '').trim();
-        if (!/^\d{6}$/.test(providedPin)) {
-          return jsonNoStore(
-            { error: 'PIN sesi ujian harus berupa tepat 6 digit angka.' },
-            { status: 400 }
-          );
-        }
-
-        if (!isEqualTokenTimingSafe(providedPin, expectedPin)) {
-          const nextPinRate = await incrementRateLimit(pinRateKey, {
-            ttlSeconds: 300,
-            lockoutThreshold: 5,
-            lockoutDurationMs: 300_000,
-          });
-          if (nextPinRate.lockedUntil && nextPinRate.lockedUntil > nowMs) {
-            const retryAfter = Math.max(1, Math.ceil((nextPinRate.lockedUntil - nowMs) / 1000));
-            return jsonNoStore(
+        if (pin === undefined) {
+          return clearCbtExamGateCookie(
+            jsonNoStore(
               {
-                error:
-                  'Terlalu banyak percobaan PIN salah. Akses verifikasi PIN ditangguhkan sementara selama 5 menit.',
+                error: 'Silakan mulai ujian ber-PIN melalui halaman daftar ujian CBT.',
+                requireStartFromDashboard: true,
               },
-              { status: 429, headers: { 'Retry-After': String(retryAfter) } }
-            );
-          }
-          const remainingAttempts = Math.max(1, 5 - nextPinRate.count);
-          return jsonNoStore(
-            { error: `PIN sesi ujian tidak sesuai. Sisa percobaan: ${remainingAttempts} kali.` },
-            { status: 403 }
+              { status: 403 }
+            )
           );
         }
-
-        await clearRateLimit(pinRateKey);
+        const pinErrRes = await verifyExamPinWithRateLimit({
+          exam: exam as Record<string, unknown>,
+          examId: exam_id,
+          studentId: student.studentId,
+          providedPin: pin,
+          nowMs,
+        });
+        if (pinErrRes) return pinErrRes;
       }
     }
 
@@ -555,7 +686,7 @@ export async function POST(request: NextRequest) {
       subjectName = (subj?.name as string | undefined) || null;
     }
 
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         ok: true,
         student: {
@@ -601,6 +732,17 @@ export async function POST(request: NextRequest) {
       },
       { headers: NO_STORE_HEADERS }
     );
+
+    if (exam.require_pin) {
+      setCbtExamGateCookie(response, {
+        studentId: student.studentId,
+        sessionToken: student.sessionToken,
+        examId: String(exam.id),
+        attemptId: String(attempt.id),
+      });
+    }
+
+    return response;
   } catch (err) {
     return withNoStoreCookieClearOn401(
       apiErrorResponse(err, 'Gagal membuka sesi ujian CBT.', 500, 'POST /api/cbt/student/attempt')
@@ -1111,13 +1253,15 @@ export async function PUT(request: NextRequest) {
       return jsonNoStore({ error: 'Gagal memproses pengumpulan ujian.' }, { status: 500 });
     }
 
-    return jsonNoStore({
-      ok: true,
-      attemptId: result.attemptId,
-      status: result.status,
-      hasEssay: result.hasEssay,
-      alreadySubmitted: result.alreadyFinalized,
-    });
+    return clearCbtExamGateCookie(
+      jsonNoStore({
+        ok: true,
+        attemptId: result.attemptId,
+        status: result.status,
+        hasEssay: result.hasEssay,
+        alreadySubmitted: result.alreadyFinalized,
+      })
+    );
   } catch (err) {
     return withNoStoreCookieClearOn401(
       apiErrorResponse(err, 'Gagal mengumpulkan jawaban ujian.', 500, 'PUT /api/cbt/student/attempt')

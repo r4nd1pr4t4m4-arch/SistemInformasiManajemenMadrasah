@@ -4,6 +4,7 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { createCbtSupabaseAdminClient } from '@/lib/supabase/cbt-admin';
 import {
   CBT_SESSION_COOKIE,
+  clearCbtExamGateCookie,
   getCurrentCbtStudent,
   toPublicCbtStudent,
 } from '@/lib/cbt/session';
@@ -38,6 +39,7 @@ function clearCbtSessionCookie(res: NextResponse): void {
     path: '/',
     maxAge: 0,
   });
+  clearCbtExamGateCookie(res);
 }
 
 export async function GET() {
@@ -218,13 +220,15 @@ export async function GET() {
       };
     });
 
-    return jsonNoStore({
+    const res = jsonNoStore({
       ok: true,
       serverNow: new Date(nowMs).toISOString(),
       student: toPublicCbtStudent(student),
       globalShowResult,
       exams: enriched,
     });
+    clearCbtExamGateCookie(res);
+    return res;
   } catch (err) {
     return withNoStore(
       apiErrorResponse(err, 'Gagal memuat dashboard ujian siswa.', 500, 'GET /api/cbt/student/exams')

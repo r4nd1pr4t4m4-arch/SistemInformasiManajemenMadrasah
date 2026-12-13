@@ -97,7 +97,10 @@ export function CbtStudentDashboardClient({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Modal states
-  const [pinExam, setPinExam] = useState<CbtStudentExamItem | null>(null);
+  const [pinDialog, setPinDialog] = useState<{
+    exam: CbtStudentExamItem;
+    mode: 'start' | 'resume';
+  } | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinErrorNonce, setPinErrorNonce] = useState(0);
@@ -109,6 +112,7 @@ export function CbtStudentDashboardClient({
   const [pendingLandscapeStart, setPendingLandscapeStart] = useState<{
     exam: CbtStudentExamItem;
     pin?: string;
+    mode?: 'start' | 'resume';
   } | null>(null);
 
   // Modal Kartu Ujian Siswa
@@ -133,7 +137,7 @@ export function CbtStudentDashboardClient({
 
   const closeAllModals = useCallback(() => {
     cardAbortRef.current?.abort();
-    setPinExam(null);
+    setPinDialog(null);
     setPinInput('');
     setPinError(null);
     setPreStartExam(null);
@@ -400,7 +404,7 @@ export function CbtStudentDashboardClient({
         const res = await fetch('/api/cbt/student/attempt', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ exam_id: exam.id, pin }),
+          body: JSON.stringify({ exam_id: exam.id, pin, source: 'dashboard' }),
         });
 
         if (res.status === 401) {
@@ -428,7 +432,10 @@ export function CbtStudentDashboardClient({
             'Gagal memulai ujian.'
           );
           if (exam.require_pin) {
-            setPinExam(exam);
+            setPinDialog({
+              exam,
+              mode: exam.student_status === 'SEDANG' ? 'resume' : 'start',
+            });
             setPinInput(pin || '');
             setPinError(errMsg);
             setPinErrorNonce((n) => n + 1);
@@ -449,7 +456,10 @@ export function CbtStudentDashboardClient({
       } catch {
         const errMsg = 'Gagal terhubung ke server. Periksa koneksi internet Anda.';
         if (exam.require_pin) {
-          setPinExam(exam);
+          setPinDialog({
+            exam,
+            mode: exam.student_status === 'SEDANG' ? 'resume' : 'start',
+          });
           setPinInput(pin || '');
           setPinError(errMsg);
           setPinErrorNonce((n) => n + 1);
@@ -506,6 +516,13 @@ export function CbtStudentDashboardClient({
     if (action === 'NONE') return;
 
     if (action === 'RESUME') {
+      if (exam.require_pin) {
+        closeAllModals();
+        setPinDialog({ exam, mode: 'resume' });
+        setPinInput('');
+        setPinError(null);
+        return;
+      }
       router.push(`/cbt/ujian/${exam.id}`);
       return;
     }
@@ -516,7 +533,7 @@ export function CbtStudentDashboardClient({
 
     closeAllModals();
     if (exam.require_pin) {
-      setPinExam(exam);
+      setPinDialog({ exam, mode: 'start' });
       setPinInput('');
       setPinError(null);
     } else if (exam.timing_mode === 'PER_TYPE') {
@@ -556,7 +573,7 @@ export function CbtStudentDashboardClient({
   }
 
   async function submitPin(rawPin: string) {
-    if (!pinExam || startingRef.current) return;
+    if (!pinDialog || startingRef.current) return;
     const validation = validateExamPinInput(rawPin);
     if (!validation.valid) {
       setPinError(validation.error);
@@ -567,19 +584,23 @@ export function CbtStudentDashboardClient({
     if (
       typeof window !== 'undefined' &&
       shouldRequireMobileLandscapeGate({
-        requireLandscape: pinExam.require_landscape,
+        requireLandscape: pinDialog.exam.require_landscape,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
       })
     ) {
-      const targetExam = pinExam;
-      setPinExam(null);
+      const target = pinDialog;
+      setPinDialog(null);
       setPinError(null);
-      setPendingLandscapeStart({ exam: targetExam, pin: validation.normalizedPin });
+      setPendingLandscapeStart({
+        exam: target.exam,
+        pin: validation.normalizedPin,
+        mode: target.mode,
+      });
       return;
     }
 
-    await startExam(pinExam, validation.normalizedPin);
+    await startExam(pinDialog.exam, validation.normalizedPin);
   }
 
   async function handleSubmitPin(e: FormEvent) {
@@ -986,11 +1007,18 @@ export function CbtStudentDashboardClient({
                             <button
                               type="button"
                               disabled={starting}
+                              aria-busy={isStartingThisExam || undefined}
                               onClick={() => handleClickExam(ex)}
-                              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition shrink-0"
+                              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition disabled:opacity-60 shrink-0"
                             >
-                              <PlayCircle className="w-4 h-4" />
-                              <span>Lanjutkan</span>
+                              {isStartingThisExam ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <PlayCircle className="w-4 h-4" />
+                              )}
+                              <span>
+                                {isStartingThisExam ? 'Melanjutkan...' : 'Lanjutkan'}
+                              </span>
                             </button>
                           )}
 
@@ -1037,7 +1065,8 @@ export function CbtStudentDashboardClient({
       </main>
 
       <CbtExamPinModal
-        exam={pinExam}
+        exam={pinDialog?.exam ?? null}
+        mode={pinDialog?.mode ?? 'start'}
         pinInput={pinInput}
         pinError={pinError}
         pinErrorNonce={pinErrorNonce}
@@ -1052,7 +1081,7 @@ export function CbtStudentDashboardClient({
         onSubmit={handleSubmitPin}
         onClose={() => {
           if (starting) return;
-          setPinExam(null);
+          setPinDialog(null);
           setPinInput('');
           setPinError(null);
         }}
@@ -1088,7 +1117,10 @@ export function CbtStudentDashboardClient({
           const prev = pendingLandscapeStart;
           setPendingLandscapeStart(null);
           if (prev.exam.require_pin) {
-            setPinExam(prev.exam);
+            setPinDialog({
+              exam: prev.exam,
+              mode: prev.mode ?? (prev.exam.student_status === 'SEDANG' ? 'resume' : 'start'),
+            });
             setPinInput(prev.pin || '');
           } else if (prev.exam.timing_mode === 'PER_TYPE') {
             setPreStartExam(prev.exam);

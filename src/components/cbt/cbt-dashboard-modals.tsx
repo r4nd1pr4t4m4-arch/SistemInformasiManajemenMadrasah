@@ -80,6 +80,7 @@ function PerTypeScheduleBreakdown({
 
 interface CbtExamPinModalProps {
   exam: CbtStudentExamItem | null;
+  mode?: 'start' | 'resume';
   pinInput: string;
   pinError: string | null;
   pinErrorNonce?: number;
@@ -94,6 +95,7 @@ interface CbtExamPinModalProps {
 
 function CbtExamPinModalBody({
   exam,
+  mode = 'start',
   pinInput,
   pinError,
   pinErrorNonce = 0,
@@ -108,6 +110,7 @@ function CbtExamPinModalBody({
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const errorId = useId();
+  const isResume = mode === 'resume';
 
   useFocusTrap(dialogRef, true);
   useModalDialogBehavior(true, starting, onClose);
@@ -132,7 +135,7 @@ function CbtExamPinModalBody({
         <div className="shrink-0 flex items-center justify-between gap-3 border-b border-slate-100 px-4 sm:px-5 py-3.5 sm:py-4">
           <div className="min-w-0">
             <h3 id={titleId} className="text-sm font-extrabold text-slate-900">
-              Masukkan PIN Sesi Ujian
+              {isResume ? 'Masukkan PIN untuk Melanjutkan Ujian' : 'Masukkan PIN Sesi Ujian'}
             </h3>
             <p className="text-[11px] text-slate-500 truncate mt-0.5">{exam.title}</p>
           </div>
@@ -147,12 +150,14 @@ function CbtExamPinModalBody({
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
-          <PerTypeScheduleBreakdown
-            exam={exam}
-            title="Rincian Waktu Per Tipe Soal (Berurutan & Terkunci)"
-            note="Setiap tipe soal memiliki waktu terpisah. Setelah waktu habis atau Anda berpindah ke tipe berikutnya, tipe soal sebelumnya terkunci dan tidak dapat dibuka kembali."
-          />
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
+          {!isResume && (
+            <PerTypeScheduleBreakdown
+              exam={exam}
+              title="Rincian Waktu Per Tipe Soal (Berurutan & Terkunci)"
+              note="Setiap tipe soal memiliki waktu terpisah. Setelah waktu habis atau Anda berpindah ke tipe berikutnya, tipe soal sebelumnya terkunci dan tidak dapat dibuka kembali."
+            />
+          )}
 
           {!online && (
             <div
@@ -218,7 +223,13 @@ function CbtExamPinModalBody({
                 className="flex-1 min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {starting && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{starting ? 'Memverifikasi...' : 'Verifikasi PIN & Mulai'}</span>
+                <span>
+                  {starting
+                    ? 'Memverifikasi...'
+                    : isResume
+                    ? 'Verifikasi PIN & Lanjutkan'
+                    : 'Verifikasi PIN & Mulai'}
+                </span>
               </button>
             </div>
           </form>
@@ -468,7 +479,7 @@ function CbtMobileLandscapeModalBody({
       <div
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-sm max-h-[90dvh] overflow-y-auto p-6 text-center space-y-4"
+        className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-sm max-h-[90dvh] overflow-y-auto overflow-x-hidden p-5 sm:p-6 text-center space-y-4"
       >
         <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
           <Smartphone className="w-8 h-8 rotate-90 animate-pulse" />

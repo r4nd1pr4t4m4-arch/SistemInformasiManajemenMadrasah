@@ -7,11 +7,13 @@ import {
   useMemo,
   useRef,
   useState,
+  type FormEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
   AlertTriangle,
   Eraser,
+  KeyRound,
   Loader2,
   Lock,
   Maximize2,
@@ -19,10 +21,13 @@ import {
   ShieldAlert,
   Smartphone,
   Trash2,
+  WifiOff,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
+import { CodeBoxInput } from '@/components/ui/code-box-input';
 import {
   CBT_QUESTION_TYPE_LABELS,
   type CbtAttemptSectionState,
@@ -1164,5 +1169,228 @@ export function CbtExamDialogs({
         if (!submitting) onClose();
       }}
     />
+  );
+}
+
+interface CbtRunnerResumePinGateProps {
+  examTitle: string;
+  subjectName: string | null;
+  headerBgClass: string;
+  headerSubTextClass: string;
+  studentProfile: {
+    studentId?: string | null;
+    fullName: string;
+    avatarUrl?: string | null;
+  };
+  pinInput: string;
+  pinError: string | null;
+  pinErrorNonce: number;
+  verifying: boolean;
+  isOnline: boolean;
+  onPinInputChange: (value: string) => void;
+  onCompletePin: (code: string) => void;
+  onAutoResetPin: () => void;
+  onSubmit: (e: FormEvent) => void;
+  onBackToDashboard: () => void;
+}
+
+export function CbtRunnerResumePinGate({
+  examTitle,
+  subjectName,
+  headerBgClass,
+  headerSubTextClass,
+  studentProfile,
+  pinInput,
+  pinError,
+  pinErrorNonce,
+  verifying,
+  isOnline,
+  onPinInputChange,
+  onCompletePin,
+  onAutoResetPin,
+  onSubmit,
+  onBackToDashboard,
+}: CbtRunnerResumePinGateProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const errorId = useId();
+
+  useFocusTrap(dialogRef, true);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
+  const canSubmit = !verifying && isOnline && pinInput.replace(/\D/g, '').length === 6;
+
+  return (
+    <div className="fixed inset-0 h-dvh w-full overflow-hidden bg-slate-100 select-none">
+      {/* Pratinjau kerangka ruang ujian yang diblur (soal asli belum dikirim server sebelum PIN valid) */}
+      <div
+        aria-hidden="true"
+        className="h-full w-full flex flex-col blur-md scale-[1.01] pointer-events-none select-none opacity-80 overflow-hidden"
+      >
+        <header className={`shrink-0 ${headerBgClass} text-white px-4 py-3 shadow-sm`}>
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CbtStudentAvatar
+                fullName={studentProfile.fullName}
+                seed={studentProfile.studentId || studentProfile.fullName}
+                avatarUrl={studentProfile.avatarUrl}
+                size="xs"
+                className="ring-1 ring-white/30 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold truncate">{examTitle}</p>
+                <p className={`text-[11px] truncate ${headerSubTextClass}`}>
+                  Soal --/-- · Menunggu verifikasi PIN
+                </p>
+              </div>
+            </div>
+            <div className="h-9 w-24 sm:w-28 rounded-xl bg-white/15 border border-white/20 shrink-0" />
+          </div>
+        </header>
+
+        <div className="max-w-6xl w-full mx-auto flex-1 min-h-0 overflow-hidden p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-[1fr_280px] gap-5">
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-xs overflow-hidden">
+            <div className="flex items-center justify-between gap-2">
+              <div className="h-5 w-28 sm:w-32 rounded-lg bg-slate-200" />
+              <div className="h-6 w-20 sm:w-24 rounded-full bg-slate-100" />
+            </div>
+            <div className="space-y-3 pt-2">
+              <div className="h-4 w-full rounded bg-slate-200" />
+              <div className="h-4 w-11/12 rounded bg-slate-200" />
+              <div className="h-4 w-3/4 rounded bg-slate-100" />
+            </div>
+            <div className="space-y-2.5 pt-4">
+              {[0, 1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className="h-12 rounded-2xl border border-slate-200 bg-slate-50 px-4 flex items-center gap-3"
+                >
+                  <div className="w-6 h-6 rounded-full bg-slate-200 shrink-0" />
+                  <div className="h-3.5 w-2/3 rounded bg-slate-200" />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <aside className="hidden lg:block bg-white rounded-3xl border border-slate-200 p-5 space-y-4 shadow-xs overflow-hidden">
+            <div className="h-4 w-32 rounded bg-slate-200" />
+            <div className="grid grid-cols-5 gap-2">
+              {Array.from({ length: 20 }).map((_, idx) => (
+                <div key={idx} className="h-9 rounded-xl bg-slate-100 border border-slate-200" />
+              ))}
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      {/* Modal Verifikasi Ulang PIN */}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      >
+        <div
+          ref={dialogRef}
+          className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm max-h-[90dvh] flex flex-col overflow-hidden"
+        >
+          <div className="shrink-0 flex items-start gap-3 border-b border-slate-100 px-4 sm:px-5 py-3.5 sm:py-4">
+            <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0 mt-0.5">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h1 id={titleId} className="text-sm font-extrabold text-slate-900 leading-snug">
+                Masukkan PIN untuk Melanjutkan Ujian
+              </h1>
+              <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                {examTitle}
+                {subjectName ? ` · ${subjectName}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
+            {!isOnline && (
+              <div
+                role="alert"
+                className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-900 flex items-center gap-2"
+              >
+                <WifiOff className="w-4 h-4 shrink-0 text-amber-700" />
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  Koneksi internet terputus. Sambungkan jaringan untuk memverifikasi PIN.
+                </span>
+              </div>
+            )}
+
+            {pinError && (
+              <div
+                id={errorId}
+                role="alert"
+                className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800 flex items-center gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{pinError}</span>
+              </div>
+            )}
+
+            <form onSubmit={onSubmit} noValidate className="space-y-3.5">
+              <div className="space-y-2">
+                <label
+                  htmlFor="cbt-runner-resume-pin-input"
+                  className="block text-xs font-semibold text-slate-700 text-center"
+                >
+                  Kode PIN Sesi (6 Digit Angka)
+                </label>
+                <CodeBoxInput
+                  id="cbt-runner-resume-pin-input"
+                  value={pinInput}
+                  onChange={onPinInputChange}
+                  onComplete={onCompletePin}
+                  onAutoReset={onAutoResetPin}
+                  autoFocus
+                  required
+                  invalid={Boolean(pinError)}
+                  shakeTrigger={pinErrorNonce}
+                  autoResetOnShake
+                  disabled={verifying || !isOnline}
+                  align="center"
+                  size="lg"
+                  ariaLabel="Kode PIN Sesi Ujian 6 digit untuk melanjutkan ujian"
+                  ariaDescribedBy={pinError ? errorId : undefined}
+                />
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={verifying}
+                  onClick={onBackToDashboard}
+                  className="min-h-[42px] sm:w-auto px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 disabled:opacity-50"
+                >
+                  Kembali
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canSubmit}
+                  aria-busy={verifying || undefined}
+                  className="flex-1 min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {verifying && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{verifying ? 'Memverifikasi...' : 'Verifikasi PIN & Lanjutkan'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

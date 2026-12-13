@@ -15,6 +15,7 @@ export interface MonitorLogItem {
   event_type: string;
   created_at: string;
   actor_name?: string | null;
+  detail_json?: Record<string, unknown> | null;
 }
 
 export interface MonitorRow {

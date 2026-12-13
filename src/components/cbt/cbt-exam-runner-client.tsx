@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
@@ -41,12 +41,14 @@ import { CbtClozeRenderer } from '@/components/cbt/cbt-cloze-renderer';
 import { CbtTrueFalseTable } from '@/components/cbt/cbt-true-false-table';
 import { CbtMatchingBoard } from '@/components/cbt/cbt-matching-board';
 import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
+import { validateExamPinInput } from '@/lib/cbt/student-dashboard-helpers';
 import {
   CbtExamCanvasModal,
   CbtExamDialogs,
   CbtExamNavigatorDrawer,
   CbtExamSecurityOverlays,
   CbtExamZoomModal,
+  CbtRunnerResumePinGate,
 } from '@/components/cbt/cbt-exam-modals';
 import { extractClozeBlanksFromOptions } from '@/lib/domain/cbt';
 import { getStudentExamTheme } from '@/lib/cbt/exam-theme';
@@ -97,6 +99,17 @@ export function CbtExamRunnerClient({
     isValidExamId ? null : 'ID ujian tidak valid.'
   );
   const [retryableFatalError, setRetryableFatalError] = useState(false);
+
+  // Gerbang verifikasi ulang PIN saat akses langsung /cbt/ujian/[examId] tanpa cookie gate
+  const [resumePinGate, setResumePinGate] = useState<{
+    examTitle: string;
+    subjectName: string | null;
+  } | null>(null);
+  const [resumePinInput, setResumePinInput] = useState('');
+  const [resumePinError, setResumePinError] = useState<string | null>(null);
+  const [resumePinErrorNonce, setResumePinErrorNonce] = useState(0);
+  const [verifyingResumePin, setVerifyingResumePin] = useState(false);
+  const verifyingResumePinRef = useRef(false);
 
   const [attemptId, setAttemptId] = useState<string | null>(null);
   const [examTitle, setExamTitle] = useState('Ujian CBT');
@@ -394,10 +407,16 @@ export function CbtExamRunnerClient({
         setNavOpen(false);
       }
     };
+    const onBaseOnline = () => setIsOnline(true);
+    const onBaseOffline = () => setIsOnline(false);
     mqDesktop.addEventListener('change', onMqChange);
+    window.addEventListener('online', onBaseOnline);
+    window.addEventListener('offline', onBaseOffline);
     return () => {
       window.clearTimeout(id);
       mqDesktop.removeEventListener('change', onMqChange);
+      window.removeEventListener('online', onBaseOnline);
+      window.removeEventListener('offline', onBaseOffline);
     };
   }, []);
 
@@ -430,6 +449,148 @@ export function CbtExamRunnerClient({
     }, 3200);
   }, []);
 
+  type AttemptInitPayload = {
+    ok?: boolean;
+    error?: string;
+    locked?: boolean;
+    disqualified?: boolean;
+    submitted?: boolean;
+    attemptId?: string;
+    requirePin?: boolean;
+    isResume?: boolean;
+    requireStartFromDashboard?: boolean;
+    student?: {
+      student_id?: string | null;
+      full_name?: string | null;
+      username?: string | null;
+      participant_number?: string | null;
+      avatar_url?: string | null;
+    };
+    attempt?: {
+      id: string;
+      remaining_seconds: number;
+      violation_count: number;
+      timing_mode?: CbtTimingMode;
+      section_state?: CbtAttemptSectionState | null;
+      active_section_type?: CbtQuestionType | null;
+      section_remaining_seconds?: number | null;
+      early_action_threshold_seconds?: number;
+    };
+    exam?: {
+      title: string;
+      subject_name?: string | null;
+      timing_mode?: CbtTimingMode;
+      duration_minutes?: number;
+      anti_cheat_config?: { detectTabSwitch?: boolean };
+    };
+    config?: {
+      max_violations: number;
+      enable_essay_canvas: boolean;
+      enable_portrait_lock: boolean;
+      require_fullscreen?: boolean;
+      block_copy_paste?: boolean;
+    };
+    questions?: ExamQuestion[];
+    answers?: Array<{
+      question_id: string;
+      answer_json: Record<string, unknown>;
+      is_flagged: boolean;
+      essay_canvas_url: string | null;
+      audio_play_count?: number;
+    }>;
+  };
+
+  const applyLoadedAttemptPayload = useCallback((json: AttemptInitPayload) => {
+    if (!json.attempt) return;
+
+    setResumePinGate(null);
+    setResumePinInput('');
+    setResumePinError(null);
+    setAttemptId(json.attempt.id);
+    setExamTitle(json.exam?.title || 'Ujian CBT');
+    setExamSubjectName(json.exam?.subject_name ?? null);
+    if (typeof json.exam?.duration_minutes === 'number' && json.exam.duration_minutes > 0) {
+      setExamDurationMinutes(json.exam.duration_minutes);
+    }
+
+    if (json.student) {
+      const wmParts = [
+        json.student.full_name?.trim(),
+        json.student.participant_number?.trim() || json.student.username?.trim(),
+      ].filter(Boolean);
+      setStudentWatermark(wmParts.join(' · '));
+      setStudentProfile({
+        studentId: json.student.student_id ?? null,
+        fullName:
+          json.student.full_name?.trim() || json.student.username?.trim() || 'Peserta CBT',
+        avatarUrl: json.student.avatar_url ?? null,
+        participantNumber:
+          json.student.participant_number?.trim() || json.student.username?.trim() || null,
+      });
+    }
+
+    const loadedQuestions = json.questions || [];
+    const nextTimingMode: CbtTimingMode =
+      json.attempt.timing_mode === 'PER_TYPE' || json.exam?.timing_mode === 'PER_TYPE'
+        ? 'PER_TYPE'
+        : 'GLOBAL';
+    const nextSectionState = json.attempt.section_state ?? null;
+    const nextActiveSection =
+      nextTimingMode === 'PER_TYPE' && nextSectionState
+        ? nextSectionState.sections[nextSectionState.current_index] || null
+        : null;
+    activeSectionTypeRef.current = nextActiveSection?.type ?? null;
+
+    setQuestions(loadedQuestions);
+    setRemainingSec(json.attempt.remaining_seconds);
+    setTimingMode(nextTimingMode);
+    setSectionState(nextSectionState);
+    setSectionRemainingSec(
+      typeof json.attempt.section_remaining_seconds === 'number'
+        ? json.attempt.section_remaining_seconds
+        : null
+    );
+    if (
+      typeof json.attempt.early_action_threshold_seconds === 'number' &&
+      json.attempt.early_action_threshold_seconds > 0
+    ) {
+      setEarlyActionThresholdSec(json.attempt.early_action_threshold_seconds);
+    }
+    if (nextTimingMode === 'PER_TYPE' && nextActiveSection) {
+      const firstIdx = loadedQuestions.findIndex(
+        (q) => q.question_type === nextActiveSection.type
+      );
+      if (firstIdx >= 0) setCurrentIdx(firstIdx);
+    } else if (loadedQuestions.length > 0) {
+      setCurrentIdx(0);
+    }
+
+    setViolationCount(json.attempt.violation_count || 0);
+    setMaxViolations(json.config?.max_violations ?? 3);
+    setDetectTabSwitch(json.exam?.anti_cheat_config?.detectTabSwitch !== false);
+    setRequireFullscreen(Boolean(json.config?.require_fullscreen));
+    setBlockCopyPaste(json.config?.block_copy_paste !== false);
+    setEnableEssayCanvas(json.config?.enable_essay_canvas ?? true);
+    setEnablePortraitLock(Boolean(json.config?.enable_portrait_lock));
+
+    const ansMap: Record<string, Record<string, unknown>> = {};
+    const flagMap: Record<string, boolean> = {};
+    const canvasMap: Record<string, string> = {};
+    const audioMap: Record<string, number> = {};
+    for (const a of json.answers || []) {
+      ansMap[a.question_id] = a.answer_json || {};
+      flagMap[a.question_id] = Boolean(a.is_flagged);
+      if (a.essay_canvas_url) canvasMap[a.question_id] = a.essay_canvas_url;
+      if (typeof a.audio_play_count === 'number' && a.audio_play_count > 0) {
+        audioMap[a.question_id] = a.audio_play_count;
+      }
+    }
+    setAnswers(ansMap);
+    setFlags(flagMap);
+    setCanvasDataUrls(canvasMap);
+    setAudioPlayCounts(audioMap);
+  }, []);
+
   // Init / Resume Attempt
   useEffect(() => {
     if (!isValidExamId) return;
@@ -440,61 +601,16 @@ export function CbtExamRunnerClient({
       setLoading(true);
       setFatalError(null);
       setRetryableFatalError(false);
+      setResumePinGate(null);
       try {
         const res = await fetch('/api/cbt/student/attempt', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ exam_id: examId }),
+          body: JSON.stringify({ exam_id: examId, source: 'direct_url' }),
           signal: controller.signal,
         });
 
-        const json = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          error?: string;
-          locked?: boolean;
-          disqualified?: boolean;
-          submitted?: boolean;
-          attemptId?: string;
-          student?: {
-            student_id?: string | null;
-            full_name?: string | null;
-            username?: string | null;
-            participant_number?: string | null;
-            avatar_url?: string | null;
-          };
-          attempt?: {
-            id: string;
-            remaining_seconds: number;
-            violation_count: number;
-            timing_mode?: CbtTimingMode;
-            section_state?: CbtAttemptSectionState | null;
-            active_section_type?: CbtQuestionType | null;
-            section_remaining_seconds?: number | null;
-            early_action_threshold_seconds?: number;
-          };
-          exam?: {
-            title: string;
-            subject_name?: string | null;
-            timing_mode?: CbtTimingMode;
-            duration_minutes?: number;
-            anti_cheat_config?: { detectTabSwitch?: boolean };
-          };
-          config?: {
-            max_violations: number;
-            enable_essay_canvas: boolean;
-            enable_portrait_lock: boolean;
-            require_fullscreen?: boolean;
-            block_copy_paste?: boolean;
-          };
-          questions?: ExamQuestion[];
-          answers?: Array<{
-            question_id: string;
-            answer_json: Record<string, unknown>;
-            is_flagged: boolean;
-            essay_canvas_url: string | null;
-            audio_play_count?: number;
-          }>;
-        } | null;
+        const json = (await res.json().catch(() => null)) as AttemptInitPayload | null;
 
         if (!active || controller.signal.aborted) return;
 
@@ -504,6 +620,21 @@ export function CbtExamRunnerClient({
         }
         if (json?.submitted && json?.attemptId) {
           router.replace(`/cbt/hasil/${json.attemptId}`);
+          return;
+        }
+        if (json?.requireStartFromDashboard) {
+          router.replace('/cbt');
+          return;
+        }
+        if (json?.requirePin) {
+          setExamTitle(json.exam?.title || 'Ujian CBT');
+          setExamSubjectName(json.exam?.subject_name ?? null);
+          setResumePinGate({
+            examTitle: json.exam?.title || 'Ujian CBT',
+            subjectName: json.exam?.subject_name ?? null,
+          });
+          setResumePinInput('');
+          setResumePinError(null);
           return;
         }
         if (json?.locked || json?.disqualified) {
@@ -525,89 +656,7 @@ export function CbtExamRunnerClient({
           return;
         }
 
-        setAttemptId(json.attempt.id);
-        setExamTitle(json.exam?.title || 'Ujian CBT');
-        setExamSubjectName(json.exam?.subject_name ?? null);
-        if (typeof json.exam?.duration_minutes === 'number' && json.exam.duration_minutes > 0) {
-          setExamDurationMinutes(json.exam.duration_minutes);
-        }
-
-        if (json.student) {
-          const wmParts = [
-            json.student.full_name?.trim(),
-            json.student.participant_number?.trim() || json.student.username?.trim(),
-          ].filter(Boolean);
-          setStudentWatermark(wmParts.join(' · '));
-          setStudentProfile({
-            studentId: json.student.student_id ?? null,
-            fullName:
-              json.student.full_name?.trim() || json.student.username?.trim() || 'Peserta CBT',
-            avatarUrl: json.student.avatar_url ?? null,
-            participantNumber:
-              json.student.participant_number?.trim() || json.student.username?.trim() || null,
-          });
-        }
-
-        const loadedQuestions = json.questions || [];
-        const nextTimingMode: CbtTimingMode =
-          json.attempt.timing_mode === 'PER_TYPE' || json.exam?.timing_mode === 'PER_TYPE'
-            ? 'PER_TYPE'
-            : 'GLOBAL';
-        const nextSectionState = json.attempt.section_state ?? null;
-        const nextActiveSection =
-          nextTimingMode === 'PER_TYPE' && nextSectionState
-            ? nextSectionState.sections[nextSectionState.current_index] || null
-            : null;
-        activeSectionTypeRef.current = nextActiveSection?.type ?? null;
-
-        setQuestions(loadedQuestions);
-        setRemainingSec(json.attempt.remaining_seconds);
-        setTimingMode(nextTimingMode);
-        setSectionState(nextSectionState);
-        setSectionRemainingSec(
-          typeof json.attempt.section_remaining_seconds === 'number'
-            ? json.attempt.section_remaining_seconds
-            : null
-        );
-        if (
-          typeof json.attempt.early_action_threshold_seconds === 'number' &&
-          json.attempt.early_action_threshold_seconds > 0
-        ) {
-          setEarlyActionThresholdSec(json.attempt.early_action_threshold_seconds);
-        }
-        if (nextTimingMode === 'PER_TYPE' && nextActiveSection) {
-          const firstIdx = loadedQuestions.findIndex(
-            (q) => q.question_type === nextActiveSection.type
-          );
-          if (firstIdx >= 0) setCurrentIdx(firstIdx);
-        } else if (loadedQuestions.length > 0) {
-          setCurrentIdx(0);
-        }
-
-        setViolationCount(json.attempt.violation_count || 0);
-        setMaxViolations(json.config?.max_violations ?? 3);
-        setDetectTabSwitch(json.exam?.anti_cheat_config?.detectTabSwitch !== false);
-        setRequireFullscreen(Boolean(json.config?.require_fullscreen));
-        setBlockCopyPaste(json.config?.block_copy_paste !== false);
-        setEnableEssayCanvas(json.config?.enable_essay_canvas ?? true);
-        setEnablePortraitLock(Boolean(json.config?.enable_portrait_lock));
-
-        const ansMap: Record<string, Record<string, unknown>> = {};
-        const flagMap: Record<string, boolean> = {};
-        const canvasMap: Record<string, string> = {};
-        const audioMap: Record<string, number> = {};
-        for (const a of json.answers || []) {
-          ansMap[a.question_id] = a.answer_json || {};
-          flagMap[a.question_id] = Boolean(a.is_flagged);
-          if (a.essay_canvas_url) canvasMap[a.question_id] = a.essay_canvas_url;
-          if (typeof a.audio_play_count === 'number' && a.audio_play_count > 0) {
-            audioMap[a.question_id] = a.audio_play_count;
-          }
-        }
-        setAnswers(ansMap);
-        setFlags(flagMap);
-        setCanvasDataUrls(canvasMap);
-        setAudioPlayCounts(audioMap);
+        applyLoadedAttemptPayload(json);
       } catch (err) {
         if (!active || (err instanceof Error && err.name === 'AbortError')) return;
         setFatalError('Gagal terhubung ke server. Periksa koneksi jaringan Anda lalu coba ulang.');
@@ -624,7 +673,85 @@ export function CbtExamRunnerClient({
       active = false;
       controller.abort();
     };
-  }, [examId, isValidExamId, redirectToExpiredLogin, reloadNonce, router]);
+  }, [applyLoadedAttemptPayload, examId, isValidExamId, redirectToExpiredLogin, reloadNonce, router]);
+
+  const submitResumePin = useCallback(
+    async (rawPin: string) => {
+      if (!resumePinGate || verifyingResumePinRef.current) return;
+      const validation = validateExamPinInput(rawPin);
+      if (!validation.valid) {
+        setResumePinError(validation.error);
+        setResumePinErrorNonce((n) => n + 1);
+        return;
+      }
+
+      verifyingResumePinRef.current = true;
+      setVerifyingResumePin(true);
+      setResumePinError(null);
+
+      try {
+        const res = await fetch('/api/cbt/student/attempt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            exam_id: examId,
+            pin: validation.normalizedPin,
+            source: 'direct_url',
+          }),
+        });
+
+        const json = (await res.json().catch(() => null)) as AttemptInitPayload | null;
+        if (!mountedRef.current) return;
+
+        if (res.status === 401) {
+          redirectToExpiredLogin();
+          return;
+        }
+        if (json?.submitted && json?.attemptId) {
+          router.replace(`/cbt/hasil/${json.attemptId}`);
+          return;
+        }
+        if (json?.requireStartFromDashboard) {
+          router.replace('/cbt');
+          return;
+        }
+        if (json?.locked || json?.disqualified) {
+          setResumePinGate(null);
+          setLockedOut(true);
+          setFatalError(
+            json.error ||
+              'Akses ujian terkunci. Silakan hubungi Pengawas Ruang.'
+          );
+          return;
+        }
+        if (!res.ok || !json?.attempt) {
+          setResumePinError(json?.error || 'PIN sesi ujian tidak sesuai. Silakan coba lagi.');
+          setResumePinErrorNonce((n) => n + 1);
+          return;
+        }
+
+        applyLoadedAttemptPayload(json);
+      } catch {
+        if (!mountedRef.current) return;
+        setResumePinError('Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.');
+        setResumePinErrorNonce((n) => n + 1);
+      } finally {
+        verifyingResumePinRef.current = false;
+        if (mountedRef.current) {
+          setVerifyingResumePin(false);
+        }
+      }
+    },
+    [applyLoadedAttemptPayload, examId, redirectToExpiredLogin, resumePinGate, router]
+  );
+
+  const handleSubmitResumePin = useCallback(
+    (e: FormEvent) => {
+      e.preventDefault();
+      void submitResumePin(resumePinInput);
+    },
+    [resumePinInput, submitResumePin]
+  );
 
   // Unified Mutex Flush: menguras pending debounced payload + localStorage offlineQueue tanpa kehilangan data
   const flushPendingAndOfflineAnswers = useCallback(async () => {
@@ -1810,6 +1937,31 @@ export function CbtExamRunnerClient({
           </div>
         </div>
       </div>
+    );
+  }
+
+  if (resumePinGate) {
+    return (
+      <CbtRunnerResumePinGate
+        examTitle={resumePinGate.examTitle}
+        subjectName={resumePinGate.subjectName}
+        headerBgClass={examTheme.headerBg}
+        headerSubTextClass={examTheme.headerSubText}
+        studentProfile={studentProfile}
+        pinInput={resumePinInput}
+        pinError={resumePinError}
+        pinErrorNonce={resumePinErrorNonce}
+        verifying={verifyingResumePin}
+        isOnline={isOnline}
+        onPinInputChange={(value) => {
+          setResumePinInput(value);
+          if (value.length > 0 && resumePinError) setResumePinError(null);
+        }}
+        onCompletePin={(code) => void submitResumePin(code)}
+        onAutoResetPin={() => setResumePinInput('')}
+        onSubmit={handleSubmitResumePin}
+        onBackToDashboard={() => router.replace('/cbt')}
+      />
     );
   }
 

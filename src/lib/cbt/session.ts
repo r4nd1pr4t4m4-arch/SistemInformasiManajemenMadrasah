@@ -1,30 +1,67 @@
 import { cookies } from 'next/headers';
+import type { NextResponse } from 'next/server';
 import { createCbtSupabaseAdminClient, isCbtSupabaseConfigured } from '@/lib/supabase/cbt-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { extractAvatarFromStudentRow } from '@/lib/cbt/avatar-server';
 import { buildCbtStudentAvatarUrl } from '@/lib/cbt/student-avatar';
 import {
+  CBT_EXAM_GATE_COOKIE,
+  CBT_EXAM_GATE_TTL_SECONDS,
   CBT_SESSION_COOKIE,
   CBT_SESSION_TTL_SECONDS,
   isEqualTokenTimingSafe,
+  signCbtExamGateToken,
   signCbtStudentSession,
   toPublicCbtStudent,
+  verifyCbtExamGateToken,
   verifyCbtStudentSessionToken,
   type AuthenticatedCbtStudent,
+  type CbtExamGatePayload,
   type CbtStudentSessionPayload,
   type PublicCbtStudentProfile,
 } from '@/lib/cbt/crypto';
 
 export {
+  CBT_EXAM_GATE_COOKIE,
+  CBT_EXAM_GATE_TTL_SECONDS,
   CBT_SESSION_COOKIE,
   CBT_SESSION_TTL_SECONDS,
+  signCbtExamGateToken,
   signCbtStudentSession,
   toPublicCbtStudent,
+  verifyCbtExamGateToken,
   verifyCbtStudentSessionToken,
   type AuthenticatedCbtStudent,
+  type CbtExamGatePayload,
   type CbtStudentSessionPayload,
   type PublicCbtStudentProfile,
 };
+
+export function setCbtExamGateCookie(
+  res: NextResponse,
+  payload: Omit<CbtExamGatePayload, 'exp'>
+): NextResponse {
+  const token = signCbtExamGateToken(payload);
+  res.cookies.set(CBT_EXAM_GATE_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: CBT_EXAM_GATE_TTL_SECONDS,
+  });
+  return res;
+}
+
+export function clearCbtExamGateCookie(res: NextResponse): NextResponse {
+  res.cookies.set(CBT_EXAM_GATE_COOKIE, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 0,
+  });
+  return res;
+}
 
 /**
  * Mengambil sesi siswa CBT aktif sekaligus memverifikasi Single-Session Lock & status blokir di DB-3,
