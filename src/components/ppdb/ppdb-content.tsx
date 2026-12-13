@@ -12,7 +12,11 @@ import {
   type PpdbPathwayCode,
 } from '@/lib/ppdb/pathways';
 import type { RegistrationCardData } from '@/components/ppdb/registration-card';
-import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 import {
   ALLOWED_EXTENSIONS,
   ALLOWED_MIME_TYPES,
@@ -37,7 +41,7 @@ import { PpdbFormSection } from './ppdb/ppdb-form-section';
 import { PpdbStatusSection } from './ppdb/ppdb-status-section';
 
 export function PpdbContent() {
-  const captcha = useSmartCaptcha(true);
+  const captcha = useSmartCaptcha(true, { action: 'ppdb' });
   const [activeTab, setActiveTab] = useState<PpdbTab>('daftar');
   const [loadingPeriod, setLoadingPeriod] = useState(true);
   const [periodError, setPeriodError] = useState<string | null>(null);
@@ -467,7 +471,8 @@ export function PpdbContent() {
           </div>
         )}
       </div>
-      <SmartCaptchaMount containerRef={captcha.containerRef} />
+      <SmartCaptchaBadge captcha={captcha} className="pt-2" />
+      <SmartCaptchaMount captcha={captcha} />
     </>
   );
 }

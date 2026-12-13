@@ -27,6 +27,7 @@ import {
 import { extractVerificationParams } from '@/lib/verification/document-verify';
 import {
   encodeCaptchaHeader,
+  SmartCaptchaBadge,
   SmartCaptchaMount,
   useSmartCaptcha,
 } from '@/components/security/smart-captcha';
@@ -129,11 +130,8 @@ export function VerifikasiClient() {
   const resultCardRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const {
-    containerRef: captchaContainerRef,
-    executeCaptcha,
-    forceLocalFallback,
-  } = useSmartCaptcha(true);
+  const captcha = useSmartCaptcha(true, { action: 'verifikasi' });
+  const { executeCaptcha, forceLocalFallback } = captcha;
 
   const stopCamera = useCallback(() => {
     cameraSessionRef.current += 1;
@@ -1128,7 +1126,8 @@ export function VerifikasiClient() {
         </div>
       )}
 
-      <SmartCaptchaMount containerRef={captchaContainerRef} />
+      <SmartCaptchaBadge captcha={captcha} className="pt-2" />
+      <SmartCaptchaMount captcha={captcha} />
     </div>
   );
 }

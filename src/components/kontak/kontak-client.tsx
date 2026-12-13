@@ -16,7 +16,11 @@ import {
   X,
 } from 'lucide-react';
 import { useInstitutionSettings } from '@/lib/hooks/use-institution-settings';
-import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 import {
   EmptyState,
   ErrorState,
@@ -104,7 +108,7 @@ async function copyTextSafely(text: string): Promise<boolean> {
 
 export function KontakClient() {
   const school = useInstitutionSettings();
-  const captcha = useSmartCaptcha(true);
+  const captcha = useSmartCaptcha(true, { action: 'inquiry' });
   const [faqs, setFaqs] = useState<FaqItem[]>([]);
   const [loadingFaqs, setLoadingFaqs] = useState(true);
   const [faqError, setFaqError] = useState<string | null>(null);
@@ -550,6 +554,7 @@ export function KontakClient() {
               )}
               <span>{sending ? 'Mengirim...' : 'Kirim Pesan'}</span>
             </button>
+            <SmartCaptchaBadge captcha={captcha} className="sm:justify-start pt-1" />
           </form>
         </div>
 
@@ -807,7 +812,7 @@ export function KontakClient() {
           </div>
         </div>
       </div>
-      <SmartCaptchaMount containerRef={captcha.containerRef} />
+      <SmartCaptchaMount captcha={captcha} />
     </div>
   );
 }

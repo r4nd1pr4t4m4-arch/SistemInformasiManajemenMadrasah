@@ -91,17 +91,29 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const school = useInstitutionSettings();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState(false);
+  const [desktopSidebarAnimReady, setDesktopSidebarAnimReady] = useState(false);
   const [user, setUser] = useState<PortalSessionUser | null>(null);
 
   useEffect(() => {
+    let raf1 = 0;
+    let raf2 = 0;
     try {
       const saved = window.localStorage.getItem('simms_desktop_sidebar_hidden');
       if (saved === '1') {
-        requestAnimationFrame(() => setDesktopSidebarHidden(true));
+        raf1 = requestAnimationFrame(() => {
+          setDesktopSidebarHidden(true);
+          raf2 = requestAnimationFrame(() => setDesktopSidebarAnimReady(true));
+        });
+      } else {
+        raf1 = requestAnimationFrame(() => setDesktopSidebarAnimReady(true));
       }
     } catch {
-      // Abaikan jika localStorage tidak tersedia
+      raf1 = requestAnimationFrame(() => setDesktopSidebarAnimReady(true));
     }
+    return () => {
+      if (raf1) cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
   }, []);
 
   const toggleDesktopSidebar = useCallback(() => {
@@ -785,14 +797,30 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       <Suspense fallback={null}>
         <PortalSearchParamsSync onSync={handleSyncQueryParams} />
       </Suspense>
-      {/* Desktop Sticky Sidebar */}
+      {/* Desktop Sticky Sidebar (Animasi buka/tutup mulus khusus desktop) */}
       <aside
         ref={desktopSidebarRef}
-        className={`hidden ${
-          desktopSidebarHidden ? 'lg:hidden' : 'lg:block'
-        } w-64 shrink-0 border-r border-slate-200/80 bg-white/75 backdrop-blur-xl sticky top-0 h-screen`}
+        aria-hidden={desktopSidebarHidden || undefined}
+        inert={desktopSidebarHidden || undefined}
+        className={`hidden lg:block shrink-0 sticky top-0 h-screen overflow-hidden bg-white/75 backdrop-blur-xl ${
+          desktopSidebarAnimReady
+            ? 'transition-[width,opacity,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
+            : ''
+        } ${
+          desktopSidebarHidden
+            ? 'w-0 opacity-0 border-r-0 border-transparent pointer-events-none'
+            : 'w-64 opacity-100 border-r border-slate-200/80'
+        }`}
       >
-        {SidebarContent}
+        <div
+          className={`w-64 h-full ${
+            desktopSidebarAnimReady
+              ? 'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
+              : ''
+          } ${desktopSidebarHidden ? '-translate-x-4' : 'translate-x-0'}`}
+        >
+          {SidebarContent}
+        </div>
       </aside>
 
       {/* Mobile Drawer Sidebar */}
@@ -830,7 +858,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               }
               aria-expanded={!desktopSidebarHidden}
               title={desktopSidebarHidden ? 'Tampilkan Sidebar' : 'Sembunyikan Sidebar'}
-              className="hidden lg:inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/85 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200/80 text-slate-600 transition shrink-0"
+              className="hidden lg:inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/85 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200/80 text-slate-600 transition-all duration-200 active:scale-95 shrink-0"
             >
               {desktopSidebarHidden ? (
                 <PanelLeftOpen className="w-4 h-4" />
@@ -937,12 +965,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               onLogout={() => void handleLogout()}
             />
           )}
-          <div
-            className={isAuthorizedView ? undefined : 'hidden'}
-            aria-hidden={!isAuthorizedView || undefined}
-          >
-            {children}
-          </div>
+          {isAuthorizedView && <div className="min-w-0">{children}</div>}
         </main>
 
         {/* Portal Footer */}

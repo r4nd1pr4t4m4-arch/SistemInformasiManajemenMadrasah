@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import {
   encodeCaptchaHeader,
+  SmartCaptchaBadge,
   SmartCaptchaMount,
   useSmartCaptcha,
 } from '@/components/security/smart-captcha';
@@ -273,11 +274,8 @@ export function PersuratanPublikClient() {
 
   useFocusTrap(previewModalRef, Boolean(previewCircular));
 
-  const {
-    containerRef: captchaContainerRef,
-    executeCaptcha,
-    forceLocalFallback,
-  } = useSmartCaptcha(true);
+  const captcha = useSmartCaptcha(true, { action: 'persuratan' });
+  const { executeCaptcha, forceLocalFallback } = captcha;
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     if (toastTimerRef.current) {
@@ -635,7 +633,8 @@ export function PersuratanPublikClient() {
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6 overflow-x-clip">
-      <SmartCaptchaMount containerRef={captchaContainerRef} />
+      <SmartCaptchaBadge captcha={captcha} className="pt-2" />
+      <SmartCaptchaMount captcha={captcha} />
 
       {/* Toast Notification (di atas modal z-50 agar selalu terlihat) */}
       {toast && (

@@ -16,7 +16,11 @@ import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabas
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
 import { PasswordInput } from '@/components/auth/password-strength-input';
 import { CodeBoxInput } from '@/components/ui/code-box-input';
-import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 
 interface MfaFactor {
   id: string;
@@ -45,7 +49,7 @@ export default function ResetKataSandiPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
-  const captcha = useSmartCaptcha(true);
+  const captcha = useSmartCaptcha(true, { action: 'reset_otp' });
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -566,10 +570,11 @@ export default function ResetKataSandiPage() {
               {submitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
               <span>{submitting ? 'Memproses...' : 'Reset Kata Sandi'}</span>
             </button>
+            <SmartCaptchaBadge captcha={captcha} className="pt-1" />
           </form>
         </div>
       </div>
-      <SmartCaptchaMount containerRef={captcha.containerRef} />
+      <SmartCaptchaMount captcha={captcha} />
     </div>
   );
 }

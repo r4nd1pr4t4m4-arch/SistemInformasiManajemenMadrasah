@@ -117,7 +117,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const captchaResult = await verifyCaptchaToken(parsed.data.captcha, request);
+    const captchaResult = await verifyCaptchaToken(parsed.data.captcha, request, {
+      action: 'inquiry',
+    });
     if (!captchaResult.success) {
       return NextResponse.json(
         {

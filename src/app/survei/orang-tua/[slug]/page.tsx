@@ -25,6 +25,11 @@ import {
   type SurveyFullscreenMode,
 } from '@/components/survei/survey-session-workspace';
 import type { SurveyQuestionItem } from '@/lib/domain/survei';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 
 interface VerifyPageData {
   period: {
@@ -85,6 +90,7 @@ export default function PublicParentSurveyPage() {
   const [draftState, setDraftState] = useState<SurveyDraftState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
+  const captcha = useSmartCaptcha(true, { action: 'survey_parent_verify' });
 
   const loadSurveyForm = useCallback(
     async (
@@ -292,19 +298,23 @@ export default function PublicParentSurveyPage() {
     );
 
     try {
+      const captchaPayload = await captcha.executeCaptcha();
       const res = await fetch(
         `/api/survei/public-parent/${encodeURIComponent(slug)}/verify`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: verifyController.signal,
-          body: JSON.stringify({ classroomId, nisn: cleanNisn }),
+          body: JSON.stringify({ classroomId, nisn: cleanNisn, captcha: captchaPayload }),
         }
       );
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         void exitSurveyFullscreen();
-        if (res.status === 403) {
+        if (json?.turnstileUnavailable) {
+          captcha.forceLocalFallback();
+        }
+        if (res.status === 403 && !json?.captchaFailed) {
           setVerifyData((prev) =>
             prev
               ? { ...prev, period: { ...prev.period, status: 'CLOSED' } }
@@ -876,6 +886,8 @@ export default function PublicParentSurveyPage() {
                 {verifying ? 'Memverifikasi...' : 'Lanjut ke Formulir Survei'}
               </button>
 
+              <SmartCaptchaBadge captcha={captcha} />
+
               <p className="text-center text-[11px] text-slate-500 leading-relaxed">
                 Setelah terverifikasi, survei akan dibuka dalam mode layar penuh
                 agar pengisian lebih fokus.
@@ -894,6 +906,7 @@ export default function PublicParentSurveyPage() {
           </div>
         ) : null}
       </div>
+      <SmartCaptchaMount captcha={captcha} />
     </div>
   );
 }

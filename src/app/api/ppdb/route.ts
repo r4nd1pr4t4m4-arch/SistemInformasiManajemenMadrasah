@@ -240,7 +240,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const captchaResult = await verifyCaptchaToken(parsed.data.captcha, request);
+    const captchaResult = await verifyCaptchaToken(parsed.data.captcha, request, {
+      action: 'ppdb',
+    });
     if (!captchaResult.success) {
       return NextResponse.json(
         {

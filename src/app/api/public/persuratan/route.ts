@@ -323,7 +323,9 @@ export async function POST(request: NextRequest) {
   if (rateLimitRes) return rateLimitRes;
 
   const captchaPayload = parseCaptchaHeader(request);
-  const captchaResult = await verifyCaptchaToken(captchaPayload, request);
+  const captchaResult = await verifyCaptchaToken(captchaPayload, request, {
+    action: 'persuratan',
+  });
   if (!captchaResult.success) {
     return NextResponse.json(
       {

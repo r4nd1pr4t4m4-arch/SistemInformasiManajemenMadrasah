@@ -32,6 +32,11 @@ import {
 import { CbtLoginHelpModal } from '@/components/cbt/cbt-login-modals';
 import { CbtQrLoginModal } from '@/components/cbt/cbt-qr-login-modal';
 import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
+import {
   CBT_LOGIN_PASSWORD_MAX_LENGTH,
   CBT_LOGIN_USERNAME_MAX_LENGTH,
   DEFAULT_CBT_LOGIN_BRANDING,
@@ -108,6 +113,8 @@ export default function CbtStudentLoginPage() {
   const [helpTopic, setHelpTopic] = useState<CbtLoginHelpTopic>('general');
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrInitialToken, setQrInitialToken] = useState<string | null>(null);
+  const [requiresCaptcha, setRequiresCaptcha] = useState(false);
+  const captcha = useSmartCaptcha(requiresCaptcha, { action: 'cbt_login' });
 
   const openHelpModal = useCallback((topic: CbtLoginHelpTopic = 'general') => {
     setQrModalOpen(false);
@@ -415,17 +422,26 @@ export default function CbtStudentLoginPage() {
     setSessionExpiredNotice(null);
 
     try {
+      const captchaPayload = requiresCaptcha ? await captcha.executeCaptcha() : undefined;
       const res = await fetch('/api/cbt/student/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: validation.normalizedUsername,
           password,
+          ...(captchaPayload ? { captcha: captchaPayload } : {}),
         }),
       });
-      const json = (await res.json().catch(() => null)) as CbtAuthSubmitResponse | null;
+      const json = (await res.json().catch(() => null)) as
+        | (CbtAuthSubmitResponse & {
+            requiresCaptcha?: boolean;
+            turnstileUnavailable?: boolean;
+          })
+        | null;
 
       if (!res.ok) {
+        if (json?.requiresCaptcha) setRequiresCaptcha(true);
+        if (json?.turnstileUnavailable) captcha.forceLocalFallback();
         if (res.status === 429 && (json?.remainingLockSeconds ?? 0) > 0) {
           setLockoutSeconds(json?.remainingLockSeconds ?? 0);
           setRemainingAttempts(0);
@@ -871,6 +887,7 @@ export default function CbtStudentLoginPage() {
                   ? 'Perangkat Sedang Offline'
                   : 'Masuk ke Ruang Ujian CBT'}
               </button>
+              <SmartCaptchaBadge captcha={captcha} className="pt-0.5" />
             </form>
 
             {allowQrLogin && configured && (
@@ -936,6 +953,8 @@ export default function CbtStudentLoginPage() {
         onRateLimited={handleQrRateLimited}
         onQrLoginDisabled={handleQrLoginDisabled}
       />
+
+      <SmartCaptchaMount captcha={captcha} />
     </div>
   );
 }

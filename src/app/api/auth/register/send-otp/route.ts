@@ -98,7 +98,9 @@ export async function POST(request: Request) {
       }
     }
 
-    const captchaResult = await verifyCaptchaToken(parsed.data.captcha, request);
+    const captchaResult = await verifyCaptchaToken(parsed.data.captcha, request, {
+      action: 'register_otp',
+    });
     if (!captchaResult.success) {
       return NextResponse.json(
         {

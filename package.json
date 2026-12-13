@@ -7,12 +7,13 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --import ./scripts/ts-test-loader.mjs --test src/lib/domain/__tests__/domain-and-rbac.test.ts src/lib/domain/__tests__/survei.test.ts src/lib/domain/__tests__/tte.test.ts src/lib/domain/__tests__/cbt.test.ts src/lib/domain/__tests__/cbt-arabic-pdf.test.ts src/lib/domain/__tests__/finance-terminology.test.ts src/lib/domain/__tests__/cbt-avatar-and-alumni-docs.test.ts src/lib/domain/__tests__/qr-gate-and-lms.test.ts src/lib/navigation/__tests__/public-nav.test.ts src/lib/domain/__tests__/evoting.test.ts",
+    "test": "node --import ./scripts/ts-test-loader.mjs --test src/lib/domain/__tests__/domain-and-rbac.test.ts src/lib/domain/__tests__/survei.test.ts src/lib/domain/__tests__/tte.test.ts src/lib/domain/__tests__/cbt.test.ts src/lib/domain/__tests__/cbt-arabic-pdf.test.ts src/lib/domain/__tests__/finance-terminology.test.ts src/lib/domain/__tests__/cbt-avatar-and-alumni-docs.test.ts src/lib/domain/__tests__/qr-gate-and-lms.test.ts src/lib/navigation/__tests__/public-nav.test.ts src/lib/domain/__tests__/evoting.test.ts src/lib/security/__tests__/captcha-server.test.ts",
     "r2:cors": "node scripts/configure-r2-cors.mjs",
     "push:vapid": "node scripts/generate-vapid.mjs",
     "survei:secrets": "node scripts/generate-survey-secrets.mjs",
     "cbt:secrets": "node scripts/generate-cbt-secrets.mjs",
-    "evoting:secrets": "node scripts/generate-evoting-secrets.mjs"
+    "evoting:secrets": "node scripts/generate-evoting-secrets.mjs",
+    "captcha:secret": "node scripts/generate-captcha-secret.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",

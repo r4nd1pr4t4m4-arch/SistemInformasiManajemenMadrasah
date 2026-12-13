@@ -13,7 +13,6 @@ import {
 import type { CaptchaPayload } from '@/lib/security/captcha-types';
 
 const LOGIN_ATTEMPTS_COOKIE = 'simms_login_attempts';
-const LOGIN_CAPTCHA_THRESHOLD = 3;
 const LOGIN_WARNING_THRESHOLD = 3;
 const LOGIN_LOCKOUT_THRESHOLD = 5;
 const ATTEMPTS_TTL_SECONDS = 15 * 60; // 15 menit
@@ -132,7 +131,7 @@ export async function GET(request: Request) {
       failedAttempts: state.count,
       maxAttempts: LOGIN_LOCKOUT_THRESHOLD,
       remainingAttempts: Math.max(0, LOGIN_LOCKOUT_THRESHOLD - state.count),
-      requireCaptcha: state.count >= LOGIN_CAPTCHA_THRESHOLD,
+      requireCaptcha: true,
       isLocked,
       remainingLockSeconds,
     },
@@ -193,21 +192,20 @@ export async function POST(request: Request) {
     }
 
     const failedAttempts = attemptState.count;
-    const captchaRequired = failedAttempts >= LOGIN_CAPTCHA_THRESHOLD;
-
-    if (captchaRequired) {
-      const captchaResult = await verifyCaptchaToken(parsed.data.captcha, request);
-      if (!captchaResult.success) {
-        return NextResponse.json(
-          {
-            error: captchaResult.error || 'Verifikasi keamanan gagal.',
-            requireCaptcha: true,
-            failedAttempts,
-            turnstileUnavailable: Boolean(captchaResult.turnstileUnavailable),
-          },
-          { status: 403 }
-        );
-      }
+    // Smart Captcha (mode senyap/invisible) selalu aktif sejak percobaan ke-1
+    const captchaResult = await verifyCaptchaToken(parsed.data.captcha, request, {
+      action: 'login',
+    });
+    if (!captchaResult.success) {
+      return NextResponse.json(
+        {
+          error: captchaResult.error || 'Verifikasi keamanan gagal.',
+          requireCaptcha: true,
+          failedAttempts,
+          turnstileUnavailable: Boolean(captchaResult.turnstileUnavailable),
+        },
+        { status: 403 }
+      );
     }
 
     const supabase = await createSupabaseServerClient();
@@ -224,7 +222,7 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             error: mapSupabaseAuthError(rawMessage),
-            requireCaptcha: failedAttempts >= LOGIN_CAPTCHA_THRESHOLD,
+            requireCaptcha: true,
             failedAttempts,
             isCredentialError: false,
           },
@@ -272,7 +270,7 @@ export async function POST(request: Request) {
         {
           error: errorMessage,
           isCredentialError: true,
-          requireCaptcha: nextCount >= LOGIN_CAPTCHA_THRESHOLD,
+          requireCaptcha: true,
           failedAttempts: nextCount,
           maxAttempts: LOGIN_LOCKOUT_THRESHOLD,
           remainingAttempts,

@@ -4,7 +4,11 @@ import type { FormEvent } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CalendarCheck, RefreshCw, Search, UserPlus } from 'lucide-react';
 import type { RegistrationCardData } from '@/components/ppdb/registration-card';
-import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 import { MutasiFinalGradeModal } from './mutasi/mutasi-documents-section';
 import { MutasiFormSection } from './mutasi/mutasi-form-section';
 import { MutasiStatusSection } from './mutasi/mutasi-status-section';
@@ -24,7 +28,7 @@ import {
 } from './mutasi/types';
 
 export function MutasiContent() {
-  const captcha = useSmartCaptcha(true);
+  const captcha = useSmartCaptcha(true, { action: 'ppdb' });
   const [activeTab, setActiveTab] = useState<'daftar' | 'cek'>('daftar');
   const [activePeriod, setActivePeriod] = useState<ActivePeriod | null>(null);
   const [gradeLevels, setGradeLevels] = useState<string[]>(['VII', 'VIII', 'IX']);
@@ -461,7 +465,8 @@ export function MutasiContent() {
         targetGrade={form.targetGrade}
         onClose={handleCloseFinalGradeModal}
       />
-      <SmartCaptchaMount containerRef={captcha.containerRef} />
+      <SmartCaptchaBadge captcha={captcha} className="pt-2" />
+      <SmartCaptchaMount captcha={captcha} />
     </>
   );
 }

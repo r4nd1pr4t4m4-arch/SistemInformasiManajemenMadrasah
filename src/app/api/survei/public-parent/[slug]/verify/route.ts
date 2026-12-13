@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { apiErrorResponse } from '@/lib/security/api-error';
-import { getRequestClientIp } from '@/lib/security/captcha-server';
+import { getRequestClientIp, verifyCaptchaToken } from '@/lib/security/captcha-server';
+import type { CaptchaPayload } from '@/lib/security/captcha-types';
 import { incrementRateLimit } from '@/lib/security/rate-limit';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import {
@@ -24,6 +25,7 @@ const verifySchema = z.object({
     .trim()
     .min(4, 'Masukkan NISN anak dengan benar.')
     .max(20, 'NISN terlalu panjang.'),
+  captcha: z.custom<CaptchaPayload>().optional(),
 });
 
 /**
@@ -171,7 +173,22 @@ export async function POST(
       );
     }
 
-    const { classroomId, nisn } = parsed.data;
+    const { classroomId, nisn, captcha } = parsed.data;
+
+    const captchaResult = await verifyCaptchaToken(captcha, request, {
+      action: 'survey_parent_verify',
+    });
+    if (!captchaResult.success) {
+      return NextResponse.json(
+        {
+          error: captchaResult.error || 'Verifikasi keamanan gagal. Silakan coba lagi.',
+          captchaFailed: true,
+          turnstileUnavailable: Boolean(captchaResult.turnstileUnavailable),
+        },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const mainDb = createSupabaseAdminClient();
 
     const GENERIC_MISMATCH_ERROR =

@@ -18,7 +18,11 @@ import {
   Users,
   Vote,
 } from 'lucide-react';
-import { useSmartCaptcha } from '@/components/security/smart-captcha';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 
 interface PublicElectionBrief {
   id: string;
@@ -79,11 +83,7 @@ function EvotingLoginContent() {
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  const {
-    containerRef: captchaContainerRef,
-    isFallbackActive: captchaFallbackActive,
-    executeCaptcha,
-  } = useSmartCaptcha(requiresCaptcha);
+  const captcha = useSmartCaptcha(true, { action: 'evoting_login' });
 
   useEffect(() => {
     let active = true;
@@ -130,10 +130,7 @@ function EvotingLoginContent() {
 
     setSubmitting(true);
     try {
-      let captchaPayload = null;
-      if (requiresCaptcha) {
-        captchaPayload = await executeCaptcha();
-      }
+      const captchaPayload = await captcha.executeCaptcha();
 
       const res = await fetch('/api/evoting/auth/login', {
         method: 'POST',
@@ -151,6 +148,9 @@ function EvotingLoginContent() {
       if (!res.ok) {
         if (data.requiresCaptcha) {
           setRequiresCaptcha(true);
+        }
+        if (data.turnstileUnavailable) {
+          captcha.forceLocalFallback();
         }
         setErrorMsg(data.error || 'Login bilik suara gagal.');
         return;
@@ -400,14 +400,8 @@ function EvotingLoginContent() {
             </div>
 
             {requiresCaptcha && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-800 space-y-2">
-                <p className="font-semibold">Verifikasi Keamanan Aktif (3× percobaan gagal)</p>
-                <div ref={captchaContainerRef} />
-                {captchaFallbackActive && (
-                  <p className="text-[11px] text-amber-700">
-                    Verifikasi keamanan lokal otomatis akan dijalankan saat Anda menekan Masuk.
-                  </p>
-                )}
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 font-medium">
+                Pengawasan keamanan ditingkatkan setelah beberapa percobaan login gagal.
               </div>
             )}
 
@@ -428,9 +422,11 @@ function EvotingLoginContent() {
                 </>
               )}
             </button>
+            <SmartCaptchaBadge captcha={captcha} className="pt-1" />
           </form>
         </div>
       </div>
+      <SmartCaptchaMount captcha={captcha} />
     </div>
   );
 }

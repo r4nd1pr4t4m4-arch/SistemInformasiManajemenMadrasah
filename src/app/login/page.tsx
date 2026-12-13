@@ -6,7 +6,11 @@ import { useSearchParams } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
-import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 import { LoginCardSkeleton, LoginFormView } from '@/components/auth/login/login-form-view';
 import { DuplicateEmailModal, LoginWarningModal } from '@/components/auth/login/login-modals';
 import {
@@ -41,11 +45,12 @@ function LoginCardContent() {
   const [duplicateEmailModal, setDuplicateEmailModal] = useState<DuplicateEmailModalState | null>(null);
   const [message, setMessage] = useState<StatusMessage | null>(null);
   const [urlStatusDismissed, setUrlStatusDismissed] = useState(false);
-  const [loginCaptchaRequired, setLoginCaptchaRequired] = useState(false);
   const [lockoutSeconds, setLockoutSeconds] = useState(0);
   const [loginWarningModal, setLoginWarningModal] = useState<LoginWarningModalState | null>(null);
 
-  const captcha = useSmartCaptcha(mode === 'register' || loginCaptchaRequired);
+  const captcha = useSmartCaptcha(true, {
+    action: mode === 'register' ? 'register_otp' : 'login',
+  });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -53,7 +58,6 @@ function LoginCardContent() {
       .then((res) => res.json().catch(() => null))
       .then((data: LoginStatusResponse | null) => {
         if (controller.signal.aborted || !data) return;
-        if (data.requireCaptcha) setLoginCaptchaRequired(true);
         if (data.isLocked && data.remainingLockSeconds) {
           setLockoutSeconds(data.remainingLockSeconds);
         }
@@ -177,8 +181,14 @@ function LoginCardContent() {
           ? `Kode OTP baru 6 digit telah dikirim ulang ke ${trimmedEmail}.`
           : data.message || 'Kode OTP 6 digit telah dikirim ke email Anda.',
       });
-    } catch {
-      setMessage({ type: 'error', text: 'Terjadi kesalahan jaringan saat mengirim OTP.' });
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Terjadi kesalahan jaringan saat mengirim OTP.',
+      });
     } finally {
       setOtpSending(false);
     }
@@ -273,7 +283,7 @@ function LoginCardContent() {
     setLoading(true);
     try {
       if (mode === 'login') {
-        const captchaPayload = loginCaptchaRequired ? await captcha.executeCaptcha() : undefined;
+        const captchaPayload = await captcha.executeCaptcha();
         const { ok, data } = await postAuthJson<{
           requireCaptcha?: boolean;
           turnstileUnavailable?: boolean;
@@ -290,7 +300,6 @@ function LoginCardContent() {
           ...(captchaPayload ? { captcha: captchaPayload } : {}),
         });
         if (!ok) {
-          if (data.requireCaptcha) setLoginCaptchaRequired(true);
           if (data.turnstileUnavailable) captcha.forceLocalFallback();
           if (data.isLocked && data.remainingLockSeconds) {
             setLockoutSeconds(Number(data.remainingLockSeconds) || 900);
@@ -328,8 +337,14 @@ function LoginCardContent() {
           });
         }
       }
-    } catch {
-      setMessage({ type: 'error', text: 'Terjadi kesalahan jaringan. Silakan coba lagi.' });
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Terjadi kesalahan jaringan. Silakan coba lagi.',
+      });
     } finally {
       setLoading(false);
     }
@@ -382,7 +397,9 @@ function LoginCardContent() {
         <LoginWarningModal modal={loginWarningModal} onClose={closeLoginWarningModal} />
       )}
 
-      <SmartCaptchaMount containerRef={captcha.containerRef} />
+      <SmartCaptchaBadge captcha={captcha} className="pt-1" />
+
+      <SmartCaptchaMount captcha={captcha} />
     </>
   );
 }

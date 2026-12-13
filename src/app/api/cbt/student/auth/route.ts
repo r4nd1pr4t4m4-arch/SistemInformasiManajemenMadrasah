@@ -3,7 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { apiErrorResponse } from '@/lib/security/api-error';
-import { getRequestClientIp } from '@/lib/security/captcha-server';
+import { getRequestClientIp, verifyCaptchaToken } from '@/lib/security/captcha-server';
+import type { CaptchaPayload } from '@/lib/security/captcha-types';
 import { clearRateLimit, getRateLimitState, incrementRateLimit } from '@/lib/security/rate-limit';
 import {
   createCbtSupabaseAdminClient,
@@ -210,6 +211,8 @@ async function readCbtPublicConfig(cbtDb: SupabaseClient): Promise<{
   };
 }
 
+const CBT_LOGIN_CAPTCHA_THRESHOLD = 3;
+
 const PasswordLoginSchema = z.object({
   mode: z.literal('password').optional(),
   username: z
@@ -223,6 +226,7 @@ const PasswordLoginSchema = z.object({
     .min(CBT_LOGIN_PASSWORD_MIN_LENGTH)
     .max(CBT_LOGIN_PASSWORD_MAX_LENGTH)
     .refine((v) => !hasControlChars(v), 'Password mengandung karakter tidak valid.'),
+  captcha: z.custom<CaptchaPayload>().optional(),
 });
 
 const QrPreviewSchema = z.object({
@@ -645,7 +649,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { username, password } = parsed.data;
+    const { username, password, captcha } = parsed.data;
     const normalizedUsername = username.toLowerCase();
     const userKey = `cbt_login:user:${normalizedUsername}`;
 
@@ -666,8 +670,29 @@ export async function POST(request: NextRequest) {
           failedAttempts: userRateState.count,
           maxAttempts: CBT_LOGIN_USER_LOCKOUT_THRESHOLD,
           remainingAttempts: 0,
+          requiresCaptcha: true,
         }
       );
+    }
+
+    // Smart Captcha CBT diaktifkan setelah >= 3x gagal agar ujian tetap cepat bagi siswa normal
+    const maxFailedBefore = Math.max(userRateState.count, ipRateState.count);
+    if (maxFailedBefore >= CBT_LOGIN_CAPTCHA_THRESHOLD) {
+      const capRes = await verifyCaptchaToken(captcha, request, { action: 'cbt_login' });
+      if (!capRes.success) {
+        return jsonNoStore(
+          {
+            code: 'CAPTCHA_REQUIRED',
+            error:
+              capRes.error ||
+              'Verifikasi keamanan diperlukan setelah beberapa percobaan login gagal.',
+            requiresCaptcha: true,
+            failedAttempts: maxFailedBefore,
+            turnstileUnavailable: Boolean(capRes.turnstileUnavailable),
+          },
+          403
+        );
+      }
     }
 
     const escapedUsername = escapeCbtLikePattern(username);
@@ -743,6 +768,8 @@ export async function POST(request: NextRequest) {
           code: 'INVALID_CREDENTIALS',
           error: errorMessage,
           failedAttempts: nextUserState.count,
+          requiresCaptcha:
+            Math.max(nextUserState.count, nextIpState.count) >= CBT_LOGIN_CAPTCHA_THRESHOLD,
           maxAttempts: CBT_LOGIN_USER_LOCKOUT_THRESHOLD,
           remainingAttempts,
         },

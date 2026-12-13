@@ -56,7 +56,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const captchaCheck = await verifyCaptchaToken(parsed.data.captcha, request);
+    const captchaCheck = await verifyCaptchaToken(parsed.data.captcha, request, {
+      action: 'alumni_doc_verify',
+    });
     if (!captchaCheck.success) {
       return NextResponse.json(
         {

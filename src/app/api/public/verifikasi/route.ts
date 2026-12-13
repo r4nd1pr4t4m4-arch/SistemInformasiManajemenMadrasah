@@ -51,7 +51,9 @@ export async function GET(request: NextRequest) {
   }
 
   const captchaPayload = parseCaptchaHeader(request);
-  const captchaResult = await verifyCaptchaToken(captchaPayload, request);
+  const captchaResult = await verifyCaptchaToken(captchaPayload, request, {
+    action: 'verifikasi',
+  });
   if (!captchaResult.success) {
     return NextResponse.json(
       {

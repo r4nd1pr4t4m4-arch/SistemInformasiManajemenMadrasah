@@ -19,7 +19,11 @@ import {
   BOARD_CATEGORY_LABELS,
   type AlumniBoardPost,
 } from '@/components/portal/sdm/alumni/alumni-board-section';
-import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 import { PublicAlumniDocsSection } from '@/components/alumni/public-alumni-docs-section';
 import { EmptyState, ErrorState } from '@/components/ui/state-views';
 import {
@@ -50,7 +54,7 @@ const INPUT_CLASS =
 const ALUMNI_PAGE_SIZE = 15;
 
 export function AlumniClient() {
-  const captcha = useSmartCaptcha(true);
+  const captcha = useSmartCaptcha(true, { action: 'alumni' });
   const currentYear = new Date().getFullYear();
 
   const [loading, setLoading] = useState(true);
@@ -827,7 +831,8 @@ export function AlumniClient() {
         </section>
       )}
 
-      <SmartCaptchaMount containerRef={captcha.containerRef} />
+      <SmartCaptchaBadge captcha={captcha} className="pt-2" />
+      <SmartCaptchaMount captcha={captcha} />
     </div>
   );
 }

@@ -13,7 +13,11 @@ import {
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
-import { SmartCaptchaMount, useSmartCaptcha } from '@/components/security/smart-captcha';
+import {
+  SmartCaptchaBadge,
+  SmartCaptchaMount,
+  useSmartCaptcha,
+} from '@/components/security/smart-captcha';
 import {
   ALUMNI_GRADUATION_DOC_LABELS,
   ALUMNI_GRADUATION_DOC_TYPES,
@@ -52,7 +56,7 @@ function formatFileSize(bytes: number | null | undefined): string {
 
 export function PublicAlumniDocsSection() {
   const idPrefix = useId();
-  const captcha = useSmartCaptcha(true);
+  const captcha = useSmartCaptcha(true, { action: 'alumni_doc_verify' });
   const [fullName, setFullName] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [motherName, setMotherName] = useState('');
@@ -231,10 +235,9 @@ export function PublicAlumniDocsSection() {
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-1">
-            <div className="max-w-sm">
-              <SmartCaptchaMount containerRef={captcha.containerRef} />
-            </div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
+            <SmartCaptchaBadge captcha={captcha} className="justify-start" />
+            <SmartCaptchaMount captcha={captcha} />
             <button
               type="submit"
               disabled={submitting}

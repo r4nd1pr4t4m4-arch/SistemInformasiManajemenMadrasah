@@ -92,18 +92,18 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (failedCount >= CAPTCHA_THRESHOLD) {
-    const capRes = await verifyCaptchaToken(body.captcha, req);
-    if (!capRes.success) {
-      return NextResponse.json(
-        {
-          error: capRes.error || 'Verifikasi keamanan (CAPTCHA) diperlukan setelah 3× percobaan gagal.',
-          requiresCaptcha: true,
-          failedCount,
-        },
-        { status: 400 }
-      );
-    }
+  // Smart Captcha (mode senyap/invisible) selalu aktif sejak percobaan ke-1
+  const capRes = await verifyCaptchaToken(body.captcha, req, { action: 'evoting_login' });
+  if (!capRes.success) {
+    return NextResponse.json(
+      {
+        error: capRes.error || 'Verifikasi keamanan (Smart Security) diperlukan.',
+        requiresCaptcha: true,
+        failedCount,
+        turnstileUnavailable: Boolean(capRes.turnstileUnavailable),
+      },
+      { status: 403 }
+    );
   }
 
   const recordFailure = async (message: string, status = 401) => {
@@ -171,13 +171,13 @@ export async function POST(req: NextRequest) {
     .in('election_id', activeElectionIds);
 
   if (!voterRows || voterRows.length === 0) {
-    return recordFailure('Identitas pemilih tidak terdaftar pada pemilihan aktif.');
+    return recordFailure('Kombinasi Identitas Pemilih dan PIN tidak cocok dengan data pemilihan aktif.');
   }
 
   // 4. Filter pemilihan yang PIN-nya cocok (mendukung multi-election)
   const matchedVoters = voterRows.filter((v) => verifyEvotingPin(pin, String(v.pin_hash)));
   if (matchedVoters.length === 0) {
-    return recordFailure('Kombinasi Identitas Pemilih dan PIN tidak cocok.');
+    return recordFailure('Kombinasi Identitas Pemilih dan PIN tidak cocok dengan data pemilihan aktif.');
   }
 
   // 5. Validasi field login dinamis (Tempat Lahir / Tanggal Lahir) bila diaktifkan secara global
@@ -242,16 +242,19 @@ export async function POST(req: NextRequest) {
     detail: { identifier, electionCount: electionIds.length, allVoted },
   });
 
-  const res = NextResponse.json({
-    ok: true,
-    allVoted,
-    redirectTo: allVoted ? '/evoting/sukses' : '/evoting/bilik',
-    voter: {
-      identifier,
-      name: primaryVoter.name,
-      className: primaryVoter.class_name,
+  const res = NextResponse.json(
+    {
+      ok: true,
+      allVoted,
+      redirectTo: allVoted ? '/evoting/sukses' : '/evoting/bilik',
+      voter: {
+        identifier,
+        name: primaryVoter.name,
+        className: primaryVoter.class_name,
+      },
     },
-  });
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 
   return setVoterSessionCookie(res, {
     sessionId: String(sessionRow.id),
