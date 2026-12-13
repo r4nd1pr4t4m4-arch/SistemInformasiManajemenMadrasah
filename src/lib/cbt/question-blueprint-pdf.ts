@@ -19,8 +19,13 @@ import {
   createLatexAutoTableHooks,
   drawRichLatexBlock,
   formatLatexForPdfFallback,
-  hasLatexExpression,
+  needsRichPdfCellRender,
+  resolveAutoTableCellPadding,
 } from '@/lib/cbt/latex-pdf';
+import {
+  ensureArabicPdfFontLoaded,
+  hasPdfArabicText,
+} from '@/lib/cbt/arabic-pdf';
 import { extractInlineMediaFromHtml } from '@/lib/cbt/media-url';
 import {
   collectQuestionMediaForPdf,
@@ -119,41 +124,148 @@ function summarizeAnswerKeyClean(q: BlueprintQuestionItem): string {
     : 'Dikoreksi manual oleh guru berdasarkan rubrik penskoran.';
 }
 
-function formatQuestionBodyForCard(q: BlueprintQuestionItem): string {
-  const stem =
-    formatClozePlainTextForDisplay(
-      stripHtmlToPlainText(q.content_html || ''),
-      q.question_type,
-      q.options_json
-    ) || '(Soal berbasis media gambar/audio)';
+interface CardBodySubRow {
+  raw: string;
+  fallbackText: string;
+  isHtml: boolean;
+  forceLeftAlign?: boolean;
+  prefixLabel?: string;
+  questionType?: CbtQuestionType;
+  optionsJson?: unknown;
+  topSpacing?: number;
+}
+
+/**
+ * Memecah HTML soal menjadi potongan per blok paragraf/elemen agar Kartu Soal
+ * bisa berpindah halaman dengan mulus di antara paragraf saat soal sangat panjang,
+ * sembari menjaga penomoran `<ol>` / bullet `<ul>` dan `<blockquote>` tetap utuh.
+ */
+function splitHtmlIntoCardChunks(html: string): string[] {
+  const trimmed = (html || '').trim();
+  if (!trimmed) return [];
+  if (!/<\/?[a-z][\w-]*(\s[^>]*)?>/i.test(trimmed)) {
+    return trimmed
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  const chunks: string[] = [];
+  const blockRe = /<(ul|ol|blockquote|p|div|h[1-6])\b[^>]*>[\s\S]*?<\/\1>/gi;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(trimmed)) !== null) {
+    const before = trimmed.slice(lastIdx, m.index).trim();
+    if (before && stripHtmlToPlainText(before)) chunks.push(before);
+    const tag = m[1].toLowerCase();
+    const full = m[0].trim();
+    if (tag === 'ul' || tag === 'ol') {
+      const liRe = /<li\b[^>]*>[\s\S]*?<\/li>/gi;
+      let liMatch: RegExpExecArray | null;
+      let liIdx = 0;
+      while ((liMatch = liRe.exec(full)) !== null) {
+        liIdx += 1;
+        if (!stripHtmlToPlainText(liMatch[0])) continue;
+        chunks.push(
+          tag === 'ol'
+            ? `<ol start="${liIdx}">${liMatch[0]}</ol>`
+            : `<ul>${liMatch[0]}</ul>`
+        );
+      }
+      if (liIdx === 0 && stripHtmlToPlainText(full)) {
+        chunks.push(full);
+      }
+    } else if (stripHtmlToPlainText(full)) {
+      chunks.push(full);
+    }
+    lastIdx = m.index + m[0].length;
+  }
+  const tail = trimmed.slice(lastIdx).trim();
+  if (tail && stripHtmlToPlainText(tail)) chunks.push(tail);
+  return chunks.length > 0 ? chunks : [trimmed];
+}
+
+function buildCardBodySubRows(q: BlueprintQuestionItem): CardBodySubRow[] {
+  const rows: CardBodySubRow[] = [];
+  const hasStemText = Boolean(stripHtmlToPlainText(q.content_html || ''));
+  if (hasStemText) {
+    const stemChunks = splitHtmlIntoCardChunks(q.content_html || '');
+    for (const chunk of stemChunks) {
+      const plain = formatClozePlainTextForDisplay(
+        stripHtmlToPlainText(chunk),
+        q.question_type,
+        q.options_json
+      );
+      rows.push({
+        raw: chunk,
+        fallbackText: formatLatexForPdfFallback(plain),
+        isHtml: true,
+        questionType: q.question_type,
+        optionsJson: q.options_json,
+      });
+    }
+  } else {
+    rows.push({
+      raw: '(Soal berbasis media gambar/audio)',
+      fallbackText: '(Soal berbasis media gambar/audio)',
+      isHtml: false,
+    });
+  }
+
   const stemInline = extractInlineMediaFromHtml(q.content_html);
-  const lines: string[] = [stem];
   if (q.audio_url?.trim() || stemInline.hasAudio) {
-    lines.push('[Lampiran Audio Listening]');
+    rows.push({
+      raw: '[Lampiran Audio Listening]',
+      fallbackText: '[Lampiran Audio Listening]',
+      isHtml: false,
+    });
   }
 
   if (
     (q.question_type === 'PG' || q.question_type === 'PG_KOMPLEKS') &&
     Array.isArray(q.options_json)
   ) {
-    lines.push('');
     const opts = q.options_json as Array<{ id?: string; text?: string; audioUrl?: string | null }>;
     opts.forEach((o, i) => {
       const letter = o.id || String.fromCharCode(65 + i);
       const hasAudio = Boolean(o.audioUrl?.trim()) || extractInlineMediaFromHtml(o.text).hasAudio;
-      const txt = stripHtmlToPlainText(o.text || '') || '(Media gambar/audio)';
-      lines.push(`${letter}. ${hasAudio ? `${txt} [Lampiran Audio Listening]` : txt}`);
+      const plain = stripHtmlToPlainText(o.text || '');
+      const hasHtml = Boolean(plain);
+      const rawOpt = hasHtml
+        ? hasAudio
+          ? `${o.text || ''} [Lampiran Audio Listening]`
+          : o.text || ''
+        : hasAudio
+        ? '(Media gambar/audio) [Lampiran Audio Listening]'
+        : '(Media gambar/audio)';
+      rows.push({
+        raw: rawOpt,
+        fallbackText: `${letter}. ${formatLatexForPdfFallback(plain || '(Media gambar/audio)')}`,
+        isHtml: hasHtml,
+        forceLeftAlign: true,
+        prefixLabel: `${letter}.`,
+        topSpacing: i === 0 ? 2 : 0,
+      });
     });
   } else if (q.question_type === 'BENAR_SALAH' && Array.isArray(q.options_json)) {
-    lines.push('');
-    lines.push('Pernyataan:');
+    rows.push({
+      raw: 'Pernyataan:',
+      fallbackText: 'Pernyataan:',
+      isHtml: false,
+      topSpacing: 2,
+    });
     const stmts = q.options_json as Array<{ text?: string; audioUrl?: string | null }>;
     stmts.forEach((s, i) => {
       const hasAudio = Boolean(s.audioUrl?.trim()) || extractInlineMediaFromHtml(s.text).hasAudio;
-      const txt = stripHtmlToPlainText(s.text || '') || '(Media)';
-      lines.push(
-        `${i + 1}. ${hasAudio ? `${txt} [Lampiran Audio Listening]` : txt}   [ Benar / Salah ]`
-      );
+      const plain = stripHtmlToPlainText(s.text || '');
+      const hasHtml = Boolean(plain);
+      const suffix = `${hasAudio ? ' [Lampiran Audio Listening]' : ''}   [ Benar / Salah ]`;
+      rows.push({
+        raw: hasHtml ? `${s.text || ''}${suffix}` : `(Media)${suffix}`,
+        fallbackText: `${i + 1}. ${formatLatexForPdfFallback(plain || '(Media)')}${suffix}`,
+        isHtml: hasHtml,
+        forceLeftAlign: true,
+        prefixLabel: `${i + 1}.`,
+      });
     });
   } else if (q.question_type === 'MENJODOHKAN' && Array.isArray(q.options_json)) {
     const items = q.options_json as Array<{
@@ -166,20 +278,41 @@ function formatQuestionBodyForCard(q: BlueprintQuestionItem): string {
     const rights = items
       .map((p, idx) => stripHtmlToPlainText(p.right || '') || `Pilihan ${idx + 1}`)
       .sort((a, b) => a.localeCompare(b, 'id'));
-    lines.push('');
-    lines.push('Pernyataan Kiri:');
-    lefts.forEach((p, i) => {
-      lines.push(`${i + 1}. ${stripHtmlToPlainText(p.left || '') || '(Media)'}`);
+    rows.push({
+      raw: 'Pernyataan Kiri:',
+      fallbackText: 'Pernyataan Kiri:',
+      isHtml: false,
+      topSpacing: 2,
     });
-    lines.push('');
-    lines.push('Pilihan Pasangan Kanan:');
+    lefts.forEach((p, i) => {
+      const plain = stripHtmlToPlainText(p.left || '') || '(Media)';
+      rows.push({
+        raw: plain,
+        fallbackText: `${i + 1}. ${formatLatexForPdfFallback(plain)}`,
+        isHtml: false,
+        forceLeftAlign: true,
+        prefixLabel: `${i + 1}.`,
+      });
+    });
+    rows.push({
+      raw: 'Pilihan Pasangan Kanan:',
+      fallbackText: 'Pilihan Pasangan Kanan:',
+      isHtml: false,
+      topSpacing: 2,
+    });
     rights.forEach((r, i) => {
       const ch = String.fromCharCode(65 + (i % 26));
-      lines.push(`${ch}. ${r}`);
+      rows.push({
+        raw: r,
+        fallbackText: `${ch}. ${formatLatexForPdfFallback(r)}`,
+        isHtml: false,
+        forceLeftAlign: true,
+        prefixLabel: `${ch}.`,
+      });
     });
   }
 
-  return lines.join('\n');
+  return rows;
 }
 
 function formatScoringGuide(q: BlueprintQuestionItem): string {
@@ -224,6 +357,7 @@ export async function generateCbtBlueprintPdf(
   const [loadedLogo, imageCache] = await Promise.all([
     loadInstitutionLogoForPdf(meta.institution?.logo_url),
     preloadCbtPdfImages(allImageUrls),
+    ensureArabicPdfFontLoaded(),
   ]);
   const instName = meta.institution?.name?.trim() || 'Madrasah / Satuan Pendidikan';
 
@@ -252,6 +386,40 @@ export async function generateCbtBlueprintPdf(
   const semesterLabel = formatSemesterLabel(meta.semester);
 
   // Tabel Identitas 2-Kolom
+  const kisiIdentityRows = [
+    [
+      'Satuan Pendidikan',
+      `: ${instName}`,
+      'Tahun Pelajaran / Sem.',
+      `: ${meta.academicYear || '-'} / ${semesterLabel}`,
+    ],
+    [
+      'Mata Pelajaran',
+      `: ${meta.subjectName || '-'}`,
+      'Nama Penilaian / Ujian',
+      `: ${meta.examTitle}`,
+    ],
+    [
+      'Kelas / Rombel',
+      `: ${meta.classroomsLabel || '-'}`,
+      'Alokasi Waktu / Jumlah',
+      `: ${meta.durationMinutes ? `${meta.durationMinutes} Menit` : '-'} / ${questions.length} Butir (Total Bobot: ${totalWeight})`,
+    ],
+    [
+      'Guru Penyusun',
+      `: ${meta.authorName || '-'}`,
+      'Bentuk Pelaksanaan',
+      ': Computer Based Test (CBT)',
+    ],
+  ];
+  const kisiIdentityHooks = createLatexAutoTableHooks({
+    doc,
+    rawMatrix: kisiIdentityRows,
+    fontName: 'helvetica',
+    fontSize: 8.5,
+    columnWidths: { 1: 96, 3: 99 },
+    forceLeftColumns: [1, 3],
+  });
   autoTable(doc, {
     startY: afterKopY,
     margin: { left: marginX, right: marginX },
@@ -263,32 +431,8 @@ export async function generateCbtBlueprintPdf(
       2: { cellWidth: 38, fontStyle: 'bold' },
       3: { cellWidth: 99 },
     },
-    body: [
-      [
-        'Satuan Pendidikan',
-        `: ${instName}`,
-        'Tahun Pelajaran / Sem.',
-        `: ${meta.academicYear || '-'} / ${semesterLabel}`,
-      ],
-      [
-        'Mata Pelajaran',
-        `: ${meta.subjectName || '-'}`,
-        'Nama Penilaian / Ujian',
-        `: ${meta.examTitle}`,
-      ],
-      [
-        'Kelas / Rombel',
-        `: ${meta.classroomsLabel || '-'}`,
-        'Alokasi Waktu / Jumlah',
-        `: ${meta.durationMinutes ? `${meta.durationMinutes} Menit` : '-'} / ${questions.length} Butir (Total Bobot: ${totalWeight})`,
-      ],
-      [
-        'Guru Penyusun',
-        `: ${meta.authorName || '-'}`,
-        'Bentuk Pelaksanaan',
-        ': Computer Based Test (CBT)',
-      ],
-    ],
+    body: kisiIdentityRows,
+    ...kisiIdentityHooks,
   });
 
   const lastIdentityY =
@@ -310,6 +454,7 @@ export async function generateCbtBlueprintPdf(
     rawMatrix: rawKisiRows,
     fontName: 'helvetica',
     fontSize: 8,
+    columnWidths: { 1: 74, 7: 73 },
   });
 
   autoTable(doc, {
@@ -453,14 +598,71 @@ export async function generateCbtBlueprintPdf(
 
     const cardWidth = portW - portMarginX * 2;
     const rawKdTp = q.kd_tp?.trim() || '(Belum diisi)';
-    const rawBody = formatQuestionBodyForCard(q);
+    const bodySubRows = buildCardBodySubRows(q);
     const rawKey = summarizeAnswerKeyClean(q);
 
-    // Peta sel khusus pada Kartu Soal yang bisa mengandung kode LaTeX
-    const cardLatexCells: Record<string, { raw: string; fontSize: number; bold?: boolean }> = {
-      '4:1': { raw: rawKdTp, fontSize: 8.5 },
-      '6:0': { raw: rawBody, fontSize: 9 },
-      '8:1': { raw: rawKey, fontSize: 8.5, bold: true },
+    interface CardRichCellSpec {
+      raw: string;
+      fontSize: number;
+      bold?: boolean;
+      isHtml?: boolean;
+      forceLeftAlign?: boolean;
+      prefixLabel?: string;
+      questionType?: CbtQuestionType;
+      optionsJson?: unknown;
+      colWidthMm: number;
+    }
+
+    const cardRichCells: Record<string, CardRichCellSpec> = {
+      '0:1': { raw: meta.examTitle, fontSize: 8.5, colWidthMm: cardWidth / 2 - 42 },
+      '1:1': { raw: meta.subjectName || '-', fontSize: 8.5, colWidthMm: cardWidth / 2 - 42 },
+      '4:1': { raw: rawKdTp, fontSize: 8.5, colWidthMm: cardWidth - 42 },
+    };
+
+    const bodyStartRowIdx = 6;
+    const bodyTableRows = bodySubRows.map((sub, subIdx) => {
+      const rowIdx = bodyStartRowIdx + subIdx;
+      const isFirst = subIdx === 0;
+      const isLast = subIdx === bodySubRows.length - 1;
+      const padTop = isFirst ? 3.5 : sub.topSpacing ? 2.5 : 1.0;
+      const padBottom = isLast ? 3.5 : 1.0;
+
+      cardRichCells[`${rowIdx}:0`] = {
+        raw: sub.raw,
+        fontSize: 9,
+        isHtml: sub.isHtml,
+        forceLeftAlign: sub.forceLeftAlign,
+        prefixLabel: sub.prefixLabel,
+        questionType: sub.questionType,
+        optionsJson: sub.optionsJson,
+        colWidthMm: cardWidth,
+      };
+
+      return [
+        {
+          content: sub.fallbackText,
+          colSpan: 4,
+          styles: {
+            minCellHeight: isLast && bodySubRows.length <= 2 ? 26 : 0,
+            fontSize: 9,
+            cellPadding: { top: padTop, right: 3.5, bottom: padBottom, left: 3.5 },
+            lineWidth: {
+              top: isFirst ? 0.25 : 0,
+              right: 0.25,
+              bottom: isLast ? 0.25 : 0,
+              left: 0.25,
+            },
+          },
+        },
+      ];
+    });
+
+    const keyRowIdx = bodyStartRowIdx + bodySubRows.length + 1;
+    cardRichCells[`${keyRowIdx}:1`] = {
+      raw: rawKey,
+      fontSize: 8.5,
+      bold: true,
+      colWidthMm: cardWidth - 42,
     };
 
     // Tabel Metadata & Struktur Resmi Kartu Soal
@@ -523,13 +725,7 @@ export async function generateCbtBlueprintPdf(
             },
           },
         ],
-        [
-          {
-            content: formatLatexForPdfFallback(rawBody),
-            colSpan: 4,
-            styles: { minCellHeight: 48, fontSize: 9, cellPadding: 3.5 },
-          },
-        ],
+        ...bodyTableRows,
         [
           {
             content: 'KUNCI JAWABAN & PEDOMAN PENSKORAN',
@@ -550,33 +746,77 @@ export async function generateCbtBlueprintPdf(
           { content: formatScoringGuide(q), colSpan: 3 },
         ],
       ],
+      didParseCell(data) {
+        if (data.section !== 'body') return;
+        const spec = cardRichCells[`${data.row.index}:${data.column.index}`];
+        if (!spec) return;
+        const isBodySubRow = data.row.index >= bodyStartRowIdx && data.row.index < keyRowIdx - 1;
+        if (!isBodySubRow && !needsRichPdfCellRender(spec.raw, spec.isHtml)) return;
+
+        const pad = resolveAutoTableCellPadding(data.cell.styles.cellPadding, 2.5);
+        const prefixW = spec.prefixLabel ? 6 : 0;
+        const innerW = Math.max(20, spec.colWidthMm - pad.left - pad.right - prefixW);
+        const measuredH = drawRichLatexBlock(doc, spec.raw, 0, 0, innerW, {
+          fontName: 'helvetica',
+          fontStyle: spec.bold ? 'bold' : 'normal',
+          fontSize: spec.fontSize,
+          lineHeightMm: spec.fontSize * 0.46,
+          measureOnly: true,
+          isHtml: spec.isHtml,
+          forceLeftAlign: spec.forceLeftAlign,
+          questionType: spec.questionType,
+          optionsJson: spec.optionsJson,
+        });
+        const existingMin = Number(data.cell.styles.minCellHeight || 0);
+        data.cell.styles.minCellHeight = Math.max(
+          existingMin,
+          measuredH + pad.top + pad.bottom + 1.0
+        );
+      },
       willDrawCell(data) {
         if (data.section !== 'body') return;
-        const spec = cardLatexCells[`${data.row.index}:${data.column.index}`];
-        if (spec && hasLatexExpression(spec.raw)) {
+        const spec = cardRichCells[`${data.row.index}:${data.column.index}`];
+        if (!spec) return;
+        const isBodySubRow = data.row.index >= bodyStartRowIdx && data.row.index < keyRowIdx - 1;
+        if (isBodySubRow || needsRichPdfCellRender(spec.raw, spec.isHtml)) {
           data.cell.text = [];
         }
       },
       didDrawCell(data) {
         if (data.section !== 'body') return;
-        const spec = cardLatexCells[`${data.row.index}:${data.column.index}`];
-        if (!spec || !hasLatexExpression(spec.raw)) return;
-        const pad =
-          typeof data.cell.styles.cellPadding === 'number'
-            ? data.cell.styles.cellPadding
-            : 2.5;
+        const spec = cardRichCells[`${data.row.index}:${data.column.index}`];
+        if (!spec) return;
+        const isBodySubRow = data.row.index >= bodyStartRowIdx && data.row.index < keyRowIdx - 1;
+        if (!isBodySubRow && !needsRichPdfCellRender(spec.raw, spec.isHtml)) return;
+
+        const pad = resolveAutoTableCellPadding(data.cell.styles.cellPadding, 2.5);
+        const isAr = hasPdfArabicText(spec.raw);
+        const startOffsetY = isAr ? spec.fontSize * 0.48 : spec.fontSize * 0.34;
+        const baseY = data.cell.y + pad.top + startOffsetY;
+        const prefixW = spec.prefixLabel ? 6 : 0;
+
         doc.setTextColor(15, 23, 42);
+        if (spec.prefixLabel) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(spec.fontSize);
+          doc.text(spec.prefixLabel, data.cell.x + pad.left, baseY);
+        }
+
         drawRichLatexBlock(
           doc,
           spec.raw,
-          data.cell.x + pad,
-          data.cell.y + pad + spec.fontSize * 0.34,
-          Math.max(20, data.cell.width - pad * 2),
+          data.cell.x + pad.left + prefixW,
+          baseY,
+          Math.max(20, data.cell.width - pad.left - pad.right - prefixW),
           {
             fontName: 'helvetica',
             fontStyle: spec.bold ? 'bold' : 'normal',
             fontSize: spec.fontSize,
             lineHeightMm: spec.fontSize * 0.46,
+            isHtml: spec.isHtml,
+            forceLeftAlign: spec.forceLeftAlign,
+            questionType: spec.questionType,
+            optionsJson: spec.optionsJson,
           }
         );
       },

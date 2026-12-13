@@ -1923,24 +1923,24 @@ export default function CbtBankSoalPage() {
                   ))}
                 </select>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 max-w-full">
                 {selectedExamId && questions.length > 0 ? (
                   <Link
                     href={`/cbt/preview/${selectedExamId}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs"
+                    className="min-h-[38px] max-w-full inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs"
                   >
-                    <Eye className="w-3.5 h-3.5" />
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
                     Preview Tampilan Siswa
                   </Link>
                 ) : (
                   <button
                     type="button"
                     disabled
-                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold opacity-40"
+                    className="min-h-[38px] max-w-full inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold opacity-40"
                   >
-                    <Eye className="w-3.5 h-3.5" />
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
                     Preview Tampilan Siswa
                   </button>
                 )}
@@ -1948,18 +1948,18 @@ export default function CbtBankSoalPage() {
                   type="button"
                   onClick={() => void handleDownloadExamPaperPdf()}
                   disabled={questions.length === 0 || pdfBusy}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-40"
+                  className="min-h-[38px] max-w-full inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-40"
                 >
-                  <FileText className="w-3.5 h-3.5" />
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
                   Lembar Soal PDF
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleDownloadBlueprintPdf()}
                   disabled={questions.length === 0 || pdfBusy}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-800 disabled:opacity-40"
+                  className="min-h-[38px] max-w-full inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-800 disabled:opacity-40"
                 >
-                  <FileCheck2 className="w-3.5 h-3.5" />
+                  <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
                   Kisi-Kisi &amp; Kartu Soal PDF
                 </button>
                 <button

@@ -6,10 +6,7 @@ import {
   type CbtQuestionType,
 } from '@/lib/cbt/types';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
-import {
-  extractClozeBlanksFromOptions,
-  formatClozePlainTextForDisplay,
-} from '@/lib/domain/cbt';
+import { extractClozeBlanksFromOptions } from '@/lib/domain/cbt';
 import {
   drawLogoInBox,
   loadInstitutionLogoForPdf,
@@ -20,6 +17,10 @@ import {
   drawRichLatexBlock,
   formatLatexForPdfFallback,
 } from '@/lib/cbt/latex-pdf';
+import {
+  ensureArabicPdfFontLoaded,
+  hasPdfArabicText,
+} from '@/lib/cbt/arabic-pdf';
 import { extractInlineMediaFromHtml } from '@/lib/cbt/media-url';
 import {
   collectQuestionMediaForPdf,
@@ -275,6 +276,7 @@ export async function generateCbtExamPaperPdf(
   const [loadedLogo, imageCache] = await Promise.all([
     loadInstitutionLogoForPdf(meta.institution?.logo_url),
     preloadCbtPdfImages(allImageUrls),
+    ensureArabicPdfFontLoaded(),
   ]);
   const mediaMap = new Map<ExamPaperQuestionItem, ReturnType<typeof collectQuestionMediaForPdf>>();
   questions.forEach((q, idx) => mediaMap.set(q, mediaByQuestion[idx]));
@@ -292,11 +294,23 @@ export async function generateCbtExamPaperPdf(
   });
 
   // Judul Naskah Soal
+  const examTitleHeading = `NASKAH SOAL ${meta.examTitle.toUpperCase()}`;
   doc.setFont('times', 'bold');
   doc.setFontSize(12);
   doc.setTextColor(15, 23, 42);
-  doc.text(`NASKAH SOAL ${meta.examTitle.toUpperCase()}`, pageW / 2, y, { align: 'center' });
-  y += 5;
+  if (hasPdfArabicText(examTitleHeading)) {
+    y =
+      drawRichLatexBlock(doc, examTitleHeading, marginX, y, contentW, {
+        fontName: 'times',
+        fontStyle: 'bold',
+        fontSize: 12,
+        lineHeightMm: 5.5,
+        defaultAlign: 'center',
+      }) + 0.5;
+  } else {
+    doc.text(examTitleHeading, pageW / 2, y, { align: 'center' });
+    y += 5;
+  }
   doc.setFont('times', 'normal');
   doc.setFontSize(9.5);
   doc.text(
@@ -318,6 +332,29 @@ export async function generateCbtExamPaperPdf(
     : '-';
 
   // Tabel Identitas Ujian 2-Kolom
+  const identityRows = [
+    ['Mata Pelajaran', meta.subjectName || '-', 'Hari / Tanggal', dateLabel],
+    [
+      'Kelas / Rombel',
+      meta.classroomsLabel || '-',
+      'Alokasi Waktu',
+      meta.durationMinutes ? `${meta.durationMinutes} Menit` : '-',
+    ],
+    ['Guru Penyusun', meta.authorName || '-', 'Jumlah Soal', `${questions.length} Butir`],
+    [
+      'Nama Peserta',
+      '...............................................',
+      'No. Peserta',
+      '...............................................',
+    ],
+  ];
+  const identityHooks = createLatexAutoTableHooks({
+    doc,
+    rawMatrix: identityRows,
+    fontName: 'times',
+    fontSize: 9,
+    columnWidths: { 1: 58, 3: 58 },
+  });
   autoTable(doc, {
     startY: y,
     margin: { left: marginX, right: marginX },
@@ -336,27 +373,8 @@ export async function generateCbtExamPaperPdf(
       2: { cellWidth: 32, fontStyle: 'bold', fillColor: [248, 250, 252] },
       3: { cellWidth: 58 },
     },
-    body: [
-      ['Mata Pelajaran', meta.subjectName || '-', 'Hari / Tanggal', dateLabel],
-      [
-        'Kelas / Rombel',
-        meta.classroomsLabel || '-',
-        'Alokasi Waktu',
-        meta.durationMinutes ? `${meta.durationMinutes} Menit` : '-',
-      ],
-      [
-        'Guru Penyusun',
-        meta.authorName || '-',
-        'Jumlah Soal',
-        `${questions.length} Butir`,
-      ],
-      [
-        'Nama Peserta',
-        '...............................................',
-        'No. Peserta',
-        '...............................................',
-      ],
-    ],
+    body: identityRows,
+    ...identityHooks,
   });
 
   y =
@@ -406,6 +424,14 @@ export async function generateCbtExamPaperPdf(
     }
   };
 
+  const handleLinePageBreak = (neededMm: number, currentY: number): number => {
+    if (currentY + neededMm > pageH - 18) {
+      doc.addPage('a4', 'portrait');
+      return 18;
+    }
+    return currentY;
+  };
+
   // Render setiap bagian tipe soal
   groupedSections.forEach((sec, secIdx) => {
     ensureSpace(18);
@@ -430,30 +456,27 @@ export async function generateCbtExamPaperPdf(
     doc.setTextColor(15, 23, 42);
 
     for (const { no, q } of sec.items) {
-      const stemClean =
-        formatClozePlainTextForDisplay(
-          stripHtmlToPlainText(q.content_html || ''),
-          q.question_type,
-          q.options_json
-        ) || '(Perhatikan gambar/audio pada soal)';
-      const measuredStemEnd = drawRichLatexBlock(doc, stemClean, marginX + 7, 0, contentW - 7, {
-        fontName: 'times',
-        fontStyle: 'normal',
-        fontSize: 10,
-        lineHeightMm: 4.5,
-        measureOnly: true,
-      });
-      ensureSpace(measuredStemEnd + 10);
+      const hasStemPlain = Boolean(stripHtmlToPlainText(q.content_html || ''));
+      const stemSource = hasStemPlain
+        ? q.content_html || ''
+        : '(Perhatikan gambar/audio pada soal)';
+      const stemHasArabic = hasPdfArabicText(stemSource);
+      // Pastikan nomor soal + minimal 2 baris awal tidak terpisah di ujung halaman
+      ensureSpace(stemHasArabic ? 16 : 12);
 
       doc.setFont('times', 'bold');
       doc.setFontSize(10);
       doc.text(`${no}.`, marginX, y);
       y =
-        drawRichLatexBlock(doc, stemClean, marginX + 7, y, contentW - 7, {
+        drawRichLatexBlock(doc, stemSource, marginX + 7, y, contentW - 7, {
           fontName: 'times',
           fontStyle: 'normal',
           fontSize: 10,
           lineHeightMm: 4.5,
+          isHtml: hasStemPlain,
+          questionType: q.question_type,
+          optionsJson: q.options_json,
+          onBeforeLine: handleLinePageBreak,
         }) + 1.5;
 
       const qMedia = mediaMap.get(q);
@@ -491,27 +514,33 @@ export async function generateCbtExamPaperPdf(
               ...(opt.imageUrl?.trim() ? [opt.imageUrl.trim()] : []),
             ])
           );
-          const optBaseTxt =
-            stripHtmlToPlainText(opt.text || '') ||
-            (optImgUrls.length > 0 ? '(Lihat gambar)' : hasOptAudio ? '' : '(Media)');
-          const optTxt = hasOptAudio
-            ? `${optBaseTxt ? `${optBaseTxt} ` : ''}[Lampiran Audio Listening]`
-            : optBaseTxt;
-          const optFull = `${letter}. ${optTxt}`;
-          const optH = drawRichLatexBlock(doc, optFull, marginX + 9, 0, contentW - 10, {
-            fontName: 'times',
-            fontStyle: 'normal',
-            fontSize: 9.5,
-            lineHeightMm: 4.2,
-            measureOnly: true,
-          });
-          ensureSpace(optH + 1);
+          const optBasePlain = stripHtmlToPlainText(opt.text || '');
+          const optHasHtml = Boolean(optBasePlain);
+          const optFallback =
+            optImgUrls.length > 0 ? '(Lihat gambar)' : hasOptAudio ? '' : '(Media)';
+          const optSource = optHasHtml
+            ? hasOptAudio
+              ? `${opt.text || ''} [Lampiran Audio Listening]`
+              : opt.text || ''
+            : hasOptAudio
+            ? `${optFallback ? `${optFallback} ` : ''}[Lampiran Audio Listening]`
+            : optFallback;
+
+          const optHasArabic = hasPdfArabicText(optSource);
+          ensureSpace(optHasArabic ? 9 : 6.5);
+          doc.setFont('times', 'normal');
+          doc.setFontSize(9.5);
+          doc.setTextColor(15, 23, 42);
+          doc.text(`${letter}.`, marginX + 9, y);
           y =
-            drawRichLatexBlock(doc, optFull, marginX + 9, y, contentW - 10, {
+            drawRichLatexBlock(doc, optSource, marginX + 14.5, y, contentW - 15.5, {
               fontName: 'times',
               fontStyle: 'normal',
               fontSize: 9.5,
               lineHeightMm: 4.2,
+              isHtml: optHasHtml,
+              forceLeftAlign: true,
+              onBeforeLine: handleLinePageBreak,
             }) + 0.8;
 
           for (const optImgUrl of optImgUrls) {
@@ -532,10 +561,11 @@ export async function generateCbtExamPaperPdf(
         const rawBsRows = stmts.map((s, si) => {
           const inlineSt = extractInlineMediaFromHtml(s.text);
           const hasAudio = Boolean(s.audioUrl?.trim()) || inlineSt.hasAudio;
-          const base = stripHtmlToPlainText(s.text || '') || '(Media)';
+          const hasText = Boolean(stripHtmlToPlainText(s.text || ''));
+          const baseHtml = hasText ? s.text || '' : '(Media)';
           return [
             String(si + 1),
-            hasAudio ? `${base} [Lampiran Audio Listening]` : base,
+            hasAudio ? `${baseHtml} [Lampiran Audio Listening]` : baseHtml,
             '[   ]',
             '[   ]',
           ];
@@ -545,6 +575,8 @@ export async function generateCbtExamPaperPdf(
           rawMatrix: rawBsRows,
           fontName: 'times',
           fontSize: 8.8,
+          isHtml: true,
+          columnWidths: { 1: contentW - 43 },
         });
         autoTable(doc, {
           startY: y,
@@ -573,7 +605,12 @@ export async function generateCbtExamPaperPdf(
             3: { cellWidth: 13, halign: 'center' },
           },
           head: [['No', 'Pernyataan', 'Benar', 'Salah']],
-          body: rawBsRows.map((r) => [r[0], formatLatexForPdfFallback(r[1]), r[2], r[3]]),
+          body: rawBsRows.map((r) => [
+            r[0],
+            formatLatexForPdfFallback(stripHtmlToPlainText(r[1])),
+            r[2],
+            r[3],
+          ]),
           ...bsHooks,
         });
         y =
@@ -620,11 +657,14 @@ export async function generateCbtExamPaperPdf(
             rights[ri] ? `${String.fromCharCode(65 + (ri % 26))}. ${rights[ri]}` : '',
           ];
         });
+        const jodohColW = (contentW - 7) / 2;
         const jodohHooks = createLatexAutoTableHooks({
           doc,
           rawMatrix: rawJodohRows,
           fontName: 'times',
           fontSize: 8.8,
+          columnWidths: { 0: jodohColW, 1: jodohColW },
+          forceLeftColumns: [0, 1],
         });
         autoTable(doc, {
           startY: y,
@@ -726,12 +766,20 @@ export async function generateCbtExamPaperPdf(
   doc.setFont('times', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(
-    `${meta.examTitle}  •  Mata Pelajaran: ${meta.subjectName || '-'}  •  Kelas: ${meta.classroomsLabel || '-'}`,
-    pageW / 2,
-    keyStartY + 5,
-    { align: 'center' }
-  );
+  const keySubtitle = `${meta.examTitle}  •  Mata Pelajaran: ${meta.subjectName || '-'}  •  Kelas: ${meta.classroomsLabel || '-'}`;
+  let keyTableStartY = keyStartY + 9;
+  if (hasPdfArabicText(keySubtitle)) {
+    keyTableStartY =
+      drawRichLatexBlock(doc, keySubtitle, marginX, keyStartY + 5, contentW, {
+        fontName: 'times',
+        fontStyle: 'normal',
+        fontSize: 9.5,
+        lineHeightMm: 4.5,
+        defaultAlign: 'center',
+      }) + 3;
+  } else {
+    doc.text(keySubtitle, pageW / 2, keyStartY + 5, { align: 'center' });
+  }
 
   const totalWeight = orderedWithNum.reduce((acc, item) => acc + (Number(item.q.weight) || 0), 0);
 
@@ -746,10 +794,11 @@ export async function generateCbtExamPaperPdf(
     rawMatrix: rawKeyRows,
     fontName: 'times',
     fontSize: 8.8,
+    columnWidths: { 3: contentW - 60 },
   });
 
   autoTable(doc, {
-    startY: keyStartY + 9,
+    startY: keyTableStartY,
     margin: { left: marginX, right: marginX, bottom: 18 },
     theme: 'grid',
     headStyles: {
