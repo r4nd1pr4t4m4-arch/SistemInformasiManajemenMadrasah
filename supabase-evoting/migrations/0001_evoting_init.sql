@@ -238,6 +238,39 @@ ALTER TABLE public.evoting_login_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.evoting_bap_verifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.evoting_logs ENABLE ROW LEVEL SECURITY;
 
+-- Explicit GRANT untuk service_role (project Supabase terbaru tidak otomatis GRANT)
+GRANT USAGE ON SCHEMA public TO service_role;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.evoting_config,
+  public.evoting_elections,
+  public.evoting_committee_assignments,
+  public.evoting_access_pins,
+  public.evoting_candidates,
+  public.evoting_voters,
+  public.evoting_votes,
+  public.evoting_voter_sessions,
+  public.evoting_login_attempts,
+  public.evoting_bap_verifications,
+  public.evoting_logs
+TO service_role;
+
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
+
+REVOKE ALL ON TABLE
+  public.evoting_config,
+  public.evoting_elections,
+  public.evoting_committee_assignments,
+  public.evoting_access_pins,
+  public.evoting_candidates,
+  public.evoting_voters,
+  public.evoting_votes,
+  public.evoting_voter_sessions,
+  public.evoting_login_attempts,
+  public.evoting_bap_verifications,
+  public.evoting_logs
+FROM anon, authenticated;
+
 -- =============================================================================
 -- RPC FUNCTIONS (Transaksi Atomik)
 -- =============================================================================

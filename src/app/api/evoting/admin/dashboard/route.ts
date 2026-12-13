@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createEvotingSupabaseAdminClient } from '@/lib/supabase/evoting-admin';
+import { createEvotingSupabaseAdminClient, resolveEvotingDbError } from '@/lib/supabase/evoting-admin';
 import {
   canManageElection,
   canViewResultsVotes,
@@ -55,9 +55,10 @@ export async function GET() {
   ]);
 
   if (electionsError) {
+    const diag = resolveEvotingDbError(electionsError, 'Gagal memuat daftar pemilihan dari server.');
     return NextResponse.json(
-      { error: 'Gagal memuat daftar pemilihan dari server.' },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { error: diag.message },
+      { status: diag.status, headers: NO_STORE_HEADERS }
     );
   }
   const elections = ((electionsRaw || []) as EvotingElectionRow[]).map((el) => {

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { createEvotingSupabaseAdminClient } from '@/lib/supabase/evoting-admin';
+import { createEvotingSupabaseAdminClient, resolveEvotingDbError } from '@/lib/supabase/evoting-admin';
 import {
   canManageElection,
   requireEvotingApiAccess,
@@ -79,9 +79,10 @@ export async function GET(req: NextRequest) {
   ]);
 
   if (error) {
+    const diag = resolveEvotingDbError(error, 'Gagal memuat daftar kandidat.');
     return NextResponse.json(
-      { error: 'Gagal memuat daftar kandidat.' },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { error: diag.message },
+      { status: diag.status, headers: NO_STORE_HEADERS }
     );
   }
 

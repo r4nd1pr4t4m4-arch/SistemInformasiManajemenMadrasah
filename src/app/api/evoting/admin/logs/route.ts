@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createEvotingSupabaseAdminClient } from '@/lib/supabase/evoting-admin';
+import { createEvotingSupabaseAdminClient, resolveEvotingDbError } from '@/lib/supabase/evoting-admin';
 import {
   canManageElection,
   getScopedElectionIds,
@@ -66,9 +66,10 @@ export async function GET(req: NextRequest) {
 
   const { data, error } = await query;
   if (error) {
+    const diag = resolveEvotingDbError(error, 'Gagal memuat log aktivitas eVoting.');
     return NextResponse.json(
-      { error: 'Gagal memuat log aktivitas eVoting.' },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { error: diag.message },
+      { status: diag.status, headers: NO_STORE_HEADERS }
     );
   }
 

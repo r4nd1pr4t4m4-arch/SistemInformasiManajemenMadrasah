@@ -7,6 +7,7 @@ Folder ini berisi skema migrasi SQL untuk proyek Supabase terpisah khusus modul 
 1. **Buat proyek Supabase baru** (terpisah dari DB-1 SIMMS, DB-2 Survei, dan DB-3 CBT).
 2. Buka **SQL Editor** di dashboard proyek Supabase eVoting, lalu jalankan isi file:
    - `migrations/0001_evoting_init.sql`
+   - `migrations/0002_grant_service_role.sql` (wajib jika DB-4 sudah dibuat sebelum pembaruan `GRANT service_role` atau mengalami error `42501: permission denied`)
 3. Generate secret keamanan melalui terminal di root proyek SIMMS:
    ```bash
    npm run evoting:secrets

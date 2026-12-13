@@ -83,3 +83,33 @@ export function createEvotingSupabaseAdminClient(): SupabaseClient {
     },
   });
 }
+
+/**
+ * Menerjemahkan error PostgreSQL/PostgREST umum pada DB-4 eVoting (seperti 42501
+ * permission denied atau 42P01 tabel belum dibuat) menjadi pesan diagnosa aman.
+ */
+export function resolveEvotingDbError(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+  fallbackMessage: string
+): { status: number; message: string } {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+
+  if (code === '42501' || msg.includes('permission denied')) {
+    return {
+      status: 503,
+      message:
+        'Izin akses tabel DB-4 eVoting untuk service_role belum aktif (42501). Jalankan migrasi supabase-evoting/migrations/0002_grant_service_role.sql di SQL Editor Supabase eVoting.',
+    };
+  }
+
+  if (code === '42P01' || msg.includes('does not exist')) {
+    return {
+      status: 503,
+      message:
+        'Skema tabel DB-4 eVoting belum diinisialisasi. Jalankan supabase-evoting/migrations/0001_evoting_init.sql di SQL Editor Supabase eVoting.',
+    };
+  }
+
+  return { status: 500, message: fallbackMessage };
+}

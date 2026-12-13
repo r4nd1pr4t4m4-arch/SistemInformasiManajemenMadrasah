@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { createEvotingSupabaseAdminClient } from '@/lib/supabase/evoting-admin';
+import { createEvotingSupabaseAdminClient, resolveEvotingDbError } from '@/lib/supabase/evoting-admin';
 import { requireEvotingApiAccess } from '@/lib/evoting/access';
 import { getEvotingGlobalConfig, getEvotingInstitutionInfo } from '@/lib/evoting/config';
 import { logEvotingActivity } from '@/lib/evoting/audit';
@@ -116,9 +116,10 @@ export async function PATCH(req: NextRequest) {
     const db = createEvotingSupabaseAdminClient();
     const { error } = await db.from('evoting_config').upsert(rows, { onConflict: 'key' });
     if (error) {
+      const diag = resolveEvotingDbError(error, 'Gagal menyimpan pengaturan global eVoting.');
       return NextResponse.json(
-        { error: 'Gagal menyimpan pengaturan global eVoting.' },
-        { status: 500, headers: NO_STORE_HEADERS }
+        { error: diag.message },
+        { status: diag.status, headers: NO_STORE_HEADERS }
       );
     }
 
