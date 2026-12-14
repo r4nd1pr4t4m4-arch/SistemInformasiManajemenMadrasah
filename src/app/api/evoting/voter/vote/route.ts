@@ -6,6 +6,8 @@ import { getEvotingGlobalConfig } from '@/lib/evoting/config';
 import { syncEvotingElectionStatusesIfNeeded } from '@/lib/evoting/auto-sync';
 import { logEvotingActivity } from '@/lib/evoting/audit';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+
 const castVoteSchema = z.object({
   electionId: z.string().uuid(),
   candidateId: z.string().uuid(),
@@ -14,29 +16,36 @@ const castVoteSchema = z.object({
 export async function POST(req: NextRequest) {
   const session = await getCurrentEvotingVoterSession();
   if (!session) {
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: 'Sesi bilik suara tidak valid atau telah berakhir. Silakan login kembali.' },
-      { status: 401 }
+      { status: 401, headers: NO_STORE_HEADERS }
     );
+    return clearVoterSessionCookie(res);
   }
 
   await syncEvotingElectionStatusesIfNeeded();
   const config = await getEvotingGlobalConfig();
   if (config.MAINTENANCE_MODE) {
-    return NextResponse.json({ error: 'Sistem eVoting sedang dalam mode pemeliharaan.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Sistem eVoting sedang dalam mode pemeliharaan.', maintenance: true },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
   }
 
   const body = await req.json().catch(() => null);
   const parsed = castVoteSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Pilihan kandidat tidak valid.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Pilihan kandidat tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const { electionId, candidateId } = parsed.data;
   if (!session.electionIds.includes(electionId)) {
     return NextResponse.json(
       { error: 'Anda tidak terdaftar pada pemilihan ini dalam sesi aktif.' },
-      { status: 403 }
+      { status: 403, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -45,11 +54,15 @@ export async function POST(req: NextRequest) {
     .from('evoting_voters')
     .select('id, name')
     .eq('election_id', electionId)
+    .eq('is_active', true)
     .in('id', session.voterIds)
     .maybeSingle();
 
   if (!voter) {
-    return NextResponse.json({ error: 'Data pemilih untuk pemilihan ini tidak ditemukan.' }, { status: 404 });
+    return NextResponse.json(
+      { error: 'Data pemilih aktif untuk pemilihan ini tidak ditemukan.' },
+      { status: 404, headers: NO_STORE_HEADERS }
+    );
   }
 
   // Eksekusi transaksi atomik di PostgreSQL dengan SELECT ... FOR UPDATE
@@ -61,7 +74,11 @@ export async function POST(req: NextRequest) {
   });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[eVoting] evoting_cast_vote RPC error:', error.message);
+    return NextResponse.json(
+      { error: 'Terjadi kesalahan internal saat mencatat suara. Silakan coba lagi.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 
   const result = rpcRes as {
@@ -80,15 +97,16 @@ export async function POST(req: NextRequest) {
   if (!result?.ok) {
     return NextResponse.json(
       { error: result?.message || 'Gagal mengirim suara.', code: result?.code },
-      { status: result?.code === 'ALREADY_VOTED' ? 409 : 400 }
+      { status: result?.code === 'ALREADY_VOTED' ? 409 : 400, headers: NO_STORE_HEADERS }
     );
   }
 
-  // Cek apakah semua pemilihan dalam sesi ini sudah selesai dipilih
+  // Cek apakah semua pemilihan aktif dalam sesi ini sudah selesai dipilih
   const { data: remainingVoters } = await db
     .from('evoting_voters')
     .select('id, has_voted')
-    .in('id', session.voterIds);
+    .in('id', session.voterIds)
+    .eq('is_active', true);
 
   const allVoted = (remainingVoters || []).every((v) => Boolean(v.has_voted));
 
@@ -109,20 +127,23 @@ export async function POST(req: NextRequest) {
     detail: { voteId: result.voteId, allVoted },
   });
 
-  const res = NextResponse.json({
-    ok: true,
-    receipt: {
-      voteId: result.voteId,
-      votedAt: result.votedAt,
-      electionId,
-      electionTitle: result.electionTitle,
-      candidateOrder: result.candidateOrder,
-      candidateName: result.candidateName,
-      candidatePairName: result.candidatePairName,
-      isEmptyBox: result.isEmptyBox,
+  const res = NextResponse.json(
+    {
+      ok: true,
+      receipt: {
+        voteId: result.voteId,
+        votedAt: result.votedAt,
+        electionId,
+        electionTitle: result.electionTitle,
+        candidateOrder: result.candidateOrder,
+        candidateName: result.candidateName,
+        candidatePairName: result.candidatePairName,
+        isEmptyBox: result.isEmptyBox,
+      },
+      allVoted,
     },
-    allVoted,
-  });
+    { headers: NO_STORE_HEADERS }
+  );
 
   return allVoted ? clearVoterSessionCookie(res) : res;
 }

@@ -183,15 +183,20 @@ export async function POST(req: NextRequest) {
   // 5. Validasi field login dinamis (Tempat Lahir / Tanggal Lahir) bila diaktifkan secara global
   const requiredFields = config.VOTER_LOGIN_FIELDS;
   const primaryVoter = matchedVoters[0];
+  const expectedBirthPlace = matchedVoters
+    .map((v) => String(v.birth_place || '').trim().toLowerCase())
+    .find(Boolean);
+  const expectedBirthDate = matchedVoters
+    .map((v) => String(v.birth_date || '').trim().slice(0, 10))
+    .find(Boolean);
 
-  if (requiredFields.includes('birthPlace') && primaryVoter.birth_place) {
-    if (!birthPlace || birthPlace !== String(primaryVoter.birth_place).trim().toLowerCase()) {
+  if (requiredFields.includes('birthPlace') && expectedBirthPlace) {
+    if (!birthPlace || birthPlace !== expectedBirthPlace) {
       return recordFailure('Tempat lahir tidak sesuai dengan data pemilih.');
     }
   }
-  if (requiredFields.includes('birthDate') && primaryVoter.birth_date) {
-    const expectedDate = String(primaryVoter.birth_date).slice(0, 10);
-    if (!birthDate || birthDate !== expectedDate) {
+  if (requiredFields.includes('birthDate') && expectedBirthDate) {
+    if (!birthDate || birthDate !== expectedBirthDate) {
       return recordFailure('Tanggal lahir tidak sesuai dengan data pemilih.');
     }
   }

@@ -7,6 +7,21 @@ import type {
   EvotingLoginField,
 } from '@/lib/evoting/types';
 
+export type PublicEvotingConfig = Pick<
+  EvotingGlobalConfig,
+  'APP_TITLE' | 'APP_SUBTITLE' | 'VOTER_LOGIN_FIELDS' | 'ALLOW_PUBLIC_RESULT' | 'MAINTENANCE_MODE'
+>;
+
+export function toPublicEvotingConfig(config: EvotingGlobalConfig): PublicEvotingConfig {
+  return {
+    APP_TITLE: config.APP_TITLE,
+    APP_SUBTITLE: config.APP_SUBTITLE,
+    VOTER_LOGIN_FIELDS: config.VOTER_LOGIN_FIELDS,
+    ALLOW_PUBLIC_RESULT: config.ALLOW_PUBLIC_RESULT,
+    MAINTENANCE_MODE: config.MAINTENANCE_MODE,
+  };
+}
+
 export const DEFAULT_EVOTING_CONFIG: EvotingGlobalConfig = {
   APP_TITLE: 'eVoting Madrasah',
   APP_SUBTITLE: 'Pemilihan Ketua OSIM & Pemilihan Resmi Madrasah',
