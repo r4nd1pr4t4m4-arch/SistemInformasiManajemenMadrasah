@@ -12,6 +12,7 @@ import {
   LogIn,
   Mail,
   MapPin,
+  Menu,
   Package,
   Phone,
   Search,
@@ -69,6 +70,40 @@ export default function KoperasiLandingPage() {
   const [selectedProduct, setSelectedProduct] = useState<KoperasiProduct | null>(null);
   const [selectedTenorIdx, setSelectedTenorIdx] = useState(0);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Kunci scroll body saat mobile nav drawer terbuka & auto-close saat resize ke desktop (md >= 768px)
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onViewportChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setMobileMenuOpen(false);
+    };
+    mq.addEventListener('change', onViewportChange);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      mq.removeEventListener('change', onViewportChange);
+    };
+  }, [mobileMenuOpen]);
+
+  // Tutup modal produk atau mobile drawer dengan tombol Escape
+  useEffect(() => {
+    if (!selectedProduct && !mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (selectedProduct) {
+        setSelectedProduct(null);
+      } else if (mobileMenuOpen) {
+        setMobileMenuOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [selectedProduct, mobileMenuOpen]);
 
   const handleAddToCart = (p: KoperasiProduct) => {
     if (!data?.sessionUser?.userId) return;
@@ -134,62 +169,74 @@ export default function KoperasiLandingPage() {
     : '#kontak';
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50 text-slate-900">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-slate-50 text-slate-900">
       {/* Navbar */}
       <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5 min-w-0">
-            {cfg?.logo_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={cfg.logo_url}
-                alt={cfg.nama_koperasi}
-                className="h-10 w-10 rounded-xl object-cover border border-slate-200 shrink-0"
-              />
-            ) : (
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white shrink-0">
-                <Store className="h-5 w-5" />
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="koperasi-public-mobile-nav"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 md:hidden shrink-0"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" aria-hidden="true" /> : <Menu className="h-5 w-5" aria-hidden="true" />}
+            </button>
+            <Link href="/koperasi" className="flex items-center gap-2.5 min-w-0">
+              {cfg?.logo_url ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={cfg.logo_url}
+                  alt={cfg.nama_koperasi}
+                  className="h-10 w-10 rounded-xl object-cover border border-slate-200 shrink-0"
+                />
+              ) : (
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white shrink-0">
+                  <Store className="h-5 w-5" aria-hidden="true" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900 leading-tight truncate">
+                  {cfg?.nama_koperasi || 'Koperasi Madrasah'}
+                </p>
+                <p className="text-xs text-slate-500 truncate">Unit Usaha Resmi Madrasah</p>
               </div>
-            )}
-            <div className="min-w-0">
-              <p className="font-bold text-slate-900 leading-tight truncate">
-                {cfg?.nama_koperasi || 'Koperasi Madrasah'}
-              </p>
-              <p className="text-xs text-slate-500 truncate">Unit Usaha Resmi Madrasah</p>
-            </div>
+            </Link>
           </div>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            <a href="#produk" className="hover:text-emerald-600">Katalog</a>
-            <a href="#tentang" className="hover:text-emerald-600">Tentang</a>
-            <a href="#cara-bergabung" className="hover:text-emerald-600">Cara Bergabung</a>
-            <a href="#kontak" className="hover:text-emerald-600">Kontak</a>
-            <Link href="/" className="text-slate-400 hover:text-slate-700">
+          <nav aria-label="Navigasi Publik Koperasi" className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+            <a href="#produk" className="hover:text-emerald-600 transition">Katalog</a>
+            <a href="#tentang" className="hover:text-emerald-600 transition">Tentang</a>
+            <a href="#cara-bergabung" className="hover:text-emerald-600 transition">Cara Bergabung</a>
+            <a href="#kontak" className="hover:text-emerald-600 transition">Kontak</a>
+            <Link href="/" className="text-slate-500 hover:text-slate-800 transition">
               Website Utama
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {data?.sessionUser ? (
               <Link
                 href="/koperasi/dashboard"
-                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-emerald-600 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 transition"
               >
-                <ShoppingBag className="h-4 w-4" />
+                <ShoppingBag className="h-4 w-4" aria-hidden="true" />
                 Dashboard
               </Link>
             ) : (
               <>
                 <Link
                   href="/koperasi/login"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 transition"
                 >
-                  <LogIn className="h-4 w-4" />
+                  <LogIn className="h-4 w-4" aria-hidden="true" />
                   Masuk
                 </Link>
                 <Link
                   href="/koperasi/register"
-                  className="hidden sm:inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-100"
+                  className="hidden sm:inline-flex min-h-[40px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-100 transition"
                 >
                   Daftar Masyarakat
                 </Link>
@@ -198,6 +245,94 @@ export default function KoperasiLandingPage() {
           </div>
         </div>
       </header>
+
+      {/* Mobile Navigation Drawer (< md) */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu Navigasi Koperasi"
+        >
+          <div
+            aria-hidden="true"
+            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-slate-900/55 backdrop-blur-[1px]"
+          />
+          <nav
+            id="koperasi-public-mobile-nav"
+            className="fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-white shadow-2xl border-r border-slate-200 flex flex-col"
+          >
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
+              <p className="font-bold text-sm text-slate-900 truncate">
+                {cfg?.nama_koperasi || 'Koperasi Madrasah'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Tutup menu navigasi"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 space-y-1 text-sm font-semibold text-slate-700">
+              {[
+                { href: '#produk', label: 'Katalog Produk' },
+                { href: '#tentang', label: 'Tentang Koperasi' },
+                { href: '#cara-bergabung', label: 'Cara Bergabung' },
+                { href: '#kontak', label: 'Kontak & Layanan' },
+              ].map((link) => (
+                <a
+                  key={link.href}
+                  href={link.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex min-h-[44px] items-center rounded-xl px-3 py-2.5 hover:bg-emerald-50 hover:text-emerald-700 transition"
+                >
+                  {link.label}
+                </a>
+              ))}
+              <Link
+                href="/"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex min-h-[44px] items-center rounded-xl px-3 py-2.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition"
+              >
+                Website Utama SIMMS
+              </Link>
+            </div>
+            <div className="p-3 border-t border-slate-200 space-y-2">
+              {data?.sessionUser ? (
+                <Link
+                  href="/koperasi/dashboard"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
+                >
+                  <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+                  Buka Dashboard
+                </Link>
+              ) : (
+                <>
+                  <Link
+                    href="/koperasi/login"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
+                  >
+                    <LogIn className="h-4 w-4" aria-hidden="true" />
+                    Masuk Koperasi
+                  </Link>
+                  <Link
+                    href="/koperasi/register"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-700 hover:bg-emerald-100"
+                  >
+                    Daftar Masyarakat
+                  </Link>
+                </>
+              )}
+            </div>
+          </nav>
+        </div>
+      )}
 
       {/* Hero Section */}
       <section className="bg-gradient-to-br from-emerald-700 via-emerald-800 to-teal-900 text-white">
@@ -403,6 +538,7 @@ export default function KoperasiLandingPage() {
                   onClick={() => {
                     setSelectedProduct(p);
                     setSelectedTenorIdx(0);
+                    setActionMsg(null);
                   }}
                   className="group cursor-pointer overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-md flex flex-col"
                 >
@@ -521,7 +657,7 @@ export default function KoperasiLandingPage() {
       </section>
 
       {/* Kontak & Footer */}
-      <footer id="kontak" className="bg-slate-900 text-slate-300 py-12">
+      <footer id="kontak" className="mt-auto bg-slate-900 text-slate-300 py-12">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 grid gap-8 md:grid-cols-3">
           <div>
             <p className="text-lg font-bold text-white">{cfg?.nama_koperasi || 'Koperasi Madrasah'}</p>
@@ -531,19 +667,19 @@ export default function KoperasiLandingPage() {
             <p className="font-semibold text-white">Kontak & Jam Layanan</p>
             {cfg?.alamat && (
               <p className="flex items-start gap-2">
-                <MapPin className="h-4 w-4 text-emerald-400 shrink-0" />
+                <MapPin className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
                 <span>{cfg.alamat}</span>
               </p>
             )}
             {cfg?.jam_operasional && (
               <p className="flex items-center gap-2">
-                <Clock className="h-4 w-4 text-emerald-400 shrink-0" />
+                <Clock className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
                 <span>{cfg.jam_operasional}</span>
               </p>
             )}
             {cfg?.no_wa && (
               <p className="flex items-center gap-2">
-                <Phone className="h-4 w-4 text-emerald-400 shrink-0" />
+                <Phone className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
                 <a href={waHref} target="_blank" rel="noreferrer" className="hover:text-white underline">
                   {cfg.no_wa}
                 </a>
@@ -551,22 +687,31 @@ export default function KoperasiLandingPage() {
             )}
             {cfg?.email_koperasi && (
               <p className="flex items-center gap-2">
-                <Mail className="h-4 w-4 text-emerald-400 shrink-0" />
+                <Mail className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
                 <span>{cfg.email_koperasi}</span>
               </p>
             )}
           </div>
           <div className="flex flex-col justify-between items-start md:items-end gap-3">
-            <div className="flex gap-2">
-              <Link
-                href="/koperasi/login"
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-              >
-                Masuk Koperasi
-              </Link>
+            <div className="flex flex-wrap gap-2">
+              {data?.sessionUser ? (
+                <Link
+                  href="/koperasi/dashboard"
+                  className="inline-flex min-h-[40px] items-center rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition"
+                >
+                  Buka Dashboard
+                </Link>
+              ) : (
+                <Link
+                  href="/koperasi/login"
+                  className="inline-flex min-h-[40px] items-center rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition"
+                >
+                  Masuk Koperasi
+                </Link>
+              )}
               <Link
                 href="/"
-                className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition"
               >
                 Beranda SIMMS
               </Link>
@@ -580,7 +725,15 @@ export default function KoperasiLandingPage() {
 
       {/* Modal Detail Produk */}
       {selectedProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Detail produk ${selectedProduct.name}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedProduct(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+        >
           <div className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white shadow-2xl">
             <div className="relative h-56 bg-slate-100 flex items-center justify-center">
               {selectedProduct.image_url ? (
@@ -591,14 +744,15 @@ export default function KoperasiLandingPage() {
                   className="h-full w-full object-cover"
                 />
               ) : (
-                <Package className="h-16 w-16 text-slate-300" />
+                <Package className="h-16 w-16 text-slate-300" aria-hidden="true" />
               )}
               <button
                 type="button"
                 onClick={() => setSelectedProduct(null)}
-                className="absolute top-3 right-3 rounded-full bg-white/90 p-2 text-slate-700 shadow hover:bg-white"
+                aria-label="Tutup detail produk"
+                className="absolute top-3 right-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/90 text-slate-700 shadow hover:bg-white"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
             <div className="p-6 space-y-4">
