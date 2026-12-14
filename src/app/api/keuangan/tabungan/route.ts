@@ -13,6 +13,7 @@ import { sanitizeApiError } from '@/lib/security/api-error';
 import { recordAuditLog } from '@/lib/security/audit-log';
 import { notifyStudentFamilyEvent, notifyUserDirect } from '@/lib/notifications/event-hooks';
 import { enqueueFinancePosting } from '@/lib/domain/finance-posting-queue';
+import { syncSimmsSavingsTransactionToKoperasi } from '@/lib/koperasi/savings-sync';
 
 const OpenAccountSchema = z.object({
   action: z.literal('OPEN_ACCOUNT'),
@@ -515,6 +516,20 @@ export async function POST(request: Request) {
           .eq('balance', newBalance);
         return NextResponse.json({ error: sanitizeApiError(trxErr) }, { status: 500 });
       }
+
+      // Sinkronisasi dua arah non-blocking ke Simpanan Sukarela Koperasi (DB-5) + Poin Loyalitas
+      await syncSimmsSavingsTransactionToKoperasi({
+        savingsAccountId: String(account.id),
+        simmsTrxId: String(trx.id),
+        transactionType: parsed.data.transaction_type,
+        amount: parsed.data.amount,
+        feePercentage,
+        feeAmount,
+        netAmount,
+        newDb1Balance: newBalance,
+        notes: parsed.data.notes || null,
+        actorUserId: guard.session.userId,
+      });
 
       const trxLabel = parsed.data.transaction_type === 'SETOR' ? 'Setoran' : 'Penarikan';
       if (account.student_id) {

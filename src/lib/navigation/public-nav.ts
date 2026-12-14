@@ -49,6 +49,11 @@ export const PUBLIC_NAV_LINKS: readonly PublicNavItem[] = [
     label: 'eVoting',
     desc: 'Pemilihan Ketua OSIM & pemilihan elektronik resmi madrasah',
   },
+  {
+    href: '/koperasi',
+    label: 'Koperasi',
+    desc: 'Koperasi Madrasah — Katalog produk, simpanan, cicilan 0% & poin anggota',
+  },
   { href: '/kontak', label: 'Kontak & FAQ', desc: 'Alamat, kontak & pertanyaan umum' },
 ];
 

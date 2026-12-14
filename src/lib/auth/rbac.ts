@@ -961,6 +961,9 @@ export const PERMISSIONS = {
     'PEMBINA_OSIM',
   ] as AppRole[],
 
+  // Koperasi Madrasah (DB-5) — Kontrol Akses Terpusat dari Portal Utama
+  KOPERASI_PORTAL_ACCESS_MANAGE: ['SUPERADMIN', 'OPERATOR'] as AppRole[],
+
   // Ujian & CBT (DB-3)
   CBT_DASHBOARD_VIEW: [
     'SUPERADMIN',
@@ -1283,6 +1286,11 @@ export function canAccessPortalPath(
     if (userRoles.includes('SUPERADMIN')) return true;
     const subjectId = penilaianMatch[1];
     return Boolean(context?.taughtSubjectIds?.includes(subjectId));
+  }
+
+  // Cek aturan rute modul Koperasi (DB-5): kontrol akses terpusat khusus SUPERADMIN & OPERATOR
+  if (normalized === '/portal/koperasi-akses' || normalized.startsWith('/portal/koperasi-akses/')) {
+    return hasRolePermission(userRoles, PERMISSIONS.KOPERASI_PORTAL_ACCESS_MANAGE);
   }
 
   // Cek aturan rute modul eVoting (DB-4): global roles atau penugasan panitia per pemilihan (termasuk SISWA OSIM)

@@ -33,6 +33,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
   SlidersHorizontal,
   Smartphone,
   User,
@@ -1373,6 +1374,13 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         allowedRoles: PERMISSIONS.USER_MANAGEMENT_VIEW,
       },
       {
+        href: '/portal/koperasi-akses',
+        path: '/portal/koperasi-akses',
+        label: 'Akses Modul Koperasi',
+        icon: <ShoppingBag className="w-3.5 h-3.5" />,
+        allowedRoles: PERMISSIONS.KOPERASI_PORTAL_ACCESS_MANAGE,
+      },
+      {
         href: '/portal/notifikasi/kelola',
         path: '/portal/notifikasi/kelola',
         label: 'Broadcast & Analitik Push',
@@ -1392,6 +1400,26 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
   // =========================================================================
   // 4. LAYANAN & INFORMASI UMUM (Lintas Peran)
   // =========================================================================
+  {
+    id: 'koperasi-pintasan',
+    section: 'layanan',
+    label: 'Koperasi Madrasah',
+    icon: <ShoppingBag className="w-4 h-4" />,
+    items: [
+      {
+        href: '/api/koperasi/auth/portal-sso',
+        path: '/api/koperasi/auth/portal-sso',
+        label: 'Masuk ke Koperasi',
+        icon: <ShoppingBag className="w-3.5 h-3.5" />,
+      },
+      {
+        href: '/koperasi',
+        path: '/koperasi',
+        label: 'Katalog Publik Koperasi',
+        icon: <LayoutDashboard className="w-3.5 h-3.5" />,
+      },
+    ],
+  },
   {
     id: 'perpustakaan',
     section: 'layanan',

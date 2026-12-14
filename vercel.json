@@ -15,6 +15,10 @@
     {
       "path": "/api/evoting/cron",
       "schedule": "0 2 * * *"
+    },
+    {
+      "path": "/api/koperasi/cron",
+      "schedule": "0 0 * * *"
     }
   ]
 }
