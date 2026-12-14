@@ -7,6 +7,7 @@ export type KoperasiStorageFolder =
   | 'koperasi-avatars'
   | 'koperasi-payment-proofs'
   | 'koperasi-agreements'
+  | 'koperasi-reports'
   | 'koperasi-backups';
 
 export const KOPERASI_PUBLIC_FOLDERS: ReadonlySet<KoperasiStorageFolder> = new Set([

@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import {
+  createKoperasiSupabaseAdminClient,
+  isKoperasiSupabaseConfigured,
+} from '@/lib/supabase/koperasi-admin';
+import { getKoperasiConfig } from '@/lib/koperasi/config';
 import { formatRupiah } from '@/lib/domain/honorarium';
 import { extractVerificationParams } from '@/lib/verification/document-verify';
 import { UUID_RE } from '@/lib/domain/qr-gate';
@@ -787,6 +792,179 @@ export async function GET(request: NextRequest) {
           { label: 'Status Administrasi', value: 'Lunas / Tidak Memiliki Tunggakan Jatuh Tempo' },
         ],
       });
+    }
+  }
+
+  // 13. KARTU ANGGOTA KOPERASI (KOPERASI_ANGGOTA atau KOP-...)
+  if (
+    isKoperasiSupabaseConfigured() &&
+    (docType === 'KOPERASI_ANGGOTA' ||
+      (!docType &&
+        ref.toUpperCase().startsWith('KOP-') &&
+        !ref.toUpperCase().startsWith('KOP-PRJ-') &&
+        !ref.toUpperCase().startsWith('KOP-LAP-')))
+  ) {
+    try {
+      const db5 = createKoperasiSupabaseAdminClient();
+      const safeRefLike = ref.replace(/[\\%_]/g, '\\$&');
+      const { data: member } = await db5
+        .from('koperasi_members')
+        .select('member_code, full_name, member_category, class_or_position, staff_role, status, joined_at')
+        .ilike('member_code', safeRefLike)
+        .is('deleted_at', null)
+        .maybeSingle();
+
+      if (member) {
+        const kopCfg = await getKoperasiConfig().catch(() => null);
+        const isActive = String(member.status || '').toLowerCase() === 'aktif';
+        return NextResponse.json({
+          valid: isActive,
+          documentType: 'KOPERASI_ANGGOTA',
+          reference: String(member.member_code),
+          title: `Kartu Anggota Resmi ${kopCfg?.nama_koperasi || 'Koperasi Madrasah'}`,
+          statusLabel: isActive
+            ? 'ANGGOTA AKTIF TERVERIFIKASI'
+            : `STATUS ANGGOTA: ${String(member.status || 'NONAKTIF').toUpperCase()}`,
+          issuedAt: member.joined_at || null,
+          details: [
+            { label: 'Nama Koperasi', value: kopCfg?.nama_koperasi || 'Koperasi Madrasah' },
+            { label: 'Kode Anggota', value: String(member.member_code) },
+            { label: 'Nama Lengkap', value: String(member.full_name || '-') },
+            { label: 'Kategori Anggota', value: String(member.member_category || '-') },
+            { label: 'Kelas / Jabatan', value: String(member.class_or_position || '-') },
+            ...(member.staff_role
+              ? [{ label: 'Peran Pengurus', value: String(member.staff_role).replace(/_/g, ' ') }]
+              : []),
+            { label: 'Status Keanggotaan', value: String(member.status || '-') },
+          ],
+        });
+      }
+    } catch {
+      // Fallback aman bila DB-5 tidak terjangkau
+    }
+  }
+
+  // 14. DOKUMEN KOPERASI (SURAT PERJANJIAN CICILAN & 4 LAPORAN PDF: KOP-PRJ-... / KOP-LAP-...)
+  if (
+    isKoperasiSupabaseConfigured() &&
+    (docType === 'KOPERASI_PERJANJIAN' ||
+      docType === 'KOPERASI_LAPORAN' ||
+      ref.toUpperCase().startsWith('KOP-PRJ-') ||
+      ref.toUpperCase().startsWith('KOP-LAP-'))
+  ) {
+    try {
+      const db5 = createKoperasiSupabaseAdminClient();
+      const upperRef = ref.toUpperCase();
+      const { data: kopDoc } = await db5
+        .from('koperasi_document_verifications')
+        .select('*')
+        .eq('reference_code', upperRef)
+        .maybeSingle();
+
+      if (kopDoc) {
+        const isSigned = kopDoc.status === 'SIGNED';
+        const isRevoked = kopDoc.status === 'REVOKED';
+        const isLaporan = kopDoc.doc_type === 'KOPERASI_LAPORAN';
+        const meta = (kopDoc.metadata || {}) as Record<string, unknown>;
+
+        const statusLabel = isRevoked
+          ? 'DOKUMEN DICABUT / TIDAK BERLAKU'
+          : isSigned
+            ? 'TERVERIFIKASI SAH (TERTANDATANGANI ELEKTRONIK)'
+            : 'TERVERIFIKASI SAH — Menunggu TTE Pengurus';
+
+        const details: Array<{ label: string; value: string }> = [
+          {
+            label: 'Nama Koperasi',
+            value: String(meta.namaKoperasi || 'Koperasi Madrasah'),
+          },
+          {
+            label: 'Jenis Dokumen',
+            value: isLaporan
+              ? `Laporan Koperasi (${String(kopDoc.sub_type || 'Umum')})`
+              : 'Surat Perjanjian Cicilan 0%',
+          },
+          ...(kopDoc.period_label
+            ? [{ label: 'Periode Laporan', value: String(kopDoc.period_label) }]
+            : []),
+          ...(meta.installmentCode
+            ? [{ label: 'Nomor Kontrak', value: String(meta.installmentCode) }]
+            : []),
+          ...(meta.memberName
+            ? [
+                {
+                  label: 'Anggota Terkait',
+                  value: `${String(meta.memberName)}${meta.memberCode ? ` (${String(meta.memberCode)})` : ''}`,
+                },
+              ]
+            : []),
+          ...(meta.productName
+            ? [{ label: 'Objek Produk', value: String(meta.productName) }]
+            : []),
+          {
+            label: 'Status TTE',
+            value: isRevoked
+              ? 'Dicabut (Revoked)'
+              : isSigned
+                ? 'Sudah Dibubuhi TTE Resmi'
+                : 'Menunggu TTE Pengurus',
+          },
+          ...(isSigned && kopDoc.signatory_name
+            ? [
+                {
+                  label: 'Penandatangan TTE',
+                  value: `${String(kopDoc.signatory_name)}${kopDoc.signatory_title ? ` — ${String(kopDoc.signatory_title)}` : ''}`,
+                },
+                ...(kopDoc.signatory_nip
+                  ? [{ label: 'NIP Penandatangan', value: String(kopDoc.signatory_nip) }]
+                  : []),
+                {
+                  label: 'Waktu TTE',
+                  value: formatSafeDateTime(kopDoc.signed_at),
+                },
+              ]
+            : []),
+          ...(isRevoked
+            ? [
+                {
+                  label: 'Waktu Pencabutan',
+                  value: formatSafeDateTime(kopDoc.revoked_at),
+                },
+                {
+                  label: 'Alasan Pencabutan',
+                  value: String(kopDoc.revocation_reason || '-'),
+                },
+              ]
+            : []),
+        ];
+
+        const allowPublicPdf = isLaporan && !isRevoked && Boolean(kopDoc.pdf_key);
+
+        return NextResponse.json({
+          valid: !isRevoked,
+          documentType: String(kopDoc.doc_type),
+          reference: String(kopDoc.reference_code),
+          title: String(kopDoc.title || 'Dokumen Resmi Koperasi'),
+          statusLabel,
+          issuedAt: kopDoc.signed_at || kopDoc.created_at,
+          details,
+          tteMeta: {
+            status: isRevoked ? 'REVOKED' : isSigned ? 'SIGNED' : 'PENDING_APPROVAL',
+            signedPdfSha256: kopDoc.pdf_sha256 ? String(kopDoc.pdf_sha256) : null,
+            allowPublicPdfDownload: allowPublicPdf,
+            pdfProxyUrl: allowPublicPdf
+              ? `/api/public/verifikasi/koperasi-pdf?ref=${encodeURIComponent(String(kopDoc.reference_code))}`
+              : null,
+            revokedAt: kopDoc.revoked_at || null,
+            revocationReason: kopDoc.revocation_reason || null,
+            signatoryName: kopDoc.signatory_name || '-',
+            signatoryTitle: kopDoc.signatory_title || '-',
+            pageCount: 1,
+          },
+        });
+      }
+    } catch {
+      // Fallback aman bila tabel koperasi_document_verifications belum tersedia
     }
   }
 

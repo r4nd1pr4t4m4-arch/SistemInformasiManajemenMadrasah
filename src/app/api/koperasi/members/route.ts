@@ -4,6 +4,8 @@ import { requireKoperasiApiSession } from '@/lib/koperasi/session';
 import { createKoperasiSupabaseAdminClient } from '@/lib/supabase/koperasi-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getKoperasiConfig } from '@/lib/koperasi/config';
+import { toKoperasiMediaProxyUrl } from '@/lib/storage/koperasi-r2';
+import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 import { isGmailSmtpConfigured, sendInstitutionalEmail } from '@/lib/email/mailer';
 
 const UUID_REGEX =
@@ -52,7 +54,7 @@ export async function GET(request: Request) {
     let query = db5
       .from('koperasi_members')
       .select(
-        'id, member_code, user_id, simms_primary_role, member_category, staff_role, status, full_name, email, phone, class_or_position, poin_balance, simpanan_pokok, simpanan_wajib, simpanan_sukarela, joined_at, created_at'
+        'id, member_code, user_id, simms_primary_role, member_category, staff_role, status, full_name, email, phone, class_or_position, avatar_url, avatar_source, poin_balance, simpanan_pokok, simpanan_wajib, simpanan_sukarela, joined_at, created_at'
       )
       .is('deleted_at', null)
       .order('created_at', { ascending: false })
@@ -68,12 +70,35 @@ export async function GET(request: Request) {
       query = query.or(`full_name.ilike.%${q}%,email.ilike.%${q}%,member_code.ilike.%${q}%`);
     }
 
-    const { data, error } = await query;
+    const [{ data, error }, kopCfg] = await Promise.all([
+      query,
+      getKoperasiConfig().catch(() => null),
+    ]);
     if (error) {
       return jsonNoStore({ error: 'Gagal memuat daftar anggota.' }, 500);
     }
 
-    return jsonNoStore({ members: data || [] });
+    const members = (data || []).map((m) => ({
+      ...m,
+      avatar_url:
+        m.avatar_url && m.avatar_source === 'KOPERASI_R2'
+          ? toKoperasiMediaProxyUrl(String(m.avatar_url))
+          : m.avatar_url
+            ? toPublicMediaProxyUrl(String(m.avatar_url)) || String(m.avatar_url)
+            : null,
+    }));
+
+    return jsonNoStore({
+      members,
+      branding: {
+        namaKoperasi: kopCfg?.nama_koperasi || 'Koperasi Madrasah',
+        logoUrl: kopCfg?.logo_url || '',
+        alamat: kopCfg?.alamat || '',
+        noWa: kopCfg?.no_wa || '',
+        emailKoperasi: kopCfg?.email_koperasi || '',
+        jamOperasional: kopCfg?.jam_operasional || '',
+      },
+    });
   } catch {
     return jsonNoStore({ error: 'Terjadi kesalahan saat memuat daftar anggota.' }, 500);
   }

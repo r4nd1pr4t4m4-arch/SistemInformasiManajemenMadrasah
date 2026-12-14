@@ -10,8 +10,13 @@ import {
   executeSavingsPaymentDeduction,
   getDb1WithdrawalFeeTiers,
 } from '@/lib/koperasi/savings-payment';
-import { buildInstallmentAgreementPdfBuffer } from '@/lib/koperasi/agreement-pdf';
+import { buildInstallmentAgreementPdfWithLayout } from '@/lib/koperasi/agreement-pdf';
 import {
+  generateKoperasiDocReferenceCode,
+  stampKoperasiPdfVerification,
+} from '@/lib/koperasi/document-stamper';
+import {
+  deleteKoperasiR2Object,
   isKoperasiR2Configured,
   toKoperasiMediaProxyUrl,
   uploadBufferToKoperasiR2,
@@ -116,11 +121,44 @@ export async function GET(request: Request) {
       .eq('installment_id', inst.id)
       .order('installment_number', { ascending: true });
 
+    let agreementDocument: Record<string, unknown> | null = null;
+    try {
+      const { data: docRow } = await db5
+        .from('koperasi_document_verifications')
+        .select('*')
+        .eq('doc_type', 'KOPERASI_PERJANJIAN')
+        .eq('source_id', inst.id)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (docRow) {
+        agreementDocument = {
+          id: docRow.id,
+          reference_code: docRow.reference_code,
+          doc_type: docRow.doc_type,
+          title: docRow.title,
+          status: docRow.status,
+          pdf_url: docRow.pdf_key ? toKoperasiMediaProxyUrl(String(docRow.pdf_key)) : null,
+          pdf_sha256: docRow.pdf_sha256 || null,
+          signatory_name: docRow.signatory_name || null,
+          signatory_title: docRow.signatory_title || null,
+          signatory_nip: docRow.signatory_nip || null,
+          signed_at: docRow.signed_at || null,
+          revoked_at: docRow.revoked_at || null,
+          revocation_reason: docRow.revocation_reason || null,
+          created_at: docRow.created_at,
+        };
+      }
+    } catch {
+      agreementDocument = null;
+    }
+
     return jsonNoStore({
       installment: {
         ...inst,
         agreement_pdf_url: inst.agreement_pdf_key ? toKoperasiMediaProxyUrl(String(inst.agreement_pdf_key)) : null,
       },
+      agreementDocument,
       schedules: (schedules || []).map((s) => ({
         ...s,
         payment_proof_url: s.payment_proof_key ? toKoperasiMediaProxyUrl(String(s.payment_proof_key)) : null,
@@ -660,6 +698,26 @@ export async function PATCH(request: Request) {
     const { data: inst } = await db5.from('koperasi_installments').select('*').eq('id', instId).maybeSingle();
     if (!inst) return jsonNoStore({ error: 'Cicilan tidak ditemukan.' }, { status: 404 });
 
+    // Proteksi pasca-TTE: kunci Generate Ulang PDF jika sudah ada dokumen berstatus SIGNED
+    const { data: signedDoc } = await db5
+      .from('koperasi_document_verifications')
+      .select('id, reference_code, status')
+      .eq('doc_type', 'KOPERASI_PERJANJIAN')
+      .eq('source_id', inst.id)
+      .eq('status', 'SIGNED')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (signedDoc) {
+      return jsonNoStore(
+        {
+          error: `Surat perjanjian (${signedDoc.reference_code}) sudah dibubuhi TTE resmi. Cabut (Revoke) dokumen terlebih dahulu sebelum men-generate ulang PDF.`,
+        },
+        409
+      );
+    }
+
     const [{ data: member }, { data: schedules }] = await Promise.all([
       db5.from('koperasi_members').select('*').eq('id', inst.member_id).maybeSingle(),
       db5
@@ -673,7 +731,10 @@ export async function PATCH(request: Request) {
       return jsonNoStore({ error: 'Data anggota pemohon tidak ditemukan.' }, { status: 404 });
     }
 
-    const pdfBuf = buildInstallmentAgreementPdfBuffer({
+    const now = new Date();
+    const referenceCode = generateKoperasiDocReferenceCode('KOPERASI_PERJANJIAN', now);
+
+    const { buffer: rawPdfBuf, stampBoxMm } = buildInstallmentAgreementPdfWithLayout({
       namaKoperasi: config.nama_koperasi,
       alamatKoperasi: config.alamat,
       installmentCode: String(inst.installment_code),
@@ -694,11 +755,22 @@ export async function PATCH(request: Request) {
       })),
     });
 
+    const stamped = await stampKoperasiPdfVerification({
+      pdfBytes: rawPdfBuf,
+      docType: 'KOPERASI_PERJANJIAN',
+      referenceCode,
+      status: 'ISSUED',
+      namaKoperasi: config.nama_koperasi,
+      logoKey: config.logo_key,
+      logoUrl: config.logo_url,
+      stampBoxMm,
+    });
+
     const uploaded = await uploadBufferToKoperasiR2({
       folder: 'koperasi-agreements',
-      fileName: `perjanjian-${inst.installment_code}.pdf`,
+      fileName: `perjanjian-${inst.installment_code}-${referenceCode}.pdf`,
       contentType: 'application/pdf',
-      body: pdfBuf,
+      body: stamped.buffer,
     });
 
     await db5
@@ -706,10 +778,85 @@ export async function PATCH(request: Request) {
       .update({ agreement_pdf_key: uploaded.objectKey, updated_at: nowIso })
       .eq('id', inst.id);
 
+    // Cabut otomatis versi ISSUED sebelumnya & bersihkan PDF R2 lama agar hanya 1 QR aktif per kontrak
+    try {
+      const { data: prevIssuedDocs } = await db5
+        .from('koperasi_document_verifications')
+        .select('id, pdf_key')
+        .eq('doc_type', 'KOPERASI_PERJANJIAN')
+        .eq('source_id', inst.id)
+        .eq('status', 'ISSUED');
+
+      if (prevIssuedDocs && prevIssuedDocs.length > 0) {
+        const oldIds = prevIssuedDocs.map((d) => String(d.id));
+        await db5
+          .from('koperasi_document_verifications')
+          .update({
+            status: 'REVOKED',
+            revoked_by_user_id: session.userId,
+            revoked_by_name: session.fullName,
+            revoked_at: nowIso,
+            revocation_reason: 'Digantikan oleh versi PDF terbaru',
+            updated_at: nowIso,
+          })
+          .in('id', oldIds);
+
+        for (const oldDoc of prevIssuedDocs) {
+          if (oldDoc.pdf_key && String(oldDoc.pdf_key) !== uploaded.objectKey) {
+            deleteKoperasiR2Object(String(oldDoc.pdf_key)).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // Abaikan bila tabel belum dimigrasi
+    }
+
+    // Catat di ledger verifikasi dokumen DB-5 (graceful bila migrasi 003 belum dijalankan)
+    let agreementDocument: Record<string, unknown> | null = null;
+    try {
+      const { data: insertedDoc } = await db5
+        .from('koperasi_document_verifications')
+        .insert({
+          reference_code: referenceCode,
+          doc_type: 'KOPERASI_PERJANJIAN',
+          sub_type: null,
+          source_id: inst.id,
+          title: `Surat Perjanjian Cicilan 0% — ${inst.installment_code}`,
+          period_label: null,
+          status: 'ISSUED',
+          pdf_key: uploaded.objectKey,
+          pdf_sha256: stamped.sha256,
+          metadata: {
+            namaKoperasi: config.nama_koperasi,
+            installmentCode: String(inst.installment_code),
+            memberName: String(member.full_name),
+            memberCode: String(member.member_code),
+            productName: String(inst.product_name_snapshot),
+            tenorMonths: Number(inst.tenor_months),
+            stampBoxMm,
+          },
+          created_by_user_id: session.userId,
+          created_by_name: session.fullName,
+          updated_at: nowIso,
+        })
+        .select('*')
+        .single();
+      if (insertedDoc) {
+        agreementDocument = {
+          ...insertedDoc,
+          pdf_url: uploaded.proxyUrl,
+        };
+      }
+    } catch {
+      agreementDocument = null;
+    }
+
     return jsonNoStore({
       ok: true,
       agreementUrl: uploaded.proxyUrl,
-      message: 'PDF Surat Perjanjian Cicilan berhasil dibuat dan disimpan ke R2 Koperasi.',
+      referenceCode,
+      agreementDocument,
+      message: `PDF Surat Perjanjian (${referenceCode}) berhasil dibuat dengan QR Verifikasi.`,
     });
   }
 

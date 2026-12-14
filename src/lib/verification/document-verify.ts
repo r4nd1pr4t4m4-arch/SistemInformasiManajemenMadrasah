@@ -11,7 +11,10 @@ export type VerifiableDocType =
   | 'SURAT'
   | 'TTE'
   | 'BA_TUTUP_KAS_BKU'
-  | 'SURAT_BEBAS_TUNGGAKAN';
+  | 'SURAT_BEBAS_TUNGGAKAN'
+  | 'KOPERASI_ANGGOTA'
+  | 'KOPERASI_PERJANJIAN'
+  | 'KOPERASI_LAPORAN';
 
 function normalizeOriginUrl(raw?: string | null): string {
   const trimmed = raw?.trim();

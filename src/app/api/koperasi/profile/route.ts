@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import QRCode from 'qrcode';
 import { z } from 'zod';
 import { requireKoperasiApiSession } from '@/lib/koperasi/session';
 import { createKoperasiSupabaseAdminClient } from '@/lib/supabase/koperasi-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import { getKoperasiConfig } from '@/lib/koperasi/config';
 import { syncKoperasiMemberFromDb1 } from '@/lib/koperasi/profile-sync';
+import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 import {
   deleteKoperasiR2Object,
   isKoperasiR2Configured,
@@ -70,18 +71,14 @@ export async function GET() {
       return jsonNoStore({ error: 'Profil anggota tidak ditemukan.' }, { status: 404 });
     }
 
-    const qrPayload = JSON.stringify({
-      code: m.member_code,
-      name: m.full_name,
-      category: m.member_category,
-      joined: m.joined_at,
-    });
-    const qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 220, margin: 1 });
-
     const avatarUrl =
       m.avatar_url && m.avatar_source === 'KOPERASI_R2'
         ? toKoperasiMediaProxyUrl(String(m.avatar_url))
-        : m.avatar_url;
+        : m.avatar_url
+          ? toPublicMediaProxyUrl(String(m.avatar_url)) || String(m.avatar_url)
+          : null;
+
+    const kopCfg = await getKoperasiConfig().catch(() => null);
 
     return jsonNoStore({
       profile: {
@@ -94,6 +91,7 @@ export async function GET() {
         birthDate: m.birth_date,
         memberCategory: m.member_category,
         staffRole: m.staff_role,
+        status: m.status || 'Aktif',
         simmsPrimaryRole: m.simms_primary_role,
         isUmum: String(m.simms_primary_role || 'UMUM').toUpperCase() === 'UMUM',
         avatarUrl,
@@ -101,7 +99,14 @@ export async function GET() {
         editLocks: m.edit_locks || {},
         joinedAt: m.joined_at,
       },
-      qrDataUrl,
+      branding: {
+        namaKoperasi: kopCfg?.nama_koperasi || 'Koperasi Madrasah',
+        logoUrl: kopCfg?.logo_url || '',
+        alamat: kopCfg?.alamat || '',
+        noWa: kopCfg?.no_wa || '',
+        emailKoperasi: kopCfg?.email_koperasi || '',
+        jamOperasional: kopCfg?.jam_operasional || '',
+      },
     });
   } catch (err) {
     console.error('[koperasi/profile GET] error:', err);

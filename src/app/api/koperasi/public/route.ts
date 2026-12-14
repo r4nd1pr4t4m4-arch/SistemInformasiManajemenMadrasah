@@ -4,6 +4,7 @@ import { createKoperasiSupabaseAdminClient, isKoperasiSupabaseConfigured } from 
 import { getKoperasiConfig } from '@/lib/koperasi/config';
 import { getCurrentKoperasiSession } from '@/lib/koperasi/session';
 import { toKoperasiMediaProxyUrl } from '@/lib/storage/koperasi-r2';
+import { normalizeProductImageKeys } from '@/lib/koperasi/media-utils';
 
 function jsonNoStore(body: unknown, init?: { status?: number }) {
   const res = NextResponse.json(body, init);
@@ -48,15 +49,36 @@ export async function GET(request: Request) {
       });
     }
     if (resource === 'produk') {
-      const { data } = await db5
+      let prodRes = await db5
         .from('koperasi_products')
-        .select('id, sku, name, category_id, description, price, stock, image_key, is_installment_allowed, installment_tenors')
+        .select('id, sku, name, category_id, description, price, stock, image_key, image_keys, is_installment_allowed, installment_tenors')
         .eq('is_active', true)
         .order('name', { ascending: true });
-      const formatted = (data || []).map((p) => ({
-        ...p,
-        image_url: p.image_key ? toKoperasiMediaProxyUrl(String(p.image_key)) : '',
-      }));
+      if (prodRes.error) {
+        const fallbackRes = await db5
+          .from('koperasi_products')
+          .select('id, sku, name, category_id, description, price, stock, image_key, is_installment_allowed, installment_tenors')
+          .eq('is_active', true)
+          .order('name', { ascending: true });
+        prodRes = {
+          ...fallbackRes,
+          data: (fallbackRes.data || []).map((row) => ({ ...row, image_keys: null })),
+        } as typeof prodRes;
+      }
+      const formatted = (prodRes.data || []).map((p) => {
+        const imageKeys = normalizeProductImageKeys(
+          (p as Record<string, unknown>).image_keys,
+          p.image_key ? String(p.image_key) : null
+        );
+        const imageUrls = imageKeys.map((k) => toKoperasiMediaProxyUrl(k)).filter(Boolean);
+        return {
+          ...p,
+          image_key: imageKeys[0] ?? null,
+          image_keys: imageKeys,
+          image_url: imageUrls[0] || '',
+          image_urls: imageUrls,
+        };
+      });
       return NextResponse.json({
         success: true,
         data: formatted,
@@ -152,25 +174,34 @@ export async function GET(request: Request) {
       .sort((a, b) => (priorityRank[a.priority] ?? 9) - (priorityRank[b.priority] ?? 9))
       .slice(0, 3);
 
-    const formattedProducts = (products || []).map((p) => ({
-      id: String(p.id),
-      sku: String(p.sku),
-      name: String(p.name),
-      category_id: p.category_id ? String(p.category_id) : null,
-      category_name: p.category_id ? catMap.get(String(p.category_id)) || 'Lainnya' : 'Lainnya',
-      description: String(p.description || ''),
-      price: Number(p.price || 0),
-      stock: Number(p.stock || 0),
-      image_key: p.image_key ? String(p.image_key) : null,
-      image_url: p.image_key ? toKoperasiMediaProxyUrl(String(p.image_key)) : '',
-      is_installment_allowed: Boolean(p.is_installment_allowed),
-      installment_tenors: Array.isArray(p.installment_tenors) ? p.installment_tenors : [],
-      is_active: Boolean(p.is_active),
-      wishlist_count: wishCountMap.get(String(p.id)) || 0,
-      is_wishlisted: myWishSet.has(String(p.id)),
-      created_at: String(p.created_at),
-      updated_at: String(p.updated_at),
-    }));
+    const formattedProducts = (products || []).map((p) => {
+      const imageKeys = normalizeProductImageKeys(
+        (p as Record<string, unknown>).image_keys,
+        p.image_key ? String(p.image_key) : null
+      );
+      const imageUrls = imageKeys.map((k) => toKoperasiMediaProxyUrl(k)).filter(Boolean);
+      return {
+        id: String(p.id),
+        sku: String(p.sku),
+        name: String(p.name),
+        category_id: p.category_id ? String(p.category_id) : null,
+        category_name: p.category_id ? catMap.get(String(p.category_id)) || 'Lainnya' : 'Lainnya',
+        description: String(p.description || ''),
+        price: Number(p.price || 0),
+        stock: Number(p.stock || 0),
+        image_key: imageKeys[0] ?? null,
+        image_keys: imageKeys,
+        image_url: imageUrls[0] || '',
+        image_urls: imageUrls,
+        is_installment_allowed: Boolean(p.is_installment_allowed),
+        installment_tenors: Array.isArray(p.installment_tenors) ? p.installment_tenors : [],
+        is_active: Boolean(p.is_active),
+        wishlist_count: wishCountMap.get(String(p.id)) || 0,
+        is_wishlisted: myWishSet.has(String(p.id)),
+        created_at: String(p.created_at),
+        updated_at: String(p.updated_at),
+      };
+    });
 
     return jsonNoStore({
       db5Configured: true,

@@ -30,6 +30,8 @@ import {
 import type { KoperasiProduct } from '@/lib/koperasi/types';
 import { addItemToKoperasiCart } from '@/lib/koperasi/cart-storage';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { KoperasiLightboxImage } from '@/components/koperasi/KoperasiLightboxImage';
+import { buildProductLightboxSlides } from '@/lib/koperasi/media-utils';
 
 interface PublicData {
   db5Configured: boolean;
@@ -107,6 +109,7 @@ export default function KoperasiLandingPage() {
 
   // Modal Detail Produk & Form Pengajuan Cicilan
   const [selectedProduct, setSelectedProduct] = useState<KoperasiProduct | null>(null);
+  const [selectedImageIdx, setSelectedImageIdx] = useState(0);
   const [selectedTenorIdx, setSelectedTenorIdx] = useState(0);
   const [installmentFormOpen, setInstallmentFormOpen] = useState(false);
   const [installmentNotes, setInstallmentNotes] = useState('');
@@ -132,6 +135,7 @@ export default function KoperasiLandingPage() {
   const closeProductModal = useCallback((force = false) => {
     if (!force && submittingRef.current) return;
     setSelectedProduct(null);
+    setSelectedImageIdx(0);
     setSelectedTenorIdx(0);
     setInstallmentFormOpen(false);
     setInstallmentNotes('');
@@ -140,6 +144,7 @@ export default function KoperasiLandingPage() {
 
   const openProductModal = useCallback((p: KoperasiProduct) => {
     setSelectedProduct(p);
+    setSelectedImageIdx(0);
     setSelectedTenorIdx(0);
     setInstallmentFormOpen(false);
     setInstallmentNotes('');
@@ -948,23 +953,41 @@ export default function KoperasiLandingPage() {
                     className="group cursor-pointer overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 flex flex-col text-left"
                   >
                     <div className="relative h-44 bg-slate-100 flex items-center justify-center overflow-hidden">
-                      {p.image_url && !imageFailed ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={p.image_url}
-                          alt={p.name}
-                          loading="lazy"
-                          onError={() =>
-                            setBrokenImageIds((prev) =>
-                              prev[p.id] ? prev : { ...prev, [p.id]: true }
-                            )
-                          }
-                          className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <Package className="h-12 w-12 text-slate-300" aria-hidden="true" />
-                      )}
-                      <div className="absolute top-2.5 left-2.5 right-2.5 flex flex-wrap gap-1.5">
+                      {(() => {
+                        const urls =
+                          Array.isArray(p.image_urls) && p.image_urls.length > 0
+                            ? p.image_urls
+                            : p.image_url
+                              ? [p.image_url]
+                              : [];
+                        const slides = buildProductLightboxSlides({
+                          name: p.name,
+                          categoryName: p.category_name,
+                          priceLabel: formatRupiah(p.price),
+                          imageUrls: urls,
+                        });
+                        return urls.length > 0 && !imageFailed ? (
+                          <KoperasiLightboxImage
+                            src={urls[0]}
+                            slides={slides}
+                            alt={p.name}
+                            title={p.name}
+                            zoomTriggerMode="corner-only"
+                            photoCount={urls.length}
+                            onError={() =>
+                              setBrokenImageIds((prev) =>
+                                prev[p.id] ? prev : { ...prev, [p.id]: true }
+                              )
+                            }
+                            className="h-full w-full overflow-hidden"
+                            imgClassName="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                            fallback={<Package className="h-12 w-12 text-slate-300" aria-hidden="true" />}
+                          />
+                        ) : (
+                          <Package className="h-12 w-12 text-slate-300" aria-hidden="true" />
+                        );
+                      })()}
+                      <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 z-10 flex flex-wrap gap-1.5">
                         {p.stock <= 0 ? (
                           <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs">
                             Habis
@@ -1190,45 +1213,103 @@ export default function KoperasiLandingPage() {
             ref={productModalRef}
             className="flex flex-col w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200"
           >
-            {/* Header Gambar (Tetap di atas) */}
-            <div className="relative h-48 sm:h-56 bg-slate-100 flex items-center justify-center shrink-0 overflow-hidden">
-              {selectedProduct.image_url && !brokenImageIds[selectedProduct.id] ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={selectedProduct.image_url}
-                  alt={selectedProduct.name}
-                  onError={() =>
-                    setBrokenImageIds((prev) =>
-                      prev[selectedProduct.id] ? prev : { ...prev, [selectedProduct.id]: true }
-                    )
-                  }
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <Package className="h-16 w-16 text-slate-300" aria-hidden="true" />
-              )}
-              <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
-                {selectedProduct.stock <= 0 ? (
-                  <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-xs font-bold text-white shadow">
-                    Stok Habis
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-slate-900/75 px-2.5 py-0.5 text-xs font-semibold text-white">
-                    Stok tersedia: {selectedProduct.stock}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                data-autofocus="true"
-                disabled={submittingAction !== null}
-                onClick={() => closeProductModal()}
-                aria-label="Tutup detail produk"
-                className="absolute top-3 right-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/95 text-slate-700 shadow hover:bg-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition"
-              >
-                <X className="h-5 w-5" aria-hidden="true" />
-              </button>
-            </div>
+            {/* Header Gambar + Strip Thumbnail (Tetap di atas) */}
+            {(() => {
+              const detailUrls =
+                Array.isArray(selectedProduct.image_urls) && selectedProduct.image_urls.length > 0
+                  ? selectedProduct.image_urls
+                  : selectedProduct.image_url
+                    ? [selectedProduct.image_url]
+                    : [];
+              const safeImgIdx = Math.min(
+                Math.max(0, selectedImageIdx),
+                Math.max(0, detailUrls.length - 1)
+              );
+              const activeUrl = detailUrls[safeImgIdx] || '';
+              const detailSlides = buildProductLightboxSlides({
+                name: selectedProduct.name,
+                categoryName: selectedProduct.category_name,
+                priceLabel: formatRupiah(selectedProduct.price),
+                imageUrls: detailUrls,
+              });
+
+              return (
+                <div className="shrink-0 bg-slate-100">
+                  <div className="relative h-48 sm:h-56 flex items-center justify-center overflow-hidden">
+                    {activeUrl && !brokenImageIds[selectedProduct.id] ? (
+                      <KoperasiLightboxImage
+                        src={activeUrl}
+                        slides={detailSlides}
+                        initialIndex={safeImgIdx}
+                        alt={selectedProduct.name}
+                        title={selectedProduct.name}
+                        photoCount={0}
+                        loading="eager"
+                        onError={() =>
+                          setBrokenImageIds((prev) =>
+                            prev[selectedProduct.id] ? prev : { ...prev, [selectedProduct.id]: true }
+                          )
+                        }
+                        className="h-full w-full overflow-hidden"
+                        imgClassName="h-full w-full object-cover"
+                        fallback={<Package className="h-16 w-16 text-slate-300" aria-hidden="true" />}
+                      />
+                    ) : (
+                      <Package className="h-16 w-16 text-slate-300" aria-hidden="true" />
+                    )}
+                    <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap gap-1.5">
+                      {selectedProduct.stock <= 0 ? (
+                        <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-xs font-bold text-white shadow">
+                          Stok Habis
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-slate-900/75 px-2.5 py-0.5 text-xs font-semibold text-white">
+                          Stok tersedia: {selectedProduct.stock}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      data-autofocus="true"
+                      disabled={submittingAction !== null}
+                      onClick={() => closeProductModal()}
+                      aria-label="Tutup detail produk"
+                      className="absolute top-3 right-3 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/95 text-slate-700 shadow hover:bg-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition"
+                    >
+                      <X className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {/* Strip Thumbnail Multi-Foto Produk */}
+                  {detailUrls.length > 1 && (
+                    <div className="flex items-center gap-2 overflow-x-auto border-t border-slate-200 bg-white px-4 py-2">
+                      {detailUrls.map((thumbUrl, idx) => (
+                        <button
+                          key={`${thumbUrl}-${idx}`}
+                          type="button"
+                          onClick={() => setSelectedImageIdx(idx)}
+                          aria-label={`Pilih foto produk ke-${idx + 1}`}
+                          aria-current={idx === safeImgIdx ? 'true' : undefined}
+                          className={`relative h-12 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition ${
+                            idx === safeImgIdx
+                              ? 'border-emerald-600 ring-2 ring-emerald-200'
+                              : 'border-slate-200 opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={thumbUrl}
+                            alt={`${selectedProduct.name} thumbnail ${idx + 1}`}
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Konten Scrollable */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">

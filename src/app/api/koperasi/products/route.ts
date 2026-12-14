@@ -10,6 +10,10 @@ import {
   uploadBufferToKoperasiR2,
 } from '@/lib/storage/koperasi-r2';
 import { getKoperasiConfig } from '@/lib/koperasi/config';
+import {
+  MAX_KOPERASI_PRODUCT_IMAGES,
+  normalizeProductImageKeys,
+} from '@/lib/koperasi/media-utils';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -28,6 +32,7 @@ const SaveProductSchema = z.object({
   price: z.number().int().min(0),
   stock: z.number().int().min(0),
   image_key: z.string().trim().max(300).optional().nullable(),
+  image_keys: z.array(z.string().trim().max(300)).max(MAX_KOPERASI_PRODUCT_IMAGES).optional(),
   is_installment_allowed: z.boolean().default(false),
   installment_tenors: z.array(TenorSchema).max(12).default([]),
   is_active: z.boolean().default(true),
@@ -79,11 +84,21 @@ export async function GET(request: Request) {
     const categories = catRes.data || [];
     const products = prodRes.data || [];
     const catMap = new Map(categories.map((c) => [String(c.id), String(c.name)]));
-    const list = products.map((p) => ({
-      ...p,
-      category_name: p.category_id ? catMap.get(String(p.category_id)) || 'Lainnya' : 'Lainnya',
-      image_url: p.image_key ? toKoperasiMediaProxyUrl(String(p.image_key)) : '',
-    }));
+    const list = products.map((p) => {
+      const imageKeys = normalizeProductImageKeys(
+        (p as Record<string, unknown>).image_keys,
+        p.image_key ? String(p.image_key) : null
+      );
+      const imageUrls = imageKeys.map((k) => toKoperasiMediaProxyUrl(k)).filter(Boolean);
+      return {
+        ...p,
+        category_name: p.category_id ? catMap.get(String(p.category_id)) || 'Lainnya' : 'Lainnya',
+        image_key: imageKeys[0] ?? null,
+        image_keys: imageKeys,
+        image_url: imageUrls[0] || '',
+        image_urls: imageUrls,
+      };
+    });
 
     const criticalProducts = list.filter(
       (p) => p.is_active && Number(p.stock) < config.stok_kritis_threshold
@@ -157,11 +172,17 @@ export async function POST(request: Request) {
       );
     }
 
-    if (
-      data.image_key &&
-      (!data.image_key.startsWith('koperasi-products/') || data.image_key.includes('..'))
-    ) {
-      return jsonNoStore({ error: 'Path gambar produk tidak valid.' }, 400);
+    const hasExplicitImageKeys = Array.isArray(data.image_keys);
+    const normalizedInputKeys = hasExplicitImageKeys
+      ? normalizeProductImageKeys(data.image_keys, null)
+      : data.image_key
+        ? normalizeProductImageKeys([data.image_key], null)
+        : [];
+
+    for (const k of normalizedInputKeys) {
+      if (!k.startsWith('koperasi-products/') || k.includes('..')) {
+        return jsonNoStore({ error: 'Path gambar produk tidak valid.' }, 400);
+      }
     }
 
     const sku =
@@ -169,13 +190,34 @@ export async function POST(request: Request) {
         ? data.sku.toUpperCase()
         : `PRD-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
+    const isMissingImageKeysCol = (err: { code?: string; message?: string } | null | undefined) =>
+      Boolean(
+        err &&
+          (err.code === '42703' ||
+            err.code === 'PGRST204' ||
+            String(err.message || '').toLowerCase().includes('image_keys'))
+      );
+
     if (data.id) {
-      const { data: prev, error: prevErr } = await db5
+      let prevRes = await db5
         .from('koperasi_products')
-        .select('id, stock, image_key')
+        .select('id, stock, image_key, image_keys')
         .eq('id', data.id)
         .maybeSingle();
 
+      if (isMissingImageKeysCol(prevRes.error)) {
+        const fallbackPrev = await db5
+          .from('koperasi_products')
+          .select('id, stock, image_key')
+          .eq('id', data.id)
+          .maybeSingle();
+        prevRes = {
+          ...fallbackPrev,
+          data: fallbackPrev.data ? { ...fallbackPrev.data, image_keys: null } : null,
+        } as typeof prevRes;
+      }
+
+      const { data: prev, error: prevErr } = prevRes;
       if (prevErr) {
         return jsonNoStore({ error: 'Gagal memeriksa data produk.' }, 500);
       }
@@ -183,24 +225,43 @@ export async function POST(request: Request) {
         return jsonNoStore({ error: 'Produk tidak ditemukan.' }, 404);
       }
 
-      const nextImageKey = data.image_key ? data.image_key : prev.image_key;
+      const prevKeys = normalizeProductImageKeys(
+        (prev as Record<string, unknown>).image_keys,
+        prev.image_key ? String(prev.image_key) : null
+      );
+      const nextImageKeys = hasExplicitImageKeys
+        ? normalizedInputKeys
+        : normalizedInputKeys.length > 0
+          ? normalizedInputKeys
+          : prevKeys;
+      const nextPrimaryKey = nextImageKeys[0] ?? null;
 
-      const { error: updErr } = await db5
+      const baseUpdatePayload = {
+        sku,
+        name: data.name,
+        category_id: data.category_id || null,
+        description: data.description,
+        price: data.price,
+        stock: data.stock,
+        image_key: nextPrimaryKey,
+        is_installment_allowed: data.is_installment_allowed,
+        installment_tenors: data.is_installment_allowed ? data.installment_tenors : [],
+        is_active: data.is_active,
+        updated_at: new Date().toISOString(),
+      };
+
+      let { error: updErr } = await db5
         .from('koperasi_products')
-        .update({
-          sku,
-          name: data.name,
-          category_id: data.category_id || null,
-          description: data.description,
-          price: data.price,
-          stock: data.stock,
-          image_key: nextImageKey,
-          is_installment_allowed: data.is_installment_allowed,
-          installment_tenors: data.is_installment_allowed ? data.installment_tenors : [],
-          is_active: data.is_active,
-          updated_at: new Date().toISOString(),
-        })
+        .update({ ...baseUpdatePayload, image_keys: nextImageKeys })
         .eq('id', data.id);
+
+      if (isMissingImageKeysCol(updErr)) {
+        const retry = await db5
+          .from('koperasi_products')
+          .update(baseUpdatePayload)
+          .eq('id', data.id);
+        updErr = retry.error;
+      }
 
       if (updErr) {
         return jsonNoStore(
@@ -209,9 +270,12 @@ export async function POST(request: Request) {
         );
       }
 
-      // Hapus objek R2 lama hanya jika benar-benar diganti dengan key gambar baru
-      if (prev.image_key && nextImageKey && nextImageKey !== prev.image_key) {
-        deleteKoperasiR2Object(String(prev.image_key)).catch(() => {});
+      // Hapus objek R2 lama yang tidak lagi dipakai oleh produk ini
+      const nextKeySet = new Set(nextImageKeys);
+      for (const oldKey of prevKeys) {
+        if (oldKey && !nextKeySet.has(oldKey)) {
+          deleteKoperasiR2Object(oldKey).catch(() => {});
+        }
       }
 
       const delta = data.stock - Number(prev.stock);
@@ -230,22 +294,34 @@ export async function POST(request: Request) {
       return jsonNoStore({ ok: true, message: 'Produk berhasil diperbarui.' });
     }
 
-    const { data: created, error: insErr } = await db5
+    const baseInsertPayload = {
+      sku,
+      name: data.name,
+      category_id: data.category_id || null,
+      description: data.description,
+      price: data.price,
+      stock: data.stock,
+      image_key: normalizedInputKeys[0] ?? null,
+      is_installment_allowed: data.is_installment_allowed,
+      installment_tenors: data.is_installment_allowed ? data.installment_tenors : [],
+      is_active: data.is_active,
+    };
+
+    let insertRes = await db5
       .from('koperasi_products')
-      .insert({
-        sku,
-        name: data.name,
-        category_id: data.category_id || null,
-        description: data.description,
-        price: data.price,
-        stock: data.stock,
-        image_key: data.image_key || null,
-        is_installment_allowed: data.is_installment_allowed,
-        installment_tenors: data.is_installment_allowed ? data.installment_tenors : [],
-        is_active: data.is_active,
-      })
+      .insert({ ...baseInsertPayload, image_keys: normalizedInputKeys })
       .select('id')
       .single();
+
+    if (isMissingImageKeysCol(insertRes.error)) {
+      insertRes = await db5
+        .from('koperasi_products')
+        .insert(baseInsertPayload)
+        .select('id')
+        .single();
+    }
+
+    const { data: created, error: insErr } = insertRes;
 
     if (insErr || !created) {
       return jsonNoStore(

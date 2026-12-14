@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
+  IdCard,
   RefreshCw,
   Search,
   Trash2,
@@ -14,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { KoperasiMemberCardViewer } from '@/components/koperasi/KoperasiMemberCardViewer';
+import type { KoperasiCardBranding } from '@/lib/koperasi/member-card-canvas';
 
 interface MemberRow {
   id: string;
@@ -26,6 +29,7 @@ interface MemberRow {
   email: string;
   phone: string;
   class_or_position: string;
+  avatar_url?: string | null;
   poin_balance: number;
   simpanan_pokok?: number;
   simpanan_wajib?: number;
@@ -76,6 +80,10 @@ export function AdminMembersSection({
   // Modal states
   const [editing, setEditing] = useState<MemberRow | null>(null);
   const [detailMember, setDetailMember] = useState<MemberRow | null>(null);
+  const [cardMember, setCardMember] = useState<MemberRow | null>(null);
+  const [cardBranding, setCardBranding] = useState<KoperasiCardBranding>({
+    namaKoperasi: 'Koperasi Madrasah',
+  });
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState>(null);
   const [busy, setBusy] = useState(false);
 
@@ -85,10 +93,12 @@ export function AdminMembersSection({
 
   const editModalRef = useRef<HTMLDivElement>(null);
   const detailModalRef = useRef<HTMLDivElement>(null);
+  const cardModalRef = useRef<HTMLDivElement>(null);
   const confirmModalRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap(editModalRef, Boolean(editing) && !confirmAction);
-  useFocusTrap(detailModalRef, Boolean(detailMember) && !editing && !confirmAction);
+  useFocusTrap(detailModalRef, Boolean(detailMember) && !editing && !confirmAction && !cardMember);
+  useFocusTrap(cardModalRef, Boolean(cardMember) && !confirmAction);
   useFocusTrap(confirmModalRef, Boolean(confirmAction));
 
   const redirectExpired = useCallback(() => {
@@ -122,13 +132,20 @@ export function AdminMembersSection({
         return;
       }
 
-      const data = await parseJsonSafe<{ members?: MemberRow[]; error?: string }>(res);
+      const data = await parseJsonSafe<{
+        members?: MemberRow[];
+        branding?: KoperasiCardBranding;
+        error?: string;
+      }>(res);
       if (!res.ok) {
         setLoadError(data?.error || 'Gagal memuat daftar anggota koperasi.');
         return;
       }
 
       setMembers(Array.isArray(data?.members) ? data.members : []);
+      if (data?.branding) {
+        setCardBranding(data.branding);
+      }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       if (seq === loadSeqRef.current) {
@@ -473,6 +490,13 @@ export function AdminMembersSection({
                   )}
                   <button
                     type="button"
+                    onClick={() => setCardMember(m)}
+                    className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                  >
+                    <IdCard className="h-3.5 w-3.5" /> Kartu
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setDetailMember(m)}
                     className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 font-semibold text-slate-700 transition hover:bg-slate-50"
                   >
@@ -558,6 +582,15 @@ export function AdminMembersSection({
                         )}
                         <button
                           type="button"
+                          onClick={() => setCardMember(m)}
+                          aria-label={`Lihat dan unduh kartu anggota ${m.full_name}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                        >
+                          <IdCard className="h-3.5 w-3.5" />
+                          Kartu
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setDetailMember(m)}
                           aria-label={`Lihat detail ${m.full_name}`}
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
@@ -593,6 +626,69 @@ export function AdminMembersSection({
             </table>
           </div>
         </>
+      )}
+
+      {/* Modal Lihat / Unduh Kartu Anggota PNG (Admin) */}
+      {cardMember && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[1px] sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCardMember(null);
+          }}
+        >
+          <div
+            ref={cardModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="koperasi-admin-card-title"
+            className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 shrink-0">
+              <div className="min-w-0">
+                <h3 id="koperasi-admin-card-title" className="truncate text-sm font-bold text-slate-900">
+                  Kartu Anggota — {cardMember.full_name}
+                </h3>
+                <p className="font-mono text-[11px] text-slate-500">{cardMember.member_code}</p>
+              </div>
+              <button
+                type="button"
+                data-autofocus="true"
+                onClick={() => setCardMember(null)}
+                aria-label="Tutup modal kartu anggota"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+              <KoperasiMemberCardViewer
+                key={cardMember.id}
+                member={{
+                  memberCode: cardMember.member_code,
+                  fullName: cardMember.full_name,
+                  memberCategory: cardMember.member_category,
+                  classOrPosition: cardMember.class_or_position,
+                  staffRole: cardMember.staff_role,
+                  status: cardMember.status,
+                  joinedAt: cardMember.joined_at || cardMember.created_at,
+                  avatarUrl: cardMember.avatar_url || null,
+                  isUmum: String(cardMember.simms_primary_role || 'UMUM').toUpperCase() === 'UMUM',
+                }}
+                branding={cardBranding}
+                isAdminView
+              />
+            </div>
+            <div className="flex items-center justify-end border-t border-slate-100 bg-slate-50/70 px-5 py-3.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCardMember(null)}
+                className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modal Detail Anggota */}

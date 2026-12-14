@@ -577,9 +577,12 @@ export function VerifikasiClient() {
   }
 
   const issuedDateLabel = formatIssuedAt(result?.issuedAt);
-  const isTteRevoked = result?.documentType === 'TTE' && result.tteMeta?.status === 'REVOKED';
-  const isTtePending =
-    result?.documentType === 'TTE' && result.tteMeta?.status === 'PENDING_APPROVAL';
+  const isTteLikeDoc =
+    result?.documentType === 'TTE' ||
+    result?.documentType === 'KOPERASI_PERJANJIAN' ||
+    result?.documentType === 'KOPERASI_LAPORAN';
+  const isTteRevoked = isTteLikeDoc && result?.tteMeta?.status === 'REVOKED';
+  const isTtePending = isTteLikeDoc && result?.tteMeta?.status === 'PENDING_APPROVAL';
 
   return (
     <div className="max-w-5xl mx-auto w-full min-w-0 overflow-x-hidden px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6 sm:space-y-8">
@@ -960,7 +963,7 @@ export function VerifikasiClient() {
           )}
 
           {/* Panel Khusus TTE PDF: Pratinjau/Unduh PDF Resmi & Uji Keaslian SHA-256 */}
-          {result.documentType === 'TTE' && result.tteMeta && (
+          {isTteLikeDoc && result.tteMeta && (
             <div className="space-y-4 pt-1">
               {result.tteMeta.allowPublicPdfDownload && result.tteMeta.pdfProxyUrl && (
                 <div className="rounded-2xl bg-white border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

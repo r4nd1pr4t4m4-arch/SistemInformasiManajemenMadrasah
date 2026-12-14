@@ -4,6 +4,7 @@ export interface KoperasiCartItem {
   price: number;
   stock: number;
   imageUrl: string;
+  imageUrls?: string[];
   qty: number;
   selected: boolean;
 }
@@ -38,12 +39,27 @@ export function saveKoperasiCart(userId: string, items: KoperasiCartItem[]): voi
 
 export function addItemToKoperasiCart(
   userId: string,
-  product: { id: string; name: string; price: number; stock: number; image_url?: string }
+  product: {
+    id: string;
+    name: string;
+    price: number;
+    stock: number;
+    image_url?: string;
+    image_urls?: string[];
+  }
 ): { ok: boolean; items: KoperasiCartItem[]; message: string } {
   const current = loadKoperasiCart(userId);
   if (!Number.isFinite(product.stock) || product.stock <= 0) {
     return { ok: false, items: current, message: 'Stok produk sedang habis.' };
   }
+  const normalizedUrls =
+    Array.isArray(product.image_urls) && product.image_urls.length > 0
+      ? product.image_urls.filter(Boolean)
+      : product.image_url
+        ? [product.image_url]
+        : [];
+  const primaryUrl = normalizedUrls[0] || product.image_url || '';
+
   const existingIdx = current.findIndex((i) => i.productId === product.id);
   if (existingIdx >= 0) {
     const item = current[existingIdx];
@@ -51,7 +67,14 @@ export function addItemToKoperasiCart(
       return { ok: false, items: current, message: 'Jumlah di keranjang sudah mencapai batas stok.' };
     }
     const next = [...current];
-    next[existingIdx] = { ...item, qty: item.qty + 1, price: product.price, stock: product.stock };
+    next[existingIdx] = {
+      ...item,
+      qty: item.qty + 1,
+      price: product.price,
+      stock: product.stock,
+      imageUrl: primaryUrl || item.imageUrl,
+      imageUrls: normalizedUrls.length > 0 ? normalizedUrls : item.imageUrls,
+    };
     saveKoperasiCart(userId, next);
     return { ok: true, items: next, message: `${product.name} (+1) ditambahkan ke keranjang.` };
   }
@@ -65,7 +88,8 @@ export function addItemToKoperasiCart(
       name: product.name,
       price: product.price,
       stock: product.stock,
-      imageUrl: product.image_url || '',
+      imageUrl: primaryUrl,
+      imageUrls: normalizedUrls,
       qty: 1,
       selected: true,
     },

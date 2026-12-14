@@ -33,6 +33,11 @@ import {
 } from '@/lib/koperasi/payment-calc';
 import type { SavingsFeeTier } from '@/lib/domain/tabungan-fee';
 import type { KoperasiBankAccount } from '@/lib/koperasi/types';
+import {
+  KoperasiLightboxImage,
+  KoperasiPaymentProofLink,
+} from '@/components/koperasi/KoperasiLightboxImage';
+import { buildProductLightboxSlides } from '@/lib/koperasi/media-utils';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 interface CheckoutConfigPayload {
@@ -437,21 +442,39 @@ export function MemberCartCheckoutSection({
                       className="h-4 w-4 shrink-0 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                     />
                     <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-xl bg-slate-100 flex items-center justify-center overflow-hidden shrink-0">
-                      {item.imageUrl && !imgBroken ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={item.imageUrl}
-                          alt={item.name}
-                          onError={() =>
-                            setBrokenImages((prev) =>
-                              prev[item.productId] ? prev : { ...prev, [item.productId]: true }
-                            )
-                          }
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <Package className="h-6 w-6 text-slate-300" aria-hidden="true" />
-                      )}
+                      {(() => {
+                        const urls =
+                          Array.isArray(item.imageUrls) && item.imageUrls.length > 0
+                            ? item.imageUrls
+                            : item.imageUrl
+                              ? [item.imageUrl]
+                              : [];
+                        const slides = buildProductLightboxSlides({
+                          name: item.name,
+                          priceLabel: fmtRp(item.price),
+                          imageUrls: urls,
+                        });
+                        return urls.length > 0 && !imgBroken ? (
+                          <KoperasiLightboxImage
+                            src={urls[0]}
+                            slides={slides}
+                            alt={item.name}
+                            title={item.name}
+                            compact
+                            photoCount={0}
+                            onError={() =>
+                              setBrokenImages((prev) =>
+                                prev[item.productId] ? prev : { ...prev, [item.productId]: true }
+                              )
+                            }
+                            className="h-full w-full overflow-hidden"
+                            imgClassName="h-full w-full object-cover"
+                            fallback={<Package className="h-6 w-6 text-slate-300" aria-hidden="true" />}
+                          />
+                        ) : (
+                          <Package className="h-6 w-6 text-slate-300" aria-hidden="true" />
+                        );
+                      })()}
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="font-bold text-sm text-slate-900 truncate">{item.name}</p>
@@ -685,13 +708,18 @@ export function MemberCartCheckoutSection({
                   !brokenQris && (
                     <div className="text-center">
                       <p className="font-bold text-slate-800 mb-2">Scan QRIS Koperasi</p>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={cfgPayload.paymentConfig.qris_image_url}
-                        alt="QRIS Koperasi"
-                        onError={() => setBrokenQris(true)}
-                        className="mx-auto max-h-56 rounded-xl border bg-white p-2"
-                      />
+                      <div className="mx-auto inline-block overflow-hidden rounded-xl border bg-white p-2">
+                        <KoperasiLightboxImage
+                          src={cfgPayload.paymentConfig.qris_image_url}
+                          alt="QRIS Koperasi"
+                          title="QRIS Koperasi"
+                          subtitle="Klik untuk memperbesar atau mengunduh kode QRIS"
+                          downloadFileName="qris-koperasi"
+                          onError={() => setBrokenQris(true)}
+                          className="inline-block overflow-hidden rounded-lg"
+                          imgClassName="max-h-56 w-auto object-contain"
+                        />
+                      </div>
                     </div>
                   )}
                 {paymentMethod === 'TRANSFER_BANK' && (
@@ -750,14 +778,13 @@ export function MemberCartCheckoutSection({
                   <p className="text-emerald-700 font-semibold flex flex-wrap items-center gap-1.5">
                     <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>Bukti terunggah aman ke R2 Koperasi.</span>
-                    <a
-                      href={proofUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline text-emerald-800 ml-1"
-                    >
-                      Lihat bukti
-                    </a>
+                    <KoperasiPaymentProofLink
+                      url={proofUrl}
+                      title="Bukti Pembayaran Checkout"
+                      subtitle={`Metode: ${paymentMethod.replace(/_/g, ' ')}`}
+                      label="Lihat bukti"
+                      className="inline-flex items-center gap-1 underline text-emerald-800 ml-1"
+                    />
                   </p>
                 )}
               </div>

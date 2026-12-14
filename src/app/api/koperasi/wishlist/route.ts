@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireKoperasiApiSession } from '@/lib/koperasi/session';
 import { createKoperasiSupabaseAdminClient } from '@/lib/supabase/koperasi-admin';
 import { toKoperasiMediaProxyUrl } from '@/lib/storage/koperasi-r2';
+import { normalizeProductImageKeys } from '@/lib/koperasi/media-utils';
 
 const ToggleWishlistSchema = z.object({
   productId: z.string().uuid('ID produk tidak valid.'),
@@ -43,11 +44,21 @@ export async function GET() {
     const orderMap = new Map(productIds.map((pid, idx) => [pid, idx]));
 
     const items = (products || [])
-      .map((p) => ({
-        ...p,
-        category_name: p.category_id ? catMap.get(String(p.category_id)) || 'Lainnya' : 'Lainnya',
-        image_url: p.image_key ? toKoperasiMediaProxyUrl(String(p.image_key)) : '',
-      }))
+      .map((p) => {
+        const imageKeys = normalizeProductImageKeys(
+          (p as Record<string, unknown>).image_keys,
+          p.image_key ? String(p.image_key) : null
+        );
+        const imageUrls = imageKeys.map((k) => toKoperasiMediaProxyUrl(k)).filter(Boolean);
+        return {
+          ...p,
+          category_name: p.category_id ? catMap.get(String(p.category_id)) || 'Lainnya' : 'Lainnya',
+          image_key: imageKeys[0] ?? null,
+          image_keys: imageKeys,
+          image_url: imageUrls[0] || '',
+          image_urls: imageUrls,
+        };
+      })
       .sort((a, b) => (orderMap.get(String(a.id)) ?? 9999) - (orderMap.get(String(b.id)) ?? 9999));
 
     return jsonNoStore({ items });

@@ -143,7 +143,9 @@ export interface KoperasiProduct {
   price: number;
   stock: number;
   image_key: string | null;
+  image_keys?: string[];
   image_url: string;
+  image_urls?: string[];
   is_installment_allowed: boolean;
   installment_tenors: KoperasiProductTenor[];
   is_active: boolean;
@@ -151,4 +153,50 @@ export interface KoperasiProduct {
   is_wishlisted?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export type KoperasiDocumentType = 'KOPERASI_PERJANJIAN' | 'KOPERASI_LAPORAN';
+
+export type KoperasiReportSubType = 'RINGKASAN' | 'SIMPANAN' | 'TRANSAKSI' | 'CICILAN';
+
+export type KoperasiDocumentStatus = 'ISSUED' | 'SIGNED' | 'REVOKED';
+
+export type KoperasiTteApprovalMethod = 'PASSPHRASE' | 'PASSWORD';
+
+export interface KoperasiDocumentVerificationRecord {
+  id: string;
+  reference_code: string;
+  doc_type: KoperasiDocumentType;
+  sub_type: KoperasiReportSubType | string | null;
+  source_id: string | null;
+  title: string;
+  period_label: string | null;
+  status: KoperasiDocumentStatus;
+  pdf_key: string | null;
+  pdf_url?: string | null;
+  pdf_sha256: string | null;
+  signatory_name: string | null;
+  signatory_title: string | null;
+  signatory_nip: string | null;
+  signed_by_user_id: string | null;
+  signed_by_name: string | null;
+  signed_at: string | null;
+  approval_method: KoperasiTteApprovalMethod | null;
+  revoked_by_user_id: string | null;
+  revoked_by_name: string | null;
+  revoked_at: string | null;
+  revocation_reason: string | null;
+  metadata: Record<string, unknown>;
+  created_by_user_id: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KoperasiSignatoryOption {
+  id: string;
+  name: string;
+  title: string;
+  nip: string | null;
+  source: 'KOPERASI' | 'SIMMS';
 }

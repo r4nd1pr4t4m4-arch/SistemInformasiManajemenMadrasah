@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   CheckCircle2,
-  ExternalLink,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -13,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { KoperasiPaymentProofLink } from '@/components/koperasi/KoperasiLightboxImage';
 
 interface PendingTrx {
   id: string;
@@ -381,14 +381,12 @@ export function AdminPaymentVerificationSection({
                     Dibuat: {formatDateTimeSafe(t.created_at)}
                   </p>
                   {t.payment_proof_url && (
-                    <a
-                      href={t.payment_proof_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-1 inline-flex items-center gap-1 font-semibold text-indigo-700 underline hover:text-indigo-800"
-                    >
-                      <ExternalLink className="h-3 w-3" /> Lihat Bukti Transfer/QRIS
-                    </a>
+                    <KoperasiPaymentProofLink
+                      url={t.payment_proof_url}
+                      title={`Bukti Pembayaran ${t.trx_code}`}
+                      subtitle={`${t.member_name} • ${fmtRp(t.grand_total)}`}
+                      badge={t.payment_method.replace(/_/g, ' ')}
+                    />
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -458,14 +456,12 @@ export function AdminPaymentVerificationSection({
                     Jatuh tempo: {formatDateSafe(s.due_date)}
                   </p>
                   {s.payment_proof_url && (
-                    <a
-                      href={s.payment_proof_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-1 inline-flex items-center gap-1 font-semibold text-indigo-700 underline hover:text-indigo-800"
-                    >
-                      <ExternalLink className="h-3 w-3" /> Lihat Bukti Transfer/QRIS
-                    </a>
+                    <KoperasiPaymentProofLink
+                      url={s.payment_proof_url}
+                      title={`Bukti Angsuran ${s.installment_code} (Bulan ke-${s.installment_number})`}
+                      subtitle={`${s.member_name} • ${fmtRp(s.grand_total)}`}
+                      badge={(s.payment_method || 'TUNAI').replace(/_/g, ' ')}
+                    />
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2">

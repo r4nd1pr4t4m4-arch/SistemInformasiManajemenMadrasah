@@ -15,6 +15,7 @@ const ALLOWED_FOLDERS: ReadonlySet<KoperasiStorageFolder> = new Set([
   'koperasi-avatars',
   'koperasi-payment-proofs',
   'koperasi-agreements',
+  'koperasi-reports',
   'koperasi-backups',
 ]);
 
@@ -80,6 +81,13 @@ export async function GET(
       if (!session.permissions.includes('backup_data')) {
         return NextResponse.json(
           { error: 'Akses ditolak.' },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+    } else if (folder === 'koperasi-reports') {
+      if (!session.permissions.includes('lihat_laporan')) {
+        return NextResponse.json(
+          { error: 'Anda tidak berhak mengakses dokumen laporan koperasi.' },
           { status: 403, headers: NO_STORE_HEADERS }
         );
       }

@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import type { KoperasiProduct } from '@/lib/koperasi/types';
 import { addItemToKoperasiCart } from '@/lib/koperasi/cart-storage';
+import { KoperasiLightboxImage } from '@/components/koperasi/KoperasiLightboxImage';
+import { buildProductLightboxSlides } from '@/lib/koperasi/media-utils';
 
 function fmtRp(n: number): string {
   return `Rp ${Number(Number.isFinite(n) ? n : 0).toLocaleString('id-ID')}`;
@@ -283,22 +285,39 @@ export function MemberWishlistSection({
               >
                 <div>
                   <div className="relative h-40 bg-slate-100 flex items-center justify-center overflow-hidden">
-                    {p.image_url && !imgBroken ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={p.image_url}
-                        alt={p.name}
-                        loading="lazy"
-                        onError={() =>
-                          setBrokenImages((prev) => (prev[p.id] ? prev : { ...prev, [p.id]: true }))
-                        }
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <Package className="h-10 w-10 text-slate-300" aria-hidden="true" />
-                    )}
+                    {(() => {
+                      const urls =
+                        Array.isArray(p.image_urls) && p.image_urls.length > 0
+                          ? p.image_urls
+                          : p.image_url
+                            ? [p.image_url]
+                            : [];
+                      const slides = buildProductLightboxSlides({
+                        name: p.name,
+                        categoryName: p.category_name,
+                        priceLabel: fmtRp(p.price),
+                        imageUrls: urls,
+                      });
+                      return urls.length > 0 && !imgBroken ? (
+                        <KoperasiLightboxImage
+                          src={urls[0]}
+                          slides={slides}
+                          alt={p.name}
+                          title={p.name}
+                          photoCount={urls.length}
+                          onError={() =>
+                            setBrokenImages((prev) => (prev[p.id] ? prev : { ...prev, [p.id]: true }))
+                          }
+                          className="h-full w-full overflow-hidden"
+                          imgClassName="h-full w-full object-cover"
+                          fallback={<Package className="h-10 w-10 text-slate-300" aria-hidden="true" />}
+                        />
+                      ) : (
+                        <Package className="h-10 w-10 text-slate-300" aria-hidden="true" />
+                      );
+                    })()}
                     {p.stock <= 0 && (
-                      <span className="absolute top-2.5 left-2.5 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs">
+                      <span className="pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs">
                         Stok Habis
                       </span>
                     )}

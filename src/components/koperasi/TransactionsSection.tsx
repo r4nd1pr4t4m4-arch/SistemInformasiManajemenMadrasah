@@ -6,7 +6,6 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
-  ExternalLink,
   Eye,
   Loader2,
   Receipt,
@@ -16,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { KoperasiPaymentProofLink } from '@/components/koperasi/KoperasiLightboxImage';
 
 interface TrxRow {
   id: string;
@@ -700,15 +700,14 @@ export function TransactionsSection({
               {detail.transaction.payment_proof_url && (
                 <div className="rounded-xl bg-slate-50 p-3 border border-slate-200">
                   <p className="text-xs font-bold text-slate-700 mb-1.5">Bukti Pembayaran:</p>
-                  <a
-                    href={detail.transaction.payment_proof_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <KoperasiPaymentProofLink
+                    url={detail.transaction.payment_proof_url}
+                    title={`Bukti Pembayaran ${detail.transaction.trx_code}`}
+                    subtitle={`${detail.transaction.member_name} • ${fmtRp(detail.transaction.grand_total)}`}
+                    badge={detail.transaction.payment_method.replace(/_/g, ' ')}
+                    label="Lihat Bukti Pembayaran (R2 Koperasi)"
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Buka / Unduh Bukti Pembayaran (R2 Koperasi)</span>
-                  </a>
+                  />
                 </div>
               )}
 

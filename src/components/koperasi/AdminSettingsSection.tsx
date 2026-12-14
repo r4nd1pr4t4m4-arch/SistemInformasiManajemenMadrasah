@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { KoperasiBankAccount, KoperasiConfig } from '@/lib/koperasi/types';
+import { KoperasiLightboxImage } from '@/components/koperasi/KoperasiLightboxImage';
 
 interface FeeTier {
   tier_order: number;
@@ -324,8 +325,17 @@ export function AdminSettingsSection({
           <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center">
             <div className="flex items-center gap-3">
               {cfg.logo_url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={cfg.logo_url} alt="Logo" className="h-14 w-14 rounded-xl border object-cover" />
+                <KoperasiLightboxImage
+                  src={cfg.logo_url}
+                  alt="Logo Koperasi"
+                  title={cfg.nama_koperasi || 'Logo Koperasi'}
+                  subtitle="Logo Resmi Koperasi"
+                  downloadFileName="logo-koperasi"
+                  compact
+                  className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border bg-white"
+                  imgClassName="h-full w-full object-cover"
+                  fallback={<div className="h-14 w-14 rounded-xl bg-emerald-100" />}
+                />
               ) : (
                 <div className="h-14 w-14 rounded-xl bg-emerald-100" />
               )}
@@ -557,11 +567,16 @@ export function AdminSettingsSection({
           <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center">
             <div className="flex items-center gap-3">
               {cfg.qris_image_url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
+                <KoperasiLightboxImage
                   src={cfg.qris_image_url}
-                  alt="QRIS"
-                  className="h-16 w-16 rounded-lg border object-cover"
+                  alt="QRIS Koperasi"
+                  title="QRIS Koperasi"
+                  subtitle={cfg.nama_koperasi || 'Pembayaran QRIS Koperasi'}
+                  downloadFileName="qris-koperasi"
+                  compact
+                  className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border bg-white"
+                  imgClassName="h-full w-full object-cover"
+                  fallback={<div className="h-16 w-16 rounded-lg bg-slate-200" />}
                 />
               ) : (
                 <div className="h-16 w-16 rounded-lg bg-slate-200" />

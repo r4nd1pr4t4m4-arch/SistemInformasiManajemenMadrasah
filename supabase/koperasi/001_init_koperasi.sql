@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS public.koperasi_products (
   price BIGINT NOT NULL CHECK (price >= 0),
   stock INT NOT NULL DEFAULT 0 CHECK (stock >= 0),
   image_key TEXT,
+  image_keys JSONB NOT NULL DEFAULT '[]'::jsonb
+    CHECK (jsonb_typeof(image_keys) = 'array' AND jsonb_array_length(image_keys) <= 8),
   is_installment_allowed BOOLEAN NOT NULL DEFAULT FALSE,
   installment_tenors JSONB NOT NULL DEFAULT '[]'::jsonb,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -475,6 +477,45 @@ CREATE TABLE IF NOT EXISTS public.koperasi_cron_runs (
 );
 
 -- ----------------------------------------------------------------------------
+-- 25. Ledger Verifikasi QR & TTE Langsung Dokumen Koperasi
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.koperasi_document_verifications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference_code TEXT NOT NULL UNIQUE,
+  doc_type TEXT NOT NULL CHECK (doc_type IN ('KOPERASI_PERJANJIAN', 'KOPERASI_LAPORAN')),
+  sub_type TEXT,
+  source_id UUID,
+  title TEXT NOT NULL,
+  period_label TEXT,
+  status TEXT NOT NULL DEFAULT 'ISSUED' CHECK (status IN ('ISSUED', 'SIGNED', 'REVOKED')),
+  pdf_key TEXT,
+  pdf_sha256 TEXT,
+  signatory_name TEXT,
+  signatory_title TEXT,
+  signatory_nip TEXT,
+  signed_by_user_id UUID,
+  signed_by_name TEXT,
+  signed_at TIMESTAMPTZ,
+  approval_method TEXT CHECK (approval_method IS NULL OR approval_method IN ('PASSPHRASE', 'PASSWORD')),
+  revoked_by_user_id UUID,
+  revoked_by_name TEXT,
+  revoked_at TIMESTAMPTZ,
+  revocation_reason TEXT,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_by_user_id UUID,
+  created_by_name TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_kop_doc_verif_type_status
+  ON public.koperasi_document_verifications (doc_type, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_kop_doc_verif_source
+  ON public.koperasi_document_verifications (source_id)
+  WHERE source_id IS NOT NULL;
+
+-- ----------------------------------------------------------------------------
 -- Keamanan: Aktifkan RLS tanpa policy publik (zero public access; akses server-only via service_role)
 -- ----------------------------------------------------------------------------
 DO $$
@@ -505,7 +546,8 @@ BEGIN
     'koperasi_activity_logs',
     'koperasi_wa_logs',
     'koperasi_sync_outbox',
-    'koperasi_cron_runs'
+    'koperasi_cron_runs',
+    'koperasi_document_verifications'
   ] LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
   END LOOP;

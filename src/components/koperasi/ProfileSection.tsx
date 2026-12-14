@@ -12,7 +12,6 @@ import {
   KeyRound,
   Loader2,
   Lock,
-  Printer,
   RefreshCw,
   Save,
   Upload,
@@ -20,6 +19,9 @@ import {
   X,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { KoperasiLightboxImage } from '@/components/koperasi/KoperasiLightboxImage';
+import { KoperasiMemberCardViewer } from '@/components/koperasi/KoperasiMemberCardViewer';
+import type { KoperasiCardBranding } from '@/lib/koperasi/member-card-canvas';
 
 interface ProfileData {
   profile: {
@@ -32,13 +34,14 @@ interface ProfileData {
     birthDate: string | null;
     memberCategory: string;
     staffRole: string | null;
+    status?: string | null;
     simmsPrimaryRole: string;
     isUmum: boolean;
     avatarUrl: string | null;
     editLocks: Record<string, string>;
     joinedAt: string;
   };
-  qrDataUrl: string;
+  branding?: KoperasiCardBranding;
 }
 
 const ALLOWED_AVATAR_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -244,7 +247,6 @@ export function ProfileSection({
   const namaLockUntil = getActiveLockLabel(p.editLocks?.nama_until);
   const lahirLockUntil = getActiveLockLabel(p.editLocks?.lahir_until);
   const fotoLockUntil = getActiveLockLabel(p.editLocks?.foto_until);
-  const joinedLabel = formatDateSafe(p.joinedAt);
 
   const saveProfile = async (e: FormEvent) => {
     e.preventDefault();
@@ -377,12 +379,21 @@ export function ProfileSection({
       <div className="rounded-2xl bg-gradient-to-r from-emerald-700 to-teal-800 p-5 text-white flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between shadow-sm">
         <div className="flex items-center gap-4 min-w-0">
           {p.avatarUrl && !brokenAvatar ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
+            <KoperasiLightboxImage
               src={p.avatarUrl}
               alt={p.fullName}
+              title={p.fullName}
+              subtitle={`${p.memberCode} • ${p.memberCategory}`}
+              downloadFileName={`foto-${p.memberCode}`}
+              compact
               onError={() => setBrokenAvatar(true)}
-              className="h-14 w-14 rounded-2xl object-cover border-2 border-white/40 shrink-0"
+              className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border-2 border-white/40"
+              imgClassName="h-full w-full object-cover"
+              fallback={
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15 shrink-0">
+                  <User className="h-7 w-7" aria-hidden="true" />
+                </div>
+              }
             />
           ) : (
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15 shrink-0">
@@ -707,7 +718,7 @@ export function ProfileSection({
         </button>
       </form>
 
-      {/* Modal Kartu Anggota Digital */}
+      {/* Modal Kartu Anggota Digital 2 Sisi (PNG) */}
       {cardModalOpen && (
         <div
           role="dialog"
@@ -720,12 +731,17 @@ export function ProfileSection({
         >
           <div
             ref={cardModalRef}
-            className="flex flex-col w-full max-w-md max-h-[90dvh] overflow-hidden rounded-3xl bg-white text-slate-900 shadow-2xl border border-slate-200"
+            className="flex flex-col w-full max-w-4xl max-h-[92dvh] overflow-hidden rounded-3xl bg-white text-slate-900 shadow-2xl border border-slate-200"
           >
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 shrink-0">
-              <h3 id="koperasi-card-modal-title" className="font-bold text-slate-900">
-                Kartu Anggota Digital
-              </h3>
+              <div>
+                <h3 id="koperasi-card-modal-title" className="font-bold text-slate-900">
+                  Kartu Anggota Digital Koperasi (2 Sisi)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Desain Emerald Executive • Unduh PNG resolusi tinggi (1012×638 px)
+                </p>
+              </div>
               <button
                 type="button"
                 data-autofocus="true"
@@ -737,53 +753,25 @@ export function ProfileSection({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5">
-              <div className="rounded-2xl bg-gradient-to-br from-emerald-700 via-emerald-800 to-teal-900 p-5 text-white space-y-4 shadow-md">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] uppercase tracking-wider text-emerald-200">
-                      Kartu Anggota Resmi
-                    </p>
-                    <p className="font-extrabold text-base truncate">{namaKoperasi}</p>
-                  </div>
-                  <span className="rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold shrink-0">
-                    {p.memberCategory}
-                  </span>
-                </div>
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
-                  {p.avatarUrl && !brokenAvatar ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={p.avatarUrl}
-                      alt={p.fullName}
-                      onError={() => setBrokenAvatar(true)}
-                      className="h-16 w-16 rounded-xl object-cover border-2 border-white/40 shrink-0"
-                    />
-                  ) : (
-                    <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-white/15 shrink-0">
-                      <User className="h-8 w-8" aria-hidden="true" />
-                    </div>
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <p className="font-bold text-base truncate">{p.fullName}</p>
-                    <p className="text-xs text-emerald-100 truncate">{p.classOrPosition}</p>
-                    <p className="text-xs font-mono text-emerald-200 mt-1">{p.memberCode}</p>
-                    {joinedLabel && (
-                      <p className="text-[10px] text-emerald-200/90 mt-0.5">
-                        Bergabung: {joinedLabel}
-                      </p>
-                    )}
-                  </div>
-                  {data.qrDataUrl && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={data.qrDataUrl}
-                      alt="QR Verifikasi Anggota"
-                      className="h-16 w-16 rounded-lg bg-white p-1 shrink-0"
-                    />
-                  )}
-                </div>
-              </div>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+              <KoperasiMemberCardViewer
+                member={{
+                  memberCode: p.memberCode,
+                  fullName: p.fullName,
+                  memberCategory: p.memberCategory,
+                  classOrPosition: p.classOrPosition,
+                  staffRole: p.staffRole,
+                  status: p.status || 'Aktif',
+                  joinedAt: p.joinedAt,
+                  avatarUrl: p.avatarUrl,
+                  isUmum: p.isUmum,
+                }}
+                branding={
+                  data.branding || {
+                    namaKoperasi,
+                  }
+                }
+              />
             </div>
 
             <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 shrink-0">
@@ -793,14 +781,6 @@ export function ProfileSection({
                 className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
               >
                 Tutup
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition"
-              >
-                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Cetak / Simpan PDF</span>
               </button>
             </div>
           </div>

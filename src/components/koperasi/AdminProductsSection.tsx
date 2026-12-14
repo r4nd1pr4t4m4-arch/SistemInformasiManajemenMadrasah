@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Edit3,
   History,
   Package,
@@ -12,12 +14,18 @@ import {
   Power,
   RefreshCw,
   Search,
+  Star,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import type { KoperasiProduct, KoperasiProductTenor } from '@/lib/koperasi/types';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { KoperasiLightboxImage } from '@/components/koperasi/KoperasiLightboxImage';
+import {
+  MAX_KOPERASI_PRODUCT_IMAGES,
+  buildProductLightboxSlides,
+} from '@/lib/koperasi/media-utils';
 
 interface Category {
   id: string;
@@ -34,6 +42,11 @@ interface StockLog {
   created_at: string;
 }
 
+interface ProductImageEntry {
+  key: string;
+  url: string;
+}
+
 function createInitialForm(defaultCategoryId = '') {
   return {
     id: '' as string,
@@ -43,8 +56,7 @@ function createInitialForm(defaultCategoryId = '') {
     description: '',
     price: 0,
     stock: 0,
-    image_key: '',
-    image_url: '',
+    images: [] as ProductImageEntry[],
     is_installment_allowed: false,
     installment_tenors: [] as KoperasiProductTenor[],
     is_active: true,
@@ -250,6 +262,22 @@ export function AdminProductsSection({
     setLogs([]);
     setLogsError(null);
     if (p) {
+      const keys =
+        Array.isArray(p.image_keys) && p.image_keys.length > 0
+          ? p.image_keys
+          : p.image_key
+            ? [p.image_key]
+            : [];
+      const urls =
+        Array.isArray(p.image_urls) && p.image_urls.length > 0
+          ? p.image_urls
+          : p.image_url
+            ? [p.image_url]
+            : [];
+      const initialImages: ProductImageEntry[] = keys
+        .map((key, idx) => ({ key, url: urls[idx] || (idx === 0 ? p.image_url : '') }))
+        .filter((img) => Boolean(img.key && img.url));
+
       setForm({
         id: p.id,
         sku: p.sku,
@@ -258,8 +286,7 @@ export function AdminProductsSection({
         description: p.description || '',
         price: p.price,
         stock: p.stock,
-        image_key: p.image_key || '',
-        image_url: p.image_url || '',
+        images: initialImages,
         is_installment_allowed: p.is_installment_allowed,
         installment_tenors: p.installment_tenors || [],
         is_active: p.is_active,
@@ -272,42 +299,101 @@ export function AdminProductsSection({
     setModalOpen(true);
   };
 
-  const handleUploadImage = async (file: File) => {
+  const handleUploadImages = async (fileList: FileList | File[]) => {
     if (!canManage || uploading) return;
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      onToast('Format gambar harus JPG, PNG, atau WebP.', 'error');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      onToast('Ukuran gambar maksimal 5 MB.', 'error');
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const remainingSlots = MAX_KOPERASI_PRODUCT_IMAGES - form.images.length;
+    if (remainingSlots <= 0) {
+      onToast(`Maksimal ${MAX_KOPERASI_PRODUCT_IMAGES} foto per produk.`, 'error');
       return;
     }
 
+    const toProcess = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      onToast(
+        `Hanya ${remainingSlots} foto pertama yang diproses (maks. ${MAX_KOPERASI_PRODUCT_IMAGES} foto/produk).`,
+        'error'
+      );
+    }
+
     setUploading(true);
+    let successCount = 0;
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/koperasi/products', { method: 'POST', body: fd });
-      if (res.status === 401) {
-        redirectExpired();
-        return;
+      for (const file of toProcess) {
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+          onToast(`${file.name}: Format gambar harus JPG, PNG, atau WebP.`, 'error');
+          continue;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+          onToast(`${file.name}: Ukuran gambar maksimal 5 MB.`, 'error');
+          continue;
+        }
+
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/api/koperasi/products', { method: 'POST', body: fd });
+        if (res.status === 401) {
+          redirectExpired();
+          return;
+        }
+        const data = await parseJsonSafe<{ image_key?: string; image_url?: string; error?: string }>(
+          res
+        );
+        if (!res.ok || !data?.image_key || !data?.image_url) {
+          onToast(data?.error || `Gagal mengunggah ${file.name}.`, 'error');
+          continue;
+        }
+        setForm((prev) => {
+          if (prev.images.length >= MAX_KOPERASI_PRODUCT_IMAGES) return prev;
+          return {
+            ...prev,
+            images: [...prev.images, { key: data.image_key!, url: data.image_url! }],
+          };
+        });
+        successCount += 1;
       }
-      const data = await parseJsonSafe<{ image_key?: string; image_url?: string; error?: string }>(res);
-      if (!res.ok || !data?.image_key) {
-        onToast(data?.error || 'Gagal mengunggah gambar.', 'error');
-        return;
+
+      if (successCount > 0) {
+        onToast(`${successCount} foto produk berhasil diunggah ke R2 Koperasi.`, 'success');
       }
-      setForm((prev) => ({
-        ...prev,
-        image_key: data.image_key || prev.image_key,
-        image_url: data.image_url || prev.image_url,
-      }));
-      onToast('Foto produk diunggah ke R2 Koperasi.', 'success');
     } catch {
       onToast('Koneksi terputus saat mengunggah foto produk.', 'error');
     } finally {
       setUploading(false);
     }
+  };
+
+  const setPrimaryImage = (index: number) => {
+    if (index <= 0 || index >= form.images.length) return;
+    setForm((prev) => {
+      const next = [...prev.images];
+      const [picked] = next.splice(index, 1);
+      next.unshift(picked);
+      return { ...prev, images: next };
+    });
+  };
+
+  const moveImage = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= form.images.length) return;
+    setForm((prev) => {
+      const next = [...prev.images];
+      [next[index], next[target]] = [next[target], next[index]];
+      return { ...prev, images: next };
+    });
+  };
+
+  const removeImageAt = (index: number) => {
+    setForm((prev) => ({
+      ...prev,
+      images: prev.images.filter((_, idx) => idx !== index),
+    }));
+  };
+
+  const clearAllImages = () => {
+    setForm((prev) => ({ ...prev, images: [] }));
   };
 
   const saveProduct = async () => {
@@ -324,6 +410,7 @@ export function AdminProductsSection({
     busyRef.current = true;
     setSaving(true);
     try {
+      const imageKeys = form.images.map((img) => img.key);
       const res = await fetch('/api/koperasi/products', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -335,7 +422,8 @@ export function AdminProductsSection({
           description: form.description,
           price: Math.max(0, Math.round(Number(form.price) || 0)),
           stock: Math.max(0, Math.round(Number(form.stock) || 0)),
-          image_key: form.image_key || null,
+          image_key: imageKeys[0] || null,
+          image_keys: imageKeys,
           is_installment_allowed: form.is_installment_allowed,
           installment_tenors: form.installment_tenors,
           is_active: form.is_active,
@@ -578,22 +666,44 @@ export function AdminProductsSection({
                 className="flex flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:border-slate-300"
               >
                 <div>
-                  <div className="relative flex h-36 items-center justify-center bg-slate-100">
-                    {p.image_url ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={p.image_url} alt={p.name} className="h-full w-full object-cover" />
-                    ) : (
-                      <Package className="h-10 w-10 text-slate-300" />
-                    )}
+                  <div className="relative flex h-36 items-center justify-center bg-slate-100 overflow-hidden">
+                    {(() => {
+                      const urls =
+                        Array.isArray(p.image_urls) && p.image_urls.length > 0
+                          ? p.image_urls
+                          : p.image_url
+                            ? [p.image_url]
+                            : [];
+                      const slides = buildProductLightboxSlides({
+                        name: p.name,
+                        categoryName: p.category_name,
+                        priceLabel: `Rp ${Number(p.price).toLocaleString('id-ID')}`,
+                        imageUrls: urls,
+                      });
+                      return urls.length > 0 ? (
+                        <KoperasiLightboxImage
+                          src={urls[0]}
+                          slides={slides}
+                          alt={p.name}
+                          title={p.name}
+                          photoCount={urls.length}
+                          className="h-full w-full overflow-hidden"
+                          imgClassName="h-full w-full object-cover transition duration-200 group-hover:scale-[1.03]"
+                          fallback={<Package className="h-10 w-10 text-slate-300" />}
+                        />
+                      ) : (
+                        <Package className="h-10 w-10 text-slate-300" />
+                      );
+                    })()}
                     <span
-                      className={`absolute top-2 right-2 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                      className={`pointer-events-none absolute top-2 right-2 z-10 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                         p.is_active ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-white'
                       }`}
                     >
                       {p.is_active ? 'Aktif' : 'Nonaktif'}
                     </span>
                     {p.is_installment_allowed && (
-                      <span className="absolute bottom-2 left-2 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-bold text-white">
+                      <span className="pointer-events-none absolute top-2 left-2 z-10 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-bold text-white">
                         Cicilan 0%
                       </span>
                     )}
@@ -826,45 +936,158 @@ export function AdminProductsSection({
                     />
                   </div>
 
-                  {/* Upload Foto R2 Koperasi */}
-                  <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center">
-                    <div className="flex items-center gap-3">
-                      {form.image_url ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={form.image_url}
-                          alt="Preview"
-                          className="h-14 w-14 rounded-lg border object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-14 w-14 items-center justify-center rounded-lg bg-slate-200">
-                          <Package className="h-6 w-6 text-slate-400" />
-                        </div>
-                      )}
+                  {/* Upload Multi-Foto R2 Koperasi (Maks. 8 Foto) */}
+                  <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
                       <div className="text-xs">
-                        <p className="font-semibold text-slate-800">Foto Produk (R2 Koperasi)</p>
-                        <p className="text-slate-500">JPG / PNG / WebP maks. 5 MB</p>
+                        <p className="font-semibold text-slate-800">
+                          Galeri Foto Produk ({form.images.length}/{MAX_KOPERASI_PRODUCT_IMAGES})
+                        </p>
+                        <p className="text-slate-500">
+                          JPG / PNG / WebP maks. 5 MB per file • Foto pertama otomatis menjadi foto utama
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {form.images.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={clearAllImages}
+                            disabled={uploading}
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 transition"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Hapus Semua</span>
+                          </button>
+                        )}
+                        <label
+                          className={`inline-flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 ${
+                            uploading || form.images.length >= MAX_KOPERASI_PRODUCT_IMAGES
+                              ? 'pointer-events-none opacity-60'
+                              : ''
+                          }`}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>
+                            {uploading
+                              ? 'Mengunggah...'
+                              : form.images.length >= MAX_KOPERASI_PRODUCT_IMAGES
+                                ? 'Kuota Penuh'
+                                : 'Upload Foto'}
+                          </span>
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/jpeg,image/png,image/webp"
+                            disabled={uploading || form.images.length >= MAX_KOPERASI_PRODUCT_IMAGES}
+                            className="hidden"
+                            onChange={(e) => {
+                              const fl = e.target.files;
+                              if (fl && fl.length > 0) void handleUploadImages(fl);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
                       </div>
                     </div>
-                    <label
-                      className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 ${
-                        uploading ? 'pointer-events-none opacity-60' : ''
-                      }`}
-                    >
-                      <Upload className="h-3.5 w-3.5" />
-                      {uploading ? 'Mengunggah...' : 'Upload Foto'}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        disabled={uploading}
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          e.target.value = '';
-                          if (f) void handleUploadImage(f);
-                        }}
-                      />
-                    </label>
+
+                    {form.images.length === 0 ? (
+                      <div className="flex items-center gap-3 rounded-lg border border-dashed border-slate-300 bg-white p-3 text-xs text-slate-500">
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-slate-100">
+                          <Package className="h-5 w-5 text-slate-400" />
+                        </div>
+                        <span>Belum ada foto produk. Unggah hingga {MAX_KOPERASI_PRODUCT_IMAGES} foto.</span>
+                      </div>
+                    ) : (
+                      (() => {
+                        const formSlides = buildProductLightboxSlides({
+                          name: form.name.trim() || 'Foto Produk',
+                          priceLabel:
+                            form.price > 0
+                              ? `Rp ${Number(form.price).toLocaleString('id-ID')}`
+                              : undefined,
+                          imageUrls: form.images.map((img) => img.url),
+                        });
+                        return (
+                          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                            {form.images.map((img, idx) => (
+                              <div
+                                key={`${img.key}-${idx}`}
+                                className={`overflow-hidden rounded-xl border bg-white p-1.5 shadow-2xs ${
+                                  idx === 0 ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-slate-200'
+                                }`}
+                              >
+                                <div className="relative h-24 w-full overflow-hidden rounded-lg bg-slate-100">
+                                  <KoperasiLightboxImage
+                                    src={img.url}
+                                    slides={formSlides}
+                                    initialIndex={idx}
+                                    alt={`${form.name || 'Produk'} foto ${idx + 1}`}
+                                    title={form.name || 'Foto Produk'}
+                                    compact
+                                    photoCount={0}
+                                    className="h-full w-full overflow-hidden"
+                                    imgClassName="h-full w-full object-cover"
+                                  />
+                                  {idx === 0 && (
+                                    <span className="pointer-events-none absolute top-1 left-1 z-10 inline-flex items-center gap-0.5 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                                      <Star className="h-2.5 w-2.5 fill-current" /> Utama
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
+                                  <div className="flex items-center gap-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => moveImage(idx, -1)}
+                                      disabled={idx === 0}
+                                      aria-label={`Geser foto ${idx + 1} ke kiri`}
+                                      title="Geser kiri"
+                                      className="inline-flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                                    >
+                                      <ArrowLeft className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => moveImage(idx, 1)}
+                                      disabled={idx === form.images.length - 1}
+                                      aria-label={`Geser foto ${idx + 1} ke kanan`}
+                                      title="Geser kanan"
+                                      className="inline-flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                                    >
+                                      <ArrowRight className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                                    </button>
+                                  </div>
+
+                                  <div className="flex items-center gap-0.5">
+                                    {idx > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPrimaryImage(idx)}
+                                        title="Jadikan Utama"
+                                        aria-label={`Jadikan foto ${idx + 1} sebagai foto utama`}
+                                        className="inline-flex h-6 sm:h-7 items-center rounded-lg border border-emerald-200 bg-emerald-50 px-1.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"
+                                      >
+                                        Utama
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => removeImageAt(idx)}
+                                      title="Hapus foto"
+                                      aria-label={`Hapus foto ${idx + 1}`}
+                                      className="inline-flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100"
+                                    >
+                                      <Trash2 className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()
+                    )}
                   </div>
 
                   {/* Konfigurasi Multi-Tenor Cicilan */}

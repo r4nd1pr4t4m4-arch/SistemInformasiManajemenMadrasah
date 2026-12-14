@@ -14,12 +14,23 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import type { KoperasiPaymentMethod } from '@/lib/koperasi/payment-calc';
+import type {
+  KoperasiDocumentVerificationRecord,
+  KoperasiSignatoryOption,
+} from '@/lib/koperasi/types';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { KoperasiPaymentProofLink } from '@/components/koperasi/KoperasiLightboxImage';
+import {
+  KoperasiTteModal,
+  type KoperasiTteSubmitPayload,
+} from '@/components/koperasi/KoperasiTteModal';
+import { KoperasiRevokeDocModal } from '@/components/koperasi/KoperasiRevokeDocModal';
 
 interface InstallmentRow {
   id: string;
@@ -107,8 +118,16 @@ export function InstallmentsSection({
   // Modal 1: Detail Jadwal Angsuran
   const [detail, setDetail] = useState<{
     installment: InstallmentRow;
+    agreementDocument: KoperasiDocumentVerificationRecord | null;
     schedules: ScheduleRow[];
   } | null>(null);
+
+  // Modal TTE & Revoke Surat Perjanjian Cicilan
+  const [signatories, setSignatories] = useState<KoperasiSignatoryOption[]>([]);
+  const [hasPassphrase, setHasPassphrase] = useState(false);
+  const [tteModalOpen, setTteModalOpen] = useState(false);
+  const [revokeModalOpen, setRevokeModalOpen] = useState(false);
+  const [docActionBusy, setDocActionBusy] = useState(false);
 
   // Modal 2 (Nested): Bayar Angsuran (Anggota)
   const [payingSched, setPayingSched] = useState<ScheduleRow | null>(null);
@@ -133,7 +152,10 @@ export function InstallmentsSection({
   const uploadingRef = useRef(false);
 
   // Focus trap selalu aktif pada modal paling atas
-  useFocusTrap(detailModalRef, Boolean(detail) && !payingSched && !actionDialog);
+  useFocusTrap(
+    detailModalRef,
+    Boolean(detail) && !payingSched && !actionDialog && !tteModalOpen && !revokeModalOpen
+  );
   useFocusTrap(payModalRef, Boolean(payingSched) && !actionDialog);
   useFocusTrap(actionModalRef, Boolean(actionDialog));
 
@@ -268,6 +290,7 @@ export function InstallmentsSection({
 
       const data = await parseJsonSafe<{
         installment?: InstallmentRow;
+        agreementDocument?: KoperasiDocumentVerificationRecord | null;
         schedules?: ScheduleRow[];
         error?: string;
       }>(res);
@@ -277,12 +300,96 @@ export function InstallmentsSection({
       }
       setDetail({
         installment: data.installment,
+        agreementDocument: data.agreementDocument ?? null,
         schedules: Array.isArray(data.schedules) ? data.schedules : [],
       });
     } catch {
       onToast('Gagal terhubung ke server saat memuat jadwal angsuran.', 'error');
     } finally {
       setOpeningId(null);
+    }
+  };
+
+  const openAgreementTteModal = async () => {
+    if (!detail?.agreementDocument || docActionBusy) return;
+    if (signatories.length === 0) {
+      try {
+        const res = await fetch('/api/koperasi/documents?docType=KOPERASI_PERJANJIAN&meta=1', {
+          cache: 'no-store',
+        });
+        if (handleAuthExpired(res.status)) return;
+        const d = await parseJsonSafe<{
+          signatories?: KoperasiSignatoryOption[];
+          capabilities?: { hasPassphrase?: boolean };
+        }>(res);
+        if (d?.signatories) setSignatories(d.signatories);
+        if (d?.capabilities) setHasPassphrase(Boolean(d.capabilities.hasPassphrase));
+      } catch {
+        // Tetap buka modal dengan opsi input manual
+      }
+    }
+    setTteModalOpen(true);
+  };
+
+  const handleSignAgreementTte = async (payload: KoperasiTteSubmitPayload) => {
+    if (!detail?.agreementDocument || docActionBusy) return;
+    setDocActionBusy(true);
+    try {
+      const res = await fetch('/api/koperasi/documents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'SIGN_TTE',
+          documentId: detail.agreementDocument.id,
+          ...payload,
+        }),
+      });
+      if (handleAuthExpired(res.status)) return;
+      const d = await parseJsonSafe<{
+        document?: KoperasiDocumentVerificationRecord;
+        message?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !d?.document) {
+        onToast(d?.error || 'Gagal membubuhkan TTE pada surat perjanjian.', 'error');
+        return;
+      }
+      onToast(d.message || 'TTE berhasil dibubuhkan.', 'success');
+      setTteModalOpen(false);
+      await openSchedule(detail.installment.id);
+    } catch {
+      onToast('Gagal terhubung ke server saat membubuhkan TTE.', 'error');
+    } finally {
+      setDocActionBusy(false);
+    }
+  };
+
+  const handleRevokeAgreementDoc = async (reason: string) => {
+    if (!detail?.agreementDocument || docActionBusy) return;
+    setDocActionBusy(true);
+    try {
+      const res = await fetch('/api/koperasi/documents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'REVOKE',
+          documentId: detail.agreementDocument.id,
+          reason,
+        }),
+      });
+      if (handleAuthExpired(res.status)) return;
+      const d = await parseJsonSafe<{ message?: string; error?: string }>(res);
+      if (!res.ok) {
+        onToast(d?.error || 'Gagal mencabut dokumen perjanjian.', 'error');
+        return;
+      }
+      onToast(d?.message || 'Dokumen perjanjian berhasil dicabut.', 'success');
+      setRevokeModalOpen(false);
+      await openSchedule(detail.installment.id);
+    } catch {
+      onToast('Gagal terhubung ke server saat mencabut dokumen.', 'error');
+    } finally {
+      setDocActionBusy(false);
     }
   };
 
@@ -761,41 +868,106 @@ export function InstallmentsSection({
 
             {/* Konten Scrollable */}
             <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6 space-y-4">
-              {/* Surat Perjanjian Cicilan PDF */}
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 font-semibold text-slate-800">
-                  <FileText className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                  <span>Surat Perjanjian Cicilan 0% (PDF)</span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {detail.installment.agreement_pdf_url && (
-                    <a
-                      href={detail.installment.agreement_pdf_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 font-bold text-white hover:bg-emerald-700 transition"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Buka PDF</span>
-                    </a>
-                  )}
-                  {isAdminMode && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleGeneratePdf(detail.installment.id)}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
-                    >
-                      {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                      <span>
-                        {detail.installment.agreement_pdf_url
-                          ? 'Generate Ulang PDF'
-                          : 'Generate PDF'}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              </div>
+              {/* Surat Perjanjian Cicilan PDF + Verifikasi QR & TTE */}
+              {(() => {
+                const docRec = detail.agreementDocument;
+                const isSigned = docRec?.status === 'SIGNED';
+                const isRevoked = docRec?.status === 'REVOKED';
+                const isIssued = docRec?.status === 'ISSUED';
+                return (
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-800">
+                          <FileText className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                          <span>Surat Perjanjian Cicilan 0% (PDF)</span>
+                          {isSigned && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                              <ShieldCheck className="h-3 w-3" /> Sudah TTE Resmi
+                            </span>
+                          )}
+                          {isIssued && (
+                            <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                              Menunggu TTE Pengurus
+                            </span>
+                          )}
+                          {isRevoked && (
+                            <span className="inline-flex items-center rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                              Dicabut (Revoked)
+                            </span>
+                          )}
+                        </div>
+                        {docRec && (
+                          <p className="text-[11px] text-slate-500 font-mono">
+                            Ref: {docRec.reference_code}
+                            {isSigned && docRec.signatory_name
+                              ? ` • TTE: ${docRec.signatory_name} (${docRec.signatory_title || 'Pengurus'})`
+                              : ''}
+                            {isRevoked && docRec.revocation_reason
+                              ? ` • Alasan: ${docRec.revocation_reason}`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {detail.installment.agreement_pdf_url && (
+                          <a
+                            href={detail.installment.agreement_pdf_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 font-bold text-white hover:bg-emerald-700 transition"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Buka PDF</span>
+                          </a>
+                        )}
+                        {isAdminMode && isIssued && (
+                          <button
+                            type="button"
+                            disabled={busy || docActionBusy}
+                            onClick={() => void openAgreementTteModal()}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 font-bold text-white hover:bg-indigo-700 disabled:opacity-50 transition"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Bubuhi TTE</span>
+                          </button>
+                        )}
+                        {isAdminMode && docRec && !isRevoked && (
+                          <button
+                            type="button"
+                            disabled={busy || docActionBusy}
+                            onClick={() => setRevokeModalOpen(true)}
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 transition"
+                          >
+                            <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Cabut / Revoke</span>
+                          </button>
+                        )}
+                        {isAdminMode && (
+                          <button
+                            type="button"
+                            disabled={busy || docActionBusy || isSigned}
+                            title={
+                              isSigned
+                                ? 'Cabut (Revoke) dokumen TTE terlebih dahulu untuk men-generate ulang PDF'
+                                : undefined
+                            }
+                            onClick={() => void handleGeneratePdf(detail.installment.id)}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 transition"
+                          >
+                            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                            <span>
+                              {detail.installment.agreement_pdf_url
+                                ? 'Generate Ulang PDF'
+                                : 'Generate PDF'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="divide-y divide-slate-100 text-xs">
                 {detail.schedules.map((s) => (
@@ -842,15 +1014,14 @@ export function InstallmentsSection({
                           </button>
                         )}
                       {s.payment_proof_url && (
-                        <a
-                          href={s.payment_proof_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <KoperasiPaymentProofLink
+                          url={s.payment_proof_url}
+                          title={`Bukti Angsuran ${detail.installment.installment_code} (Bulan ke-${s.installment_number})`}
+                          subtitle={`${detail.installment.member_name} • ${fmtRp(s.grand_total)}`}
+                          badge={(s.payment_method || 'TUNAI').replace(/_/g, ' ')}
+                          label="Bukti"
                           className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 transition"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Bukti</span>
-                        </a>
+                        />
                       )}
                       {isAdminMode && s.status !== 'Lunas' && (
                         <button
@@ -977,15 +1148,13 @@ export function InstallmentsSection({
                     </label>
                   </div>
                   {proofUrl && (
-                    <a
-                      href={proofUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <KoperasiPaymentProofLink
+                      url={proofUrl}
+                      title={`Bukti Angsuran Bulan ke-${payModal.installment_number}`}
+                      subtitle={`Metode: ${payMethod.replace(/_/g, ' ')}`}
+                      label="Lihat bukti terunggah"
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"
-                    >
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      Lihat bukti terunggah
-                    </a>
+                    />
                   )}
                 </div>
               )}
@@ -1135,6 +1304,27 @@ export function InstallmentsSection({
           </div>
         </div>
       )}
+      {/* Modal 4: Bubuhi TTE Surat Perjanjian */}
+      <KoperasiTteModal
+        open={tteModalOpen}
+        title="Bubuhi TTE — Surat Perjanjian Cicilan 0%"
+        subtitle={detail?.agreementDocument?.reference_code}
+        signatories={signatories}
+        hasPassphrase={hasPassphrase}
+        submitting={docActionBusy}
+        onClose={() => setTteModalOpen(false)}
+        onSubmit={handleSignAgreementTte}
+      />
+
+      {/* Modal 5: Cabut / Revoke Surat Perjanjian */}
+      <KoperasiRevokeDocModal
+        open={revokeModalOpen}
+        referenceCode={detail?.agreementDocument?.reference_code || ''}
+        title={detail?.agreementDocument?.title}
+        submitting={docActionBusy}
+        onClose={() => setRevokeModalOpen(false)}
+        onConfirm={handleRevokeAgreementDoc}
+      />
     </div>
   );
 }

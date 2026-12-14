@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import type { KoperasiStampBoxMm } from '@/lib/koperasi/document-stamper';
 
 export interface InstallmentAgreementPdfInput {
   namaKoperasi: string;
@@ -26,7 +27,14 @@ function fmtRp(n: number): string {
   return `Rp ${Number(n || 0).toLocaleString('id-ID')}`;
 }
 
-export function buildInstallmentAgreementPdfBuffer(input: InstallmentAgreementPdfInput): Buffer {
+/**
+ * Membangun PDF Surat Perjanjian Cicilan 0% beserta koordinat presisi kotak stempel
+ * QR/TTE pada area tanda tangan Pihak Pertama (Pengurus Koperasi).
+ */
+export function buildInstallmentAgreementPdfWithLayout(input: InstallmentAgreementPdfInput): {
+  buffer: Buffer;
+  stampBoxMm: KoperasiStampBoxMm;
+} {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
   doc.setFont('helvetica', 'bold');
@@ -52,7 +60,11 @@ export function buildInstallmentAgreementPdfBuffer(input: InstallmentAgreementPd
 
   let y = 52;
   doc.setFontSize(10);
-  doc.text('Pada hari ini disepakati perjanjian fasilitas cicilan 0% (tanpa bunga & tanpa denda) antara:', 15, y);
+  doc.text(
+    'Pada hari ini disepakati perjanjian fasilitas cicilan 0% (tanpa bunga & tanpa denda) antara:',
+    15,
+    y
+  );
   y += 7;
 
   const infoRows = [
@@ -61,7 +73,7 @@ export function buildInstallmentAgreementPdfBuffer(input: InstallmentAgreementPd
     ['Kategori / No. HP', `${input.memberCategory} / ${input.memberPhone || '-'}`],
     ['Objek Produk', input.productName],
     ['Harga Tunai', fmtRp(input.cashPrice)],
-    ['Skema Cicilan', `${input.tenorMonths} Bulan × ${fmtRp(input.monthlyAmount)} / bulan`],
+    ['Skema Cicilan', `${input.tenorMonths} Bulan x ${fmtRp(input.monthlyAmount)} / bulan`],
     ['Total Nilai Cicilan', fmtRp(input.totalAmount)],
     ['Tanggal Disetujui', new Date(input.approvedAt).toLocaleDateString('id-ID')],
   ];
@@ -75,7 +87,8 @@ export function buildInstallmentAgreementPdfBuffer(input: InstallmentAgreementPd
     margin: { left: 15, right: 15 },
   });
 
-  const afterInfoY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 50;
+  const afterInfoY =
+    (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 50;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
@@ -92,25 +105,49 @@ export function buildInstallmentAgreementPdfBuffer(input: InstallmentAgreementPd
     theme: 'striped',
     headStyles: { fillColor: [5, 150, 105] },
     styles: { fontSize: 8.5, cellPadding: 2 },
-    margin: { left: 15, right: 15 },
+    margin: { left: 15, right: 15, bottom: 18 },
   });
 
-  const afterSchedY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 220;
-  const sigY = Math.min(255, afterSchedY + 14);
+  let afterSchedY =
+    (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 210;
+
+  // Jika ruang di halaman terakhir kurang dari 48mm untuk blok tanda tangan + footer, buat halaman baru
+  if (afterSchedY > 236) {
+    doc.addPage();
+    afterSchedY = 20;
+  }
+
+  const sigY = afterSchedY + 12;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.text(
     'Ketentuan: Pembayaran tepat waktu berhak mendapatkan Poin Loyalitas. Keterlambatan tidak dikenakan denda uang.',
     15,
-    sigY - 5
+    sigY - 4
   );
 
-  doc.text('Pihak Pertama (Pengurus Koperasi)', 45, sigY + 4, { align: 'center' });
+  // Area Pihak Pertama (kiri) — disiapkan ruang kotak stempel QR/TTE presisi
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('Pihak Pertama (Pengurus Koperasi)', 15, sigY + 4);
+
+  // Area Pihak Kedua (kanan) — tanda tangan manual anggota sendiri
   doc.text('Pihak Kedua (Anggota)', 160, sigY + 4, { align: 'center' });
-  doc.text('( ........................................ )', 45, sigY + 24, { align: 'center' });
-  doc.text(`( ${input.memberName} )`, 160, sigY + 24, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.text('( ........................................ )', 160, sigY + 28, { align: 'center' });
+  doc.text(input.memberName, 160, sigY + 33, { align: 'center' });
+
+  const stampBoxMm: KoperasiStampBoxMm = {
+    xMm: 15,
+    yMm: sigY + 7,
+    widthMm: 92,
+    heightMm: 27,
+  };
 
   const arrayBuffer = doc.output('arraybuffer');
-  return Buffer.from(arrayBuffer);
+  return {
+    buffer: Buffer.from(arrayBuffer),
+    stampBoxMm,
+  };
 }
