@@ -714,7 +714,7 @@ export async function PATCH(request: Request) {
         {
           error: `Surat perjanjian (${signedDoc.reference_code}) sudah dibubuhi TTE resmi. Cabut (Revoke) dokumen terlebih dahulu sebelum men-generate ulang PDF.`,
         },
-        409
+        { status: 409 }
       );
     }
 

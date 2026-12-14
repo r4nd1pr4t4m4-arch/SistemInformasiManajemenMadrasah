@@ -1150,7 +1150,7 @@ export function InstallmentsSection({
                   {proofUrl && (
                     <KoperasiPaymentProofLink
                       url={proofUrl}
-                      title={`Bukti Angsuran Bulan ke-${payModal.installment_number}`}
+                      title={`Bukti Angsuran Bulan ke-${payingSched.installment_number}`}
                       subtitle={`Metode: ${payMethod.replace(/_/g, ' ')}`}
                       label="Lihat bukti terunggah"
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"

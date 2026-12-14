@@ -49,25 +49,26 @@ export async function GET(request: Request) {
       });
     }
     if (resource === 'produk') {
-      let prodRes = await db5
+      const prodRes = await db5
         .from('koperasi_products')
         .select('id, sku, name, category_id, description, price, stock, image_key, image_keys, is_installment_allowed, installment_tenors')
         .eq('is_active', true)
         .order('name', { ascending: true });
+      let prodRows: Record<string, unknown>[] = (prodRes.data || []) as unknown as Record<string, unknown>[];
       if (prodRes.error) {
         const fallbackRes = await db5
           .from('koperasi_products')
           .select('id, sku, name, category_id, description, price, stock, image_key, is_installment_allowed, installment_tenors')
           .eq('is_active', true)
           .order('name', { ascending: true });
-        prodRes = {
-          ...fallbackRes,
-          data: (fallbackRes.data || []).map((row) => ({ ...row, image_keys: null })),
-        } as typeof prodRes;
+        prodRows = (fallbackRes.data || []).map((row) => ({
+          ...(row as unknown as Record<string, unknown>),
+          image_keys: null,
+        }));
       }
-      const formatted = (prodRes.data || []).map((p) => {
+      const formatted = prodRows.map((p) => {
         const imageKeys = normalizeProductImageKeys(
-          (p as Record<string, unknown>).image_keys,
+          p.image_keys,
           p.image_key ? String(p.image_key) : null
         );
         const imageUrls = imageKeys.map((k) => toKoperasiMediaProxyUrl(k)).filter(Boolean);
