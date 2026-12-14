@@ -56,6 +56,7 @@ import {
 } from 'lucide-react';
 import type { KoperasiPermission, KoperasiSessionUser } from '@/lib/koperasi/types';
 import { loadKoperasiCart } from '@/lib/koperasi/cart-storage';
+import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
 export interface KoperasiOverviewData {
   memberStats: {
@@ -109,6 +110,8 @@ interface KoperasiDashboardContextValue {
   user: KoperasiSessionUser;
   branding: KoperasiBrandingInfo;
   overview: KoperasiOverviewData | null;
+  overviewLoading: boolean;
+  overviewError: string | null;
   cartCount: number;
   hasPerm: (perm: KoperasiPermission) => boolean;
   refreshCartCount: () => void;
@@ -296,6 +299,8 @@ export function KoperasiDashboardShell({
     initialBranding || { nama_koperasi: 'Koperasi Madrasah', logo_url: '' }
   );
   const [overview, setOverview] = useState<KoperasiOverviewData | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(true);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initialUser);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
@@ -332,6 +337,11 @@ export function KoperasiDashboardShell({
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
   const profileContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const logoutModalRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(sidebarRef, sidebarOpen);
+  useFocusTrap(logoutModalRef, logoutModalOpen);
 
   // Reset posisi scroll ke atas saat pindah halaman dashboard
   useEffect(() => {
@@ -380,18 +390,26 @@ export function KoperasiDashboardShell({
   );
 
   const reloadOverview = useCallback(async () => {
+    setOverviewLoading(true);
+    setOverviewError(null);
     try {
       const ovRes = await fetch('/api/koperasi/overview', { cache: 'no-store' });
       if (ovRes.status === 401 || ovRes.status === 403) {
         redirectToLogin(true);
         return;
       }
-      if (ovRes.ok) {
-        const data = (await ovRes.json()) as KoperasiOverviewData;
+      const data = (await ovRes.json().catch(() => null)) as
+        | (KoperasiOverviewData & { error?: string })
+        | null;
+      if (ovRes.ok && data) {
         setOverview(data);
+      } else {
+        setOverviewError(data?.error || 'Gagal memuat ringkasan dashboard Koperasi.');
       }
     } catch {
-      // Abaikan gangguan jaringan sementara agar UI tidak crash
+      setOverviewError('Gagal terhubung ke server saat memuat ringkasan dashboard.');
+    } finally {
+      setOverviewLoading(false);
     }
   }, [redirectToLogin]);
 
@@ -415,8 +433,17 @@ export function KoperasiDashboardShell({
             return;
           }
           if (ovRes.ok) {
-            setOverview((await ovRes.json()) as KoperasiOverviewData);
+            const ovData = (await ovRes.json().catch(() => null)) as KoperasiOverviewData | null;
+            if (ovData) {
+              setOverview(ovData);
+              setOverviewError(null);
+            } else {
+              setOverviewError('Respons ringkasan dashboard tidak valid.');
+            }
+          } else {
+            setOverviewError('Gagal memuat ringkasan dashboard Koperasi.');
           }
+          setOverviewLoading(false);
           return;
         }
 
@@ -454,14 +481,26 @@ export function KoperasiDashboardShell({
           return;
         }
         if (ovRes.ok) {
-          setOverview((await ovRes.json()) as KoperasiOverviewData);
+          const ovData = (await ovRes.json().catch(() => null)) as KoperasiOverviewData | null;
+          if (ovData) {
+            setOverview(ovData);
+            setOverviewError(null);
+          } else {
+            setOverviewError('Respons ringkasan dashboard tidak valid.');
+          }
+        } else {
+          setOverviewError('Gagal memuat ringkasan dashboard Koperasi.');
         }
       } catch (err) {
         if (!cancelled && (err as Error)?.name !== 'AbortError') {
           setSessionError('Koneksi ke server Koperasi terputus. Periksa jaringan Anda.');
+          setOverviewError('Koneksi ke server Koperasi terputus. Periksa jaringan Anda.');
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setOverviewLoading(false);
+        }
       }
     }
 
@@ -487,12 +526,19 @@ export function KoperasiDashboardShell({
     return () => window.removeEventListener('storage', onStorage);
   }, [user?.userId, refreshCartCountByUserId]);
 
-  // Kunci body scroll saat mobile drawer terbuka & otomatis buka kunci saat resize ke desktop (lg >= 1024px)
+  // Kunci body scroll terpadu saat mobile drawer atau modal logout terbuka
   useEffect(() => {
-    if (!sidebarOpen) return;
+    if (!sidebarOpen && !logoutModalOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [sidebarOpen, logoutModalOpen]);
 
+  // Otomatis tutup mobile drawer saat resize ke desktop (lg >= 1024px)
+  useEffect(() => {
+    if (!sidebarOpen) return;
     const mq = window.matchMedia('(min-width: 1024px)');
     const handleViewportChange = (e: MediaQueryListEvent) => {
       if (e.matches) {
@@ -502,7 +548,6 @@ export function KoperasiDashboardShell({
     mq.addEventListener('change', handleViewportChange);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
       mq.removeEventListener('change', handleViewportChange);
     };
   }, [sidebarOpen]);
@@ -939,13 +984,26 @@ export function KoperasiDashboardShell({
       user,
       branding,
       overview,
+      overviewLoading,
+      overviewError,
       cartCount,
       hasPerm,
       refreshCartCount: stableRefreshCart,
       reloadOverview,
       showToast,
     };
-  }, [user, branding, overview, cartCount, hasPerm, stableRefreshCart, reloadOverview, showToast]);
+  }, [
+    user,
+    branding,
+    overview,
+    overviewLoading,
+    overviewError,
+    cartCount,
+    hasPerm,
+    stableRefreshCart,
+    reloadOverview,
+    showToast,
+  ]);
 
   if (loading) {
     return (
@@ -1018,6 +1076,7 @@ export function KoperasiDashboardShell({
 
         {/* Global Sidebar (Off-canvas drawer di mobile, terkunci setinggi viewport di desktop) */}
         <aside
+          ref={sidebarRef}
           id="koperasi-sidebar"
           aria-label="Navigasi Utama Koperasi"
           className={`fixed inset-y-0 left-0 z-50 flex flex-col shrink-0 border-r transition-all duration-200 ease-out lg:static lg:h-full lg:z-30 lg:translate-x-0 ${
@@ -1692,7 +1751,8 @@ export function KoperasiDashboardShell({
             className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-[1px] p-4"
           >
             <div
-              className={`w-full max-w-sm rounded-2xl border p-6 shadow-2xl space-y-4 ${
+              ref={logoutModalRef}
+              className={`w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl border p-6 shadow-2xl space-y-4 ${
                 darkMode
                   ? 'bg-slate-900 border-slate-700 text-slate-100'
                   : 'bg-white border-slate-200 text-slate-900'

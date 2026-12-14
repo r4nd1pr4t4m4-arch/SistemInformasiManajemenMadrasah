@@ -21,9 +21,24 @@ const LoginSchema = z.object({
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCK_MINUTES = 15;
 
+function jsonNoStore(body: unknown, init?: { status?: number }) {
+  const res = NextResponse.json(body, init);
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function POST(request: Request) {
   if (!isKoperasiSupabaseConfigured() || !isSupabaseAdminConfigured()) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: 'Konfigurasi Database Utama atau Database Koperasi (DB-5) belum lengkap.' },
       { status: 503 }
     );
@@ -33,12 +48,12 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: 'Payload tidak valid.' }, { status: 400 });
+    return jsonNoStore({ error: 'Payload tidak valid.' }, { status: 400 });
   }
 
   const parsed = LoginSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: parsed.error.issues[0]?.message || 'Input login tidak valid.' },
       { status: 400 }
     );
@@ -57,13 +72,14 @@ export async function POST(request: Request) {
     .eq('email', email)
     .maybeSingle();
 
-  if (attemptRow?.locked_until && new Date(attemptRow.locked_until).getTime() > Date.now()) {
-    const remainingMin = Math.ceil(
-      (new Date(attemptRow.locked_until).getTime() - Date.now()) / 60000
-    );
-    return NextResponse.json(
+  const lockExpiresAt = attemptRow?.locked_until ? new Date(attemptRow.locked_until).getTime() : 0;
+  const nowMs = Date.now();
+  if (lockExpiresAt > nowMs) {
+    const remainingMin = Math.max(1, Math.ceil((lockExpiresAt - nowMs) / 60000));
+    return jsonNoStore(
       {
         error: `Akun sementara dikunci karena terlalu banyak percobaan gagal. Coba lagi dalam ${remainingMin} menit.`,
+        lockedUntil: attemptRow?.locked_until,
       },
       { status: 429 }
     );
@@ -73,7 +89,7 @@ export async function POST(request: Request) {
   const db1Url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const db1Anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
   if (!db1Url || !db1Anon) {
-    return NextResponse.json({ error: 'Konfigurasi Auth DB-1 tidak lengkap.' }, { status: 503 });
+    return jsonNoStore({ error: 'Konfigurasi Auth DB-1 tidak lengkap.' }, { status: 503 });
   }
 
   const authClient = createClient(db1Url, db1Anon, {
@@ -86,7 +102,9 @@ export async function POST(request: Request) {
   });
 
   if (authErr || !authData.user) {
-    const nextFailed = Number(attemptRow?.failed_count || 0) + 1;
+    // Jika masa kunci sebelumnya sudah berakhir, mulai ulang hitungan gagal dari 0
+    const baseFailed = lockExpiresAt > 0 && lockExpiresAt <= nowMs ? 0 : Number(attemptRow?.failed_count || 0);
+    const nextFailed = baseFailed + 1;
     const lockedUntil =
       nextFailed >= MAX_FAILED_ATTEMPTS
         ? new Date(Date.now() + LOCK_MINUTES * 60 * 1000).toISOString()
@@ -103,22 +121,25 @@ export async function POST(request: Request) {
     );
 
     if (lockedUntil && isGmailSmtpConfigured()) {
+      const safeName = escapeHtml(config.nama_koperasi);
+      const safeEmail = escapeHtml(email);
       sendInstitutionalEmail({
         senderLabel: config.nama_koperasi,
         to: email,
         subject: `[Keamanan] Akun Login ${config.nama_koperasi} Sementara Dikunci`,
         text: `Terdeteksi ${MAX_FAILED_ATTEMPTS} kali percobaan login gagal pada akun Anda (${email}). Demi keamanan, login dikunci selama ${LOCK_MINUTES} menit.`,
-        html: `<p>Halo,</p><p>Terdeteksi <b>${MAX_FAILED_ATTEMPTS} kali percobaan login gagal</b> pada akun <b>${email}</b> di ${config.nama_koperasi}. Demi keamanan, akses login dikunci sementara selama ${LOCK_MINUTES} menit.</p>`,
+        html: `<p>Halo,</p><p>Terdeteksi <b>${MAX_FAILED_ATTEMPTS} kali percobaan login gagal</b> pada akun <b>${safeEmail}</b> di ${safeName}. Demi keamanan, akses login dikunci sementara selama ${LOCK_MINUTES} menit.</p>`,
       }).catch(() => {});
     }
 
-    return NextResponse.json(
+    return jsonNoStore(
       {
         error: lockedUntil
           ? `Terlalu banyak percobaan gagal. Akun dikunci selama ${LOCK_MINUTES} menit.`
           : 'Email atau kata sandi salah.',
+        ...(lockedUntil ? { lockedUntil } : {}),
       },
-      { status: 401 }
+      { status: lockedUntil ? 429 : 401 }
     );
   }
 
@@ -129,7 +150,7 @@ export async function POST(request: Request) {
     const userId = authData.user.id;
     const snap = await fetchDb1ProfileSnapshot(userId);
     if (!snap) {
-      return NextResponse.json({ error: 'Profil akun tidak ditemukan di database utama.' }, { status: 403 });
+      return jsonNoStore({ error: 'Profil akun tidak ditemukan di database utama.' }, { status: 403 });
     }
 
     // Cek record DB-5 existing
@@ -141,7 +162,7 @@ export async function POST(request: Request) {
 
     if (memberErr) {
       const resolved = resolveKoperasiDbError(memberErr, 'Gagal memeriksa data keanggotaan Koperasi.');
-      return NextResponse.json({ error: resolved.message }, { status: resolved.status });
+      return jsonNoStore({ error: resolved.message }, { status: resolved.status });
     }
 
     // Cek apakah akun DB-1 masih Pending (misal pendaftar Masyarakat belum diaktifkan)
@@ -150,7 +171,7 @@ export async function POST(request: Request) {
         existingMember?.status === 'Pending' || snap.accountStatus === 'PENDING'
           ? 'Pendaftaran Anda masih menunggu persetujuan & aktivasi dari Admin Koperasi.'
           : 'Akun SIMMS Anda sedang tidak aktif. Hubungi Administrator.';
-      return NextResponse.json({ error: pendingMsg }, { status: 403 });
+      return jsonNoStore({ error: pendingMsg }, { status: 403 });
     }
 
     const access = evaluateKoperasiLoginAccess({
@@ -168,7 +189,7 @@ export async function POST(request: Request) {
     });
 
     if (!access.allowed) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: access.reason || 'Anda tidak memiliki izin akses ke Modul Koperasi.' },
         { status: 403 }
       );
@@ -177,10 +198,10 @@ export async function POST(request: Request) {
     // Sinkronisasi profil DB-1 → DB-5 (auto-create record anggota jika baru pertama kali masuk)
     const syncedMember = await syncKoperasiMemberFromDb1(userId, { createIfMissing: true });
     if (!syncedMember) {
-      return NextResponse.json({ error: 'Gagal menyinkronkan profil anggota Koperasi.' }, { status: 500 });
+      return jsonNoStore({ error: 'Gagal menyinkronkan profil anggota Koperasi.' }, { status: 500 });
     }
 
-    const res = NextResponse.json({
+    const res = jsonNoStore({
       ok: true,
       memberId: syncedMember.id,
       fullName: syncedMember.full_name,
@@ -190,6 +211,6 @@ export async function POST(request: Request) {
     return setKoperasiSessionCookie(res, { userId, memberId: syncedMember.id });
   } catch (err) {
     console.error('[koperasi/auth/login] error:', err);
-    return NextResponse.json({ error: 'Terjadi kesalahan saat memproses login Koperasi.' }, { status: 500 });
+    return jsonNoStore({ error: 'Terjadi kesalahan saat memproses login Koperasi.' }, { status: 500 });
   }
 }

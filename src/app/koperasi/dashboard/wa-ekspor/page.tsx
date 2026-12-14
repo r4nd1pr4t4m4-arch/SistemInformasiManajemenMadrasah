@@ -12,6 +12,9 @@ export default function KoperasiWaEksporPage() {
     <KoperasiPermissionGate anyOf={['kirim_wa', 'export_data']}>
       <AdminWaExportSection
         canManageSettings={hasPerm('kelola_pengaturan')}
+        canSendWa={hasPerm('kirim_wa')}
+        canExportData={hasPerm('export_data')}
+        canViewReport={hasPerm('lihat_laporan')}
         onToast={showToast}
       />
     </KoperasiPermissionGate>

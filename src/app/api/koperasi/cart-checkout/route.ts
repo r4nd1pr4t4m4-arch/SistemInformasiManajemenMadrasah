@@ -28,31 +28,45 @@ const CheckoutSchema = z.object({
   notes: z.string().trim().max(500).optional().default(''),
 });
 
+function jsonNoStore(body: unknown, init?: { status?: number }) {
+  const res = NextResponse.json(body, init);
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
+
 /**
  * GET: Mengembalikan konfigurasi pembayaran aktif (4 metode, rekening bank, QRIS, fee tiers DB-1, saldo sukarela)
  */
 export async function GET() {
   const { session, errorResponse } = await requireKoperasiApiSession();
-  if (errorResponse) return errorResponse;
+  if (errorResponse) {
+    errorResponse.headers.set('Cache-Control', 'no-store, private');
+    return errorResponse;
+  }
 
-  const [config, feeTiers] = await Promise.all([getKoperasiConfig(), getDb1WithdrawalFeeTiers()]);
+  try {
+    const [config, feeTiers] = await Promise.all([getKoperasiConfig(), getDb1WithdrawalFeeTiers()]);
 
-  return NextResponse.json({
-    paymentConfig: {
-      pay_enable_tunai: config.pay_enable_tunai,
-      pay_enable_qris: config.pay_enable_qris,
-      pay_enable_transfer: config.pay_enable_transfer,
-      pay_enable_saldo: config.pay_enable_saldo,
-      qris_max_amount: config.qris_max_amount,
-      fee_cash: config.fee_cash,
-      fee_qris_percent: config.fee_qris_percent,
-      fee_transfer_flat: config.fee_transfer_flat,
-      qris_image_url: config.qris_image_url,
-      bank_accounts: config.bank_accounts.filter((b) => b.is_active),
-    },
-    feeTiers,
-    saldoSukarela: session.simpananSukarela,
-  });
+    return jsonNoStore({
+      paymentConfig: {
+        pay_enable_tunai: config.pay_enable_tunai,
+        pay_enable_qris: config.pay_enable_qris,
+        pay_enable_transfer: config.pay_enable_transfer,
+        pay_enable_saldo: config.pay_enable_saldo,
+        qris_max_amount: config.qris_max_amount,
+        fee_cash: config.fee_cash,
+        fee_qris_percent: config.fee_qris_percent,
+        fee_transfer_flat: config.fee_transfer_flat,
+        qris_image_url: config.qris_image_url,
+        bank_accounts: config.bank_accounts.filter((b) => b.is_active),
+      },
+      feeTiers,
+      saldoSukarela: session.simpananSukarela,
+    });
+  } catch (err) {
+    console.error('[koperasi/cart-checkout GET] error:', err);
+    return jsonNoStore({ error: 'Gagal memuat konfigurasi pembayaran Koperasi.' }, { status: 500 });
+  }
 }
 
 /**
@@ -61,54 +75,82 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   const { session, errorResponse } = await requireKoperasiApiSession();
-  if (errorResponse) return errorResponse;
+  if (errorResponse) {
+    errorResponse.headers.set('Cache-Control', 'no-store, private');
+    return errorResponse;
+  }
 
   const contentType = request.headers.get('content-type') || '';
 
   if (contentType.includes('multipart/form-data')) {
     if (!isKoperasiR2Configured()) {
-      return NextResponse.json({ error: 'R2 Koperasi belum dikonfigurasi.' }, { status: 503 });
+      return jsonNoStore({ error: 'R2 Koperasi belum dikonfigurasi.' }, { status: 503 });
     }
-    const form = await request.formData();
-    const file = form.get('file');
-    if (!(file instanceof File)) {
-      return NextResponse.json({ error: 'File bukti pembayaran wajib dipilih.' }, { status: 400 });
-    }
-    if (!['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(file.type)) {
-      return NextResponse.json({ error: 'Bukti bayar harus berformat JPG, PNG, WebP, atau PDF.' }, { status: 400 });
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      return NextResponse.json({ error: 'Ukuran file bukti bayar maksimal 5 MB.' }, { status: 400 });
-    }
+    try {
+      const form = await request.formData();
+      const file = form.get('file');
+      if (!(file instanceof File)) {
+        return jsonNoStore({ error: 'File bukti pembayaran wajib dipilih.' }, { status: 400 });
+      }
+      if (file.size <= 0) {
+        return jsonNoStore({ error: 'File bukti pembayaran tidak boleh kosong.' }, { status: 400 });
+      }
+      if (!['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(file.type)) {
+        return jsonNoStore(
+          { error: 'Bukti bayar harus berformat JPG, PNG, WebP, atau PDF.' },
+          { status: 400 }
+        );
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        return jsonNoStore({ error: 'Ukuran file bukti bayar maksimal 5 MB.' }, { status: 400 });
+      }
 
-    const uploaded = await uploadBufferToKoperasiR2({
-      folder: 'koperasi-payment-proofs',
-      fileName: file.name,
-      contentType: file.type,
-      body: Buffer.from(await file.arrayBuffer()),
-    });
+      const uploaded = await uploadBufferToKoperasiR2({
+        folder: 'koperasi-payment-proofs',
+        fileName: file.name,
+        contentType: file.type,
+        body: Buffer.from(await file.arrayBuffer()),
+      });
 
-    return NextResponse.json({
-      ok: true,
-      proofKey: uploaded.objectKey,
-      proofUrl: uploaded.proxyUrl,
-    });
+      return jsonNoStore({
+        ok: true,
+        proofKey: uploaded.objectKey,
+        proofUrl: uploaded.proxyUrl,
+      });
+    } catch (err) {
+      console.error('[koperasi/cart-checkout upload] error:', err);
+      return jsonNoStore({ error: 'Gagal mengunggah bukti pembayaran.' }, { status: 500 });
+    }
   }
 
   const body = await request.json().catch(() => null);
   const parsed = CheckoutSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: parsed.error.issues[0]?.message || 'Data checkout tidak valid.' },
       { status: 400 }
     );
   }
 
+  // Gabungkan item dengan productId yang sama agar validasi & pengurangan stok tidak bisa di-bypass
+  const mergedQtyMap = new Map<string, number>();
+  for (const item of parsed.data.items) {
+    const nextQty = (mergedQtyMap.get(item.productId) || 0) + item.qty;
+    if (nextQty > 999) {
+      return jsonNoStore({ error: 'Jumlah pembelian per produk melebihi batas maksimal.' }, { status: 400 });
+    }
+    mergedQtyMap.set(item.productId, nextQty);
+  }
+  const normalizedItems = Array.from(mergedQtyMap.entries()).map(([productId, qty]) => ({
+    productId,
+    qty,
+  }));
+
   const db5 = createKoperasiSupabaseAdminClient();
   const [config, feeTiers] = await Promise.all([getKoperasiConfig(), getDb1WithdrawalFeeTiers()]);
 
   // 1. Validasi produk & stok
-  const productIds = parsed.data.items.map((i) => i.productId);
+  const productIds = normalizedItems.map((i) => i.productId);
   const { data: products } = await db5
     .from('koperasi_products')
     .select('id, name, price, stock, is_active')
@@ -125,13 +167,16 @@ export async function POST(request: Request) {
     prevStock: number;
   }[] = [];
 
-  for (const item of parsed.data.items) {
+  for (const item of normalizedItems) {
     const prod = prodMap.get(item.productId);
     if (!prod || !prod.is_active) {
-      return NextResponse.json({ error: 'Salah satu produk tidak ditemukan atau sudah nonaktif.' }, { status: 400 });
+      return jsonNoStore(
+        { error: 'Salah satu produk tidak ditemukan atau sudah nonaktif.' },
+        { status: 400 }
+      );
     }
     if (Number(prod.stock) < item.qty) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: `Stok produk "${prod.name}" tidak mencukupi (tersisa ${prod.stock}).` },
         { status: 400 }
       );
@@ -339,7 +384,7 @@ export async function POST(request: Request) {
     });
   }
 
-  return NextResponse.json({
+  return jsonNoStore({
     ok: true,
     transactionId: trx.id,
     trxCode,

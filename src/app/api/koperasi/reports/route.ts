@@ -10,77 +10,94 @@ import {
   runResetPoinTahunan,
 } from '@/lib/koperasi/cron-jobs';
 
+function jsonNoStore(body: unknown, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { 'Cache-Control': 'no-store, private' },
+  });
+}
+
+function toWibDate(iso: string): Date | null {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Date(d.getTime() + 7 * 60 * 60 * 1000);
+}
+
 export async function GET(request: Request) {
-  const { session, errorResponse } = await requireKoperasiApiSession();
-  if (errorResponse) return errorResponse;
+  try {
+    const { session, errorResponse } = await requireKoperasiApiSession();
+    if (errorResponse) {
+      errorResponse.headers.set('Cache-Control', 'no-store, private');
+      return errorResponse;
+    }
 
-  const { searchParams } = new URL(request.url);
-  const view = searchParams.get('view') || 'laporan';
-  const db5 = createKoperasiSupabaseAdminClient();
+    const { searchParams } = new URL(request.url);
+    const view = searchParams.get('view') || 'laporan';
+    const db5 = createKoperasiSupabaseAdminClient();
 
-  if (view === 'wa-ekspor') {
-    if (!session.permissions.includes('kirim_wa') && !session.permissions.includes('export_data')) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+    if (view === 'wa-ekspor') {
+      if (!session.permissions.includes('kirim_wa') && !session.permissions.includes('export_data')) {
+        return jsonNoStore({ error: 'Akses ditolak.' }, 403);
+      }
+      const [config, { data: waLogs }] = await Promise.all([
+        getKoperasiConfig(),
+        db5.from('koperasi_wa_logs').select('*').order('created_at', { ascending: false }).limit(20),
+      ]);
+      return jsonNoStore({
+        waProvider: config.wa_provider,
+        waAdminNo: config.wa_admin_no,
+        apiKeyPublik: config.api_key_publik,
+        laporanEksekutifEmail: config.laporan_eksekutif_email,
+        waLogs: waLogs || [],
+      });
     }
-    const [config, { data: waLogs }] = await Promise.all([
-      getKoperasiConfig(),
-      db5.from('koperasi_wa_logs').select('*').order('created_at', { ascending: false }).limit(20),
-    ]);
-    return NextResponse.json({
-      waProvider: config.wa_provider,
-      waAdminNo: config.wa_admin_no,
-      apiKeyPublik: config.api_key_publik,
-      laporanEksekutifEmail: config.laporan_eksekutif_email,
-      waLogs: waLogs || [],
-    });
-  }
 
-  if (view === 'quick-export') {
-    if (!session.permissions.includes('export_data')) {
-      return NextResponse.json({ error: 'Izin export_data diperlukan.' }, { status: 403 });
-    }
-    const dataset = searchParams.get('dataset') || 'transaksi';
-    if (dataset === 'anggota') {
+    if (view === 'quick-export') {
+      if (!session.permissions.includes('export_data')) {
+        return jsonNoStore({ error: 'Izin export_data diperlukan.' }, 403);
+      }
+      const dataset = searchParams.get('dataset') || 'transaksi';
+      if (dataset === 'anggota') {
+        const { data } = await db5
+          .from('koperasi_members')
+          .select('member_code, full_name, email, phone, member_category, class_or_position, status, poin_balance, simpanan_pokok, simpanan_wajib, simpanan_sukarela, joined_at')
+          .is('deleted_at', null);
+        return jsonNoStore({ rows: data || [] });
+      }
+      if (dataset === 'produk') {
+        const { data } = await db5
+          .from('koperasi_products')
+          .select('sku, name, price, stock, is_installment_allowed, is_active, created_at');
+        return jsonNoStore({ rows: data || [] });
+      }
+      if (dataset === 'simpanan') {
+        const { data } = await db5
+          .from('koperasi_savings_ledger')
+          .select('savings_type, direction, amount, fee_amount, net_amount, balance_after, source, notes, created_at')
+          .order('created_at', { ascending: false })
+          .limit(1000);
+        return jsonNoStore({ rows: data || [] });
+      }
+      if (dataset === 'poin') {
+        const { data } = await db5
+          .from('koperasi_point_ledger')
+          .select('direction, points, multiplier, balance_after, source_type, notes, created_at')
+          .order('created_at', { ascending: false })
+          .limit(1000);
+        return jsonNoStore({ rows: data || [] });
+      }
       const { data } = await db5
-        .from('koperasi_members')
-        .select('member_code, full_name, email, phone, member_category, class_or_position, status, poin_balance, simpanan_pokok, simpanan_wajib, simpanan_sukarela, joined_at')
-        .is('deleted_at', null);
-      return NextResponse.json({ rows: data || [] });
-    }
-    if (dataset === 'produk') {
-      const { data } = await db5
-        .from('koperasi_products')
-        .select('sku, name, price, stock, is_installment_allowed, is_active, created_at');
-      return NextResponse.json({ rows: data || [] });
-    }
-    if (dataset === 'simpanan') {
-      const { data } = await db5
-        .from('koperasi_savings_ledger')
-        .select('savings_type, direction, amount, fee_amount, net_amount, balance_after, source, notes, created_at')
+        .from('koperasi_transactions')
+        .select('trx_code, subtotal, discount_amount, service_fee, grand_total, payment_method, status, created_at')
         .order('created_at', { ascending: false })
         .limit(1000);
-      return NextResponse.json({ rows: data || [] });
+      return jsonNoStore({ rows: data || [] });
     }
-    if (dataset === 'poin') {
-      const { data } = await db5
-        .from('koperasi_point_ledger')
-        .select('direction, points, multiplier, balance_after, source_type, notes, created_at')
-        .order('created_at', { ascending: false })
-        .limit(1000);
-      return NextResponse.json({ rows: data || [] });
-    }
-    const { data } = await db5
-      .from('koperasi_transactions')
-      .select('trx_code, subtotal, discount_amount, service_fee, grand_total, payment_method, status, created_at')
-      .order('created_at', { ascending: false })
-      .limit(1000);
-    return NextResponse.json({ rows: data || [] });
-  }
 
-  if (view === 'analitik') {
-    if (!session.permissions.includes('lihat_analitik')) {
-      return NextResponse.json({ error: 'Izin lihat_analitik diperlukan.' }, { status: 403 });
-    }
+    if (view === 'analitik') {
+      if (!session.permissions.includes('lihat_analitik')) {
+        return jsonNoStore({ error: 'Izin lihat_analitik diperlukan.' }, 403);
+      }
 
     const [{ data: trxRows }, { data: trxItems }, { data: products }, { data: members }] =
       await Promise.all([
@@ -194,7 +211,7 @@ export async function GET(request: Request) {
       0
     );
 
-    return NextResponse.json({
+    return jsonNoStore({
       executive: {
         thisOmzet,
         omzetDeltaPct: prevOmzet > 0 ? Math.round(((thisOmzet - prevOmzet) / prevOmzet) * 100) : 0,
@@ -210,11 +227,14 @@ export async function GET(request: Request) {
 
   // Default: view=laporan
   if (!session.permissions.includes('lihat_laporan')) {
-    return NextResponse.json({ error: 'Izin lihat_laporan diperlukan.' }, { status: 403 });
+    return jsonNoStore({ error: 'Izin lihat_laporan diperlukan.' }, 403);
   }
 
-  const year = Number(searchParams.get('year') || new Date().getFullYear());
-  const month = Number(searchParams.get('month') || 0); // 0 = semua bulan
+  const currentYear = new Date().getFullYear();
+  const parsedYear = Math.round(Number(searchParams.get('year') || currentYear));
+  const year = Number.isFinite(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100 ? parsedYear : currentYear;
+  const parsedMonth = Math.round(Number(searchParams.get('month') || 0));
+  const month = Number.isFinite(parsedMonth) && parsedMonth >= 0 && parsedMonth <= 12 ? parsedMonth : 0;
 
   const [
     { data: trxRows },
@@ -236,9 +256,10 @@ export async function GET(request: Request) {
 
   const inPeriod = (iso: string | null | undefined) => {
     if (!iso) return false;
-    const d = new Date(iso);
-    if (d.getFullYear() !== year) return false;
-    if (month > 0 && d.getMonth() + 1 !== month) return false;
+    const d = toWibDate(iso);
+    if (!d) return false;
+    if (d.getUTCFullYear() !== year) return false;
+    if (month > 0 && d.getUTCMonth() + 1 !== month) return false;
     return true;
   };
 
@@ -259,13 +280,13 @@ export async function GET(request: Request) {
     .filter((s) => s.status === 'Lunas' && inPeriod(s.paid_at))
     .reduce((acc, s) => acc + Number(s.grand_total || 0), 0);
 
-  // Omzet 12 bulan pada tahun terpilih
+  // Omzet 12 bulan pada tahun terpilih (WIB)
   const monthlyOmzet = Array(12).fill(0);
   for (const t of trxRows || []) {
     if (t.status !== 'Selesai') continue;
-    const d = new Date(t.created_at);
-    if (d.getFullYear() === year) {
-      monthlyOmzet[d.getMonth()] += Number(t.grand_total || 0);
+    const d = toWibDate(t.created_at);
+    if (d && d.getUTCFullYear() === year) {
+      monthlyOmzet[d.getUTCMonth()] += Number(t.grand_total || 0);
     }
   }
 
@@ -293,7 +314,7 @@ export async function GET(request: Request) {
     .sort((a, b) => Number(a.stock) - Number(b.stock))
     .slice(0, 10);
 
-  return NextResponse.json({
+  return jsonNoStore({
     kpi: {
       totalTransaksi: periodTrx.length,
       totalOmzet,
@@ -320,100 +341,110 @@ export async function GET(request: Request) {
       installments: (instRows || []).slice(0, 500),
     },
   });
+  } catch {
+    return jsonNoStore({ error: 'Terjadi kesalahan saat memuat laporan koperasi.' }, 500);
+  }
 }
 
 export async function POST(request: Request) {
-  const { session, errorResponse } = await requireKoperasiApiSession();
-  if (errorResponse) return errorResponse;
-
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  const action = String(body?.action || '');
-
-  if (action === 'SAVE_WA') {
-    if (!session.permissions.includes('kirim_wa')) {
-      return NextResponse.json({ error: 'Izin kirim_wa diperlukan.' }, { status: 403 });
+  try {
+    const { session, errorResponse } = await requireKoperasiApiSession();
+    if (errorResponse) {
+      errorResponse.headers.set('Cache-Control', 'no-store, private');
+      return errorResponse;
     }
-    const entries: Record<string, string> = {
-      wa_provider: body?.provider === 'wablas' ? 'wablas' : 'fonnte',
-      wa_admin_no: String(body?.adminNo || '').trim(),
-    };
-    if (body?.apiToken && String(body.apiToken).trim()) {
-      entries.wa_api_token = String(body.apiToken).trim();
+
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const action = String(body?.action || '');
+
+    if (action === 'SAVE_WA') {
+      if (!session.permissions.includes('kirim_wa')) {
+        return jsonNoStore({ error: 'Izin kirim_wa diperlukan.' }, 403);
+      }
+      const entries: Record<string, string> = {
+        wa_provider: body?.provider === 'wablas' ? 'wablas' : 'fonnte',
+        wa_admin_no: String(body?.adminNo || '').trim(),
+      };
+      if (body?.apiToken && String(body.apiToken).trim()) {
+        entries.wa_api_token = String(body.apiToken).trim();
+      }
+      await saveKoperasiSettingsBatch(entries, session.userId);
+      return jsonNoStore({ ok: true, message: 'Konfigurasi WhatsApp Gateway disimpan.' });
     }
-    await saveKoperasiSettingsBatch(entries, session.userId);
-    return NextResponse.json({ ok: true, message: 'Konfigurasi WhatsApp Gateway disimpan.' });
+
+    if (action === 'TEST_WA') {
+      if (!session.permissions.includes('kirim_wa')) {
+        return jsonNoStore({ error: 'Izin kirim_wa diperlukan.' }, 403);
+      }
+      const db5 = createKoperasiSupabaseAdminClient();
+      const { data: tokRow } = await db5
+        .from('koperasi_settings')
+        .select('value')
+        .eq('key', 'wa_api_token')
+        .maybeSingle();
+      const config = await getKoperasiConfig();
+      const token = String(body?.apiToken || tokRow?.value || '').trim();
+      const phone = String(body?.adminNo || config.wa_admin_no || '').trim();
+
+      const res = await sendKoperasiWaMessage({
+        provider: config.wa_provider,
+        apiToken: token,
+        phone,
+        message: `[Test Koneksi] Notifikasi WhatsApp ${config.nama_koperasi} terhubung!`,
+      });
+      return jsonNoStore({
+        ok: res.ok,
+        message: res.ok ? 'Pesan test WA berhasil dikirim!' : `Gagal kirim WA: ${res.statusText}`,
+      });
+    }
+
+    if (action === 'SAVE_API_KEY') {
+      if (!session.permissions.includes('export_data')) {
+        return jsonNoStore({ error: 'Izin export_data diperlukan.' }, 403);
+      }
+      const key =
+        String(body?.apiKey || '').trim() || `kop_${crypto.randomBytes(16).toString('hex')}`;
+      await saveKoperasiSettingsBatch({ api_key_publik: key }, session.userId);
+      return jsonNoStore({ ok: true, apiKey: key, message: 'API Key Publik disimpan.' });
+    }
+
+    if (action === 'SAVE_EXEC_EMAIL') {
+      if (!session.permissions.includes('lihat_laporan')) {
+        return jsonNoStore({ error: 'Akses ditolak.' }, 403);
+      }
+      await saveKoperasiSettingsBatch(
+        { laporan_eksekutif_email: String(body?.email || '').trim() },
+        session.userId
+      );
+      return jsonNoStore({ ok: true, message: 'Email penerima laporan eksekutif disimpan.' });
+    }
+
+    if (action === 'SEND_EXEC_NOW') {
+      if (!session.permissions.includes('lihat_laporan')) {
+        return jsonNoStore({ error: 'Akses ditolak.' }, 403);
+      }
+      const res = await runKirimLaporanEksekutif(true);
+      return jsonNoStore({ ok: res.status === 'RAN', message: res.detail });
+    }
+
+    if (action === 'RUN_CRON_MANUAL') {
+      if (!session.permissions.includes('kelola_pengaturan')) {
+        return jsonNoStore({ error: 'Izin kelola_pengaturan diperlukan.' }, 403);
+      }
+      const results = await runAllKoperasiCronJobs();
+      return jsonNoStore({ ok: true, results, message: 'Seluruh 9 job cron telah dieksekusi.' });
+    }
+
+    if (action === 'RESET_POIN_MANUAL') {
+      if (!session.permissions.includes('kelola_pengaturan')) {
+        return jsonNoStore({ error: 'Izin kelola_pengaturan diperlukan.' }, 403);
+      }
+      const res = await runResetPoinTahunan(true);
+      return jsonNoStore({ ok: res.status === 'RAN', message: res.detail });
+    }
+
+    return jsonNoStore({ error: 'Aksi tidak dikenali.' }, 400);
+  } catch {
+    return jsonNoStore({ error: 'Terjadi kesalahan saat memproses aksi laporan.' }, 500);
   }
-
-  if (action === 'TEST_WA') {
-    if (!session.permissions.includes('kirim_wa')) {
-      return NextResponse.json({ error: 'Izin kirim_wa diperlukan.' }, { status: 403 });
-    }
-    const db5 = createKoperasiSupabaseAdminClient();
-    const { data: tokRow } = await db5
-      .from('koperasi_settings')
-      .select('value')
-      .eq('key', 'wa_api_token')
-      .maybeSingle();
-    const config = await getKoperasiConfig();
-    const token = String(body?.apiToken || tokRow?.value || '').trim();
-    const phone = String(body?.adminNo || config.wa_admin_no || '').trim();
-
-    const res = await sendKoperasiWaMessage({
-      provider: config.wa_provider,
-      apiToken: token,
-      phone,
-      message: `[Test Koneksi] Notifikasi WhatsApp ${config.nama_koperasi} terhubung!`,
-    });
-    return NextResponse.json({
-      ok: res.ok,
-      message: res.ok ? 'Pesan test WA berhasil dikirim!' : `Gagal kirim WA: ${res.statusText}`,
-    });
-  }
-
-  if (action === 'SAVE_API_KEY') {
-    if (!session.permissions.includes('export_data')) {
-      return NextResponse.json({ error: 'Izin export_data diperlukan.' }, { status: 403 });
-    }
-    const key =
-      String(body?.apiKey || '').trim() || `kop_${crypto.randomBytes(16).toString('hex')}`;
-    await saveKoperasiSettingsBatch({ api_key_publik: key }, session.userId);
-    return NextResponse.json({ ok: true, apiKey: key, message: 'API Key Publik disimpan.' });
-  }
-
-  if (action === 'SAVE_EXEC_EMAIL') {
-    if (!session.permissions.includes('lihat_laporan')) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
-    }
-    await saveKoperasiSettingsBatch(
-      { laporan_eksekutif_email: String(body?.email || '').trim() },
-      session.userId
-    );
-    return NextResponse.json({ ok: true, message: 'Email penerima laporan eksekutif disimpan.' });
-  }
-
-  if (action === 'SEND_EXEC_NOW') {
-    if (!session.permissions.includes('lihat_laporan')) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
-    }
-    const res = await runKirimLaporanEksekutif(true);
-    return NextResponse.json({ ok: res.status === 'RAN', message: res.detail });
-  }
-
-  if (action === 'RUN_CRON_MANUAL') {
-    if (!session.permissions.includes('kelola_pengaturan')) {
-      return NextResponse.json({ error: 'Izin kelola_pengaturan diperlukan.' }, { status: 403 });
-    }
-    const results = await runAllKoperasiCronJobs();
-    return NextResponse.json({ ok: true, results, message: 'Seluruh 9 job cron telah dieksekusi.' });
-  }
-
-  if (action === 'RESET_POIN_MANUAL') {
-    if (!session.permissions.includes('kelola_pengaturan')) {
-      return NextResponse.json({ error: 'Izin kelola_pengaturan diperlukan.' }, { status: 403 });
-    }
-    const res = await runResetPoinTahunan(true);
-    return NextResponse.json({ ok: res.status === 'RAN', message: res.detail });
-  }
-
-  return NextResponse.json({ error: 'Aksi tidak dikenali.' }, { status: 400 });
 }

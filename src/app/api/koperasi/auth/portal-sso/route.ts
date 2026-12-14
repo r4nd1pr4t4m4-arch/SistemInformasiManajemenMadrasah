@@ -10,15 +10,21 @@ import { setKoperasiSessionCookie } from '@/lib/koperasi/session';
  * SSO pintasan dari Portal Utama SIMMS → Dashboard Koperasi.
  * Memverifikasi sesi Portal aktif + hak akses Koperasi, lalu menerbitkan cookie koperasi_session.
  */
+function redirectNoStore(target: URL): NextResponse {
+  const res = NextResponse.redirect(target);
+  res.headers.set('Cache-Control', 'private, no-store');
+  return res;
+}
+
 export async function GET(request: Request) {
   const url = new URL(request.url);
   if (!isKoperasiSupabaseConfigured()) {
-    return NextResponse.redirect(new URL('/koperasi/login?err=db_unconfigured', url.origin));
+    return redirectNoStore(new URL('/koperasi/login?err=db_unconfigured', url.origin));
   }
 
   const portalSession = await getCurrentUserWithRoles();
   if (!portalSession) {
-    return NextResponse.redirect(new URL('/koperasi/login', url.origin));
+    return redirectNoStore(new URL('/koperasi/login', url.origin));
   }
 
   try {
@@ -47,22 +53,22 @@ export async function GET(request: Request) {
     });
 
     if (!access.allowed) {
-      return NextResponse.redirect(new URL('/koperasi/login?err=forbidden', url.origin));
+      return redirectNoStore(new URL('/koperasi/login?err=forbidden', url.origin));
     }
 
     const syncedMember = await syncKoperasiMemberFromDb1(portalSession.userId, {
       createIfMissing: true,
     });
     if (!syncedMember) {
-      return NextResponse.redirect(new URL('/koperasi/login?err=sync_failed', url.origin));
+      return redirectNoStore(new URL('/koperasi/login?err=sync_failed', url.origin));
     }
 
-    const res = NextResponse.redirect(new URL('/koperasi/dashboard', url.origin));
+    const res = redirectNoStore(new URL('/koperasi/dashboard', url.origin));
     return setKoperasiSessionCookie(res, {
       userId: portalSession.userId,
       memberId: syncedMember.id,
     });
   } catch {
-    return NextResponse.redirect(new URL('/koperasi/login?err=server_error', url.origin));
+    return redirectNoStore(new URL('/koperasi/login?err=server_error', url.origin));
   }
 }

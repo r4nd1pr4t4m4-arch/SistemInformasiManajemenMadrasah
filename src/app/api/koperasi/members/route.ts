@@ -6,200 +6,270 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { getKoperasiConfig } from '@/lib/koperasi/config';
 import { isGmailSmtpConfigured, sendInstitutionalEmail } from '@/lib/email/mailer';
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const VALID_CATEGORIES = new Set(['Siswa', 'Guru', 'Ortu_Wali', 'Masyarakat']);
+const VALID_STATUSES = new Set(['Aktif', 'Pending', 'Nonaktif']);
+
 const UpdateMemberSchema = z.object({
   id: z.string().uuid('ID anggota tidak valid.'),
   action: z.enum(['ACTIVATE', 'UPDATE']).default('UPDATE'),
-  full_name: z.string().trim().min(2).max(120).optional(),
+  full_name: z.string().trim().min(2, 'Nama minimal 2 karakter.').max(120).optional(),
   phone: z.string().trim().max(30).optional(),
   class_or_position: z.string().trim().max(80).optional(),
   member_category: z.enum(['Siswa', 'Guru', 'Ortu_Wali', 'Masyarakat']).optional(),
   status: z.enum(['Aktif', 'Pending', 'Nonaktif']).optional(),
 });
 
+function jsonNoStore(body: unknown, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { 'Cache-Control': 'no-store, private' },
+  });
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function GET(request: Request) {
-  const { errorResponse } = await requireKoperasiApiSession('kelola_anggota');
-  if (errorResponse) return errorResponse;
+  try {
+    const { errorResponse } = await requireKoperasiApiSession('kelola_anggota');
+    if (errorResponse) return errorResponse;
 
-  const { searchParams } = new URL(request.url);
-  const q = (searchParams.get('q') || '').trim().replace(/[,()\\]/g, '').slice(0, 80);
-  const category = (searchParams.get('category') || '').trim();
-  const status = (searchParams.get('status') || '').trim();
+    const { searchParams } = new URL(request.url);
+    const q = (searchParams.get('q') || '').trim().replace(/[,()\\]/g, '').slice(0, 80);
+    const category = (searchParams.get('category') || '').trim();
+    const status = (searchParams.get('status') || '').trim();
 
-  const db5 = createKoperasiSupabaseAdminClient();
-  let query = db5
-    .from('koperasi_members')
-    .select(
-      'id, member_code, user_id, simms_primary_role, member_category, staff_role, status, full_name, email, phone, class_or_position, poin_balance, simpanan_pokok, simpanan_wajib, simpanan_sukarela, joined_at, created_at'
-    )
-    .is('deleted_at', null)
-    .order('created_at', { ascending: false })
-    .limit(200);
+    const db5 = createKoperasiSupabaseAdminClient();
+    let query = db5
+      .from('koperasi_members')
+      .select(
+        'id, member_code, user_id, simms_primary_role, member_category, staff_role, status, full_name, email, phone, class_or_position, poin_balance, simpanan_pokok, simpanan_wajib, simpanan_sukarela, joined_at, created_at'
+      )
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .limit(200);
 
-  if (category && category !== 'ALL') query = query.eq('member_category', category);
-  if (status && status !== 'ALL') query = query.eq('status', status);
-  if (q) query = query.or(`full_name.ilike.%${q}%,email.ilike.%${q}%,member_code.ilike.%${q}%`);
+    if (category && category !== 'ALL' && VALID_CATEGORIES.has(category)) {
+      query = query.eq('member_category', category);
+    }
+    if (status && status !== 'ALL' && VALID_STATUSES.has(status)) {
+      query = query.eq('status', status);
+    }
+    if (q) {
+      query = query.or(`full_name.ilike.%${q}%,email.ilike.%${q}%,member_code.ilike.%${q}%`);
+    }
 
-  const { data, error } = await query;
-  if (error) {
-    return NextResponse.json({ error: 'Gagal memuat daftar anggota.' }, { status: 500 });
+    const { data, error } = await query;
+    if (error) {
+      return jsonNoStore({ error: 'Gagal memuat daftar anggota.' }, 500);
+    }
+
+    return jsonNoStore({ members: data || [] });
+  } catch {
+    return jsonNoStore({ error: 'Terjadi kesalahan saat memuat daftar anggota.' }, 500);
   }
-
-  return NextResponse.json({ members: data || [] });
 }
 
 export async function PATCH(request: Request) {
-  const { session, errorResponse } = await requireKoperasiApiSession('kelola_anggota');
-  if (errorResponse) return errorResponse;
-
-  let body: unknown;
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Payload tidak valid.' }, { status: 400 });
-  }
+    const { session, errorResponse } = await requireKoperasiApiSession('kelola_anggota');
+    if (errorResponse) return errorResponse;
 
-  const parsed = UpdateMemberSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message || 'Data anggota tidak valid.' },
-      { status: 400 }
-    );
-  }
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonNoStore({ error: 'Payload tidak valid.' }, 400);
+    }
 
-  const db5 = createKoperasiSupabaseAdminClient();
-  const { data: existing } = await db5
-    .from('koperasi_members')
-    .select('*')
-    .eq('id', parsed.data.id)
-    .is('deleted_at', null)
-    .maybeSingle();
+    const parsed = UpdateMemberSchema.safeParse(body);
+    if (!parsed.success) {
+      return jsonNoStore(
+        { error: parsed.error.issues[0]?.message || 'Data anggota tidak valid.' },
+        400
+      );
+    }
 
-  if (!existing) {
-    return NextResponse.json({ error: 'Anggota tidak ditemukan.' }, { status: 404 });
-  }
+    const db5 = createKoperasiSupabaseAdminClient();
+    const { data: existing, error: findErr } = await db5
+      .from('koperasi_members')
+      .select('*')
+      .eq('id', parsed.data.id)
+      .is('deleted_at', null)
+      .maybeSingle();
 
-  const isActivating =
-    parsed.data.action === 'ACTIVATE' ||
-    (existing.status === 'Pending' && parsed.data.status === 'Aktif');
+    if (findErr) {
+      return jsonNoStore({ error: 'Gagal memeriksa data anggota.' }, 500);
+    }
+    if (!existing) {
+      return jsonNoStore({ error: 'Anggota tidak ditemukan.' }, 404);
+    }
 
-  const patch: Record<string, unknown> = {
-    updated_at: new Date().toISOString(),
-  };
+    if (
+      existing.user_id === session.userId &&
+      parsed.data.action === 'UPDATE' &&
+      parsed.data.status &&
+      parsed.data.status !== 'Aktif'
+    ) {
+      return jsonNoStore(
+        { error: 'Anda tidak dapat menonaktifkan status keanggotaan diri sendiri.' },
+        400
+      );
+    }
 
-  if (parsed.data.action === 'ACTIVATE') {
-    patch.status = 'Aktif';
-  } else {
-    if (parsed.data.full_name !== undefined) patch.full_name = parsed.data.full_name;
-    if (parsed.data.phone !== undefined) patch.phone = parsed.data.phone;
-    if (parsed.data.class_or_position !== undefined) patch.class_or_position = parsed.data.class_or_position;
-    if (parsed.data.member_category !== undefined) patch.member_category = parsed.data.member_category;
-    if (parsed.data.status !== undefined) patch.status = parsed.data.status;
-  }
+    if (parsed.data.action === 'ACTIVATE' && existing.status === 'Aktif') {
+      return jsonNoStore({
+        ok: true,
+        message: `Anggota ${existing.full_name} sudah berstatus Aktif.`,
+      });
+    }
 
-  const { error: updErr } = await db5
-    .from('koperasi_members')
-    .update(patch)
-    .eq('id', existing.id);
+    const isActivating =
+      parsed.data.action === 'ACTIVATE' ||
+      (existing.status === 'Pending' && parsed.data.status === 'Aktif');
 
-  if (updErr) {
-    return NextResponse.json({ error: 'Gagal memperbarui data anggota.' }, { status: 500 });
-  }
+    const patch: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
 
-  // Jika mengaktifkan anggota Masyarakat (Pending → Aktif), otomatis aktifkan juga akunnya di DB-1
-  if (isActivating && existing.user_id && isSupabaseAdminConfigured()) {
-    const db1 = createSupabaseAdminClient();
-    await db1
-      .from('profiles')
-      .update({ is_active: true, account_status: 'AKTIF' })
-      .eq('id', existing.user_id);
+    if (parsed.data.action === 'ACTIVATE') {
+      patch.status = 'Aktif';
+    } else {
+      if (parsed.data.full_name !== undefined) patch.full_name = parsed.data.full_name;
+      if (parsed.data.phone !== undefined) patch.phone = parsed.data.phone;
+      if (parsed.data.class_or_position !== undefined) patch.class_or_position = parsed.data.class_or_position;
+      if (parsed.data.member_category !== undefined) patch.member_category = parsed.data.member_category;
+      if (parsed.data.status !== undefined) patch.status = parsed.data.status;
+    }
 
-    await db5.from('koperasi_notifications').insert({
-      member_id: existing.id,
-      title: 'Keanggotaan Koperasi Aktif!',
-      message: 'Selamat! Akun keanggotaan Koperasi Anda telah disetujui dan aktif.',
-      type: 'success',
-      link_section: 'anggota-overview',
+    const { error: updErr } = await db5
+      .from('koperasi_members')
+      .update(patch)
+      .eq('id', existing.id);
+
+    if (updErr) {
+      return jsonNoStore({ error: 'Gagal memperbarui data anggota.' }, 500);
+    }
+
+    // Jika mengaktifkan anggota Masyarakat (Pending → Aktif), otomatis aktifkan juga akunnya di DB-1
+    if (isActivating && existing.user_id && isSupabaseAdminConfigured()) {
+      const db1 = createSupabaseAdminClient();
+      await db1
+        .from('profiles')
+        .update({ is_active: true, account_status: 'AKTIF' })
+        .eq('id', existing.user_id);
+
+      await db5.from('koperasi_notifications').insert({
+        member_id: existing.id,
+        title: 'Keanggotaan Koperasi Aktif!',
+        message: 'Selamat! Akun keanggotaan Koperasi Anda telah disetujui dan aktif.',
+        type: 'success',
+        link_section: 'anggota-overview',
+      });
+
+      if (existing.email && isGmailSmtpConfigured()) {
+        const config = await getKoperasiConfig();
+        const safeName = escapeHtml(String(existing.full_name || 'Anggota'));
+        const safeKoperasi = escapeHtml(String(config.nama_koperasi || 'Koperasi'));
+        sendInstitutionalEmail({
+          senderLabel: config.nama_koperasi,
+          to: String(existing.email),
+          subject: `Keanggotaan Anda Aktif — ${config.nama_koperasi}`,
+          text: `Halo ${existing.full_name}, pendaftaran Anda di ${config.nama_koperasi} telah disetujui. Anda kini dapat login menggunakan email dan kata sandi yang didaftarkan.`,
+          html: `<p>Halo <b>${safeName}</b>,</p><p>Pendaftaran keanggotaan Anda di <b>${safeKoperasi}</b> telah disetujui oleh Admin Koperasi. Anda kini dapat masuk melalui halaman login Koperasi.</p>`,
+        }).catch(() => {});
+      }
+    }
+
+    await db5.from('koperasi_activity_logs').insert({
+      actor_user_id: session.userId,
+      actor_name: session.fullName,
+      action: isActivating ? 'AKTIVASI_ANGGOTA' : 'EDIT_ANGGOTA',
+      target_type: 'MEMBER',
+      target_id: existing.id,
+      payload: patch,
     });
 
-    if (existing.email && isGmailSmtpConfigured()) {
-      const config = await getKoperasiConfig();
-      sendInstitutionalEmail({
-        senderLabel: config.nama_koperasi,
-        to: String(existing.email),
-        subject: `Keanggotaan Anda Aktif — ${config.nama_koperasi}`,
-        text: `Halo ${existing.full_name}, pendaftaran Anda di ${config.nama_koperasi} telah disetujui. Anda kini dapat login menggunakan email dan kata sandi yang didaftarkan.`,
-        html: `<p>Halo <b>${existing.full_name}</b>,</p><p>Pendaftaran keanggotaan Anda di <b>${config.nama_koperasi}</b> telah disetujui oleh Admin Koperasi. Anda kini dapat masuk melalui halaman login Koperasi.</p>`,
-      }).catch(() => {});
-    }
+    return jsonNoStore({
+      ok: true,
+      message: isActivating
+        ? `Anggota ${existing.full_name} berhasil diaktifkan (DB-5 & DB-1).`
+        : `Data anggota ${existing.full_name} berhasil diperbarui.`,
+    });
+  } catch {
+    return jsonNoStore({ error: 'Terjadi kesalahan saat memperbarui data anggota.' }, 500);
   }
-
-  await db5.from('koperasi_activity_logs').insert({
-    actor_user_id: session.userId,
-    actor_name: session.fullName,
-    action: isActivating ? 'AKTIVASI_ANGGOTA' : 'EDIT_ANGGOTA',
-    target_type: 'MEMBER',
-    target_id: existing.id,
-    payload: patch,
-  });
-
-  return NextResponse.json({
-    ok: true,
-    message: isActivating
-      ? `Anggota ${existing.full_name} berhasil diaktifkan (DB-5 & DB-1).`
-      : `Data anggota ${existing.full_name} berhasil diperbarui.`,
-  });
 }
 
 export async function DELETE(request: Request) {
-  const { session, errorResponse } = await requireKoperasiApiSession('hapus_anggota');
-  if (errorResponse) return errorResponse;
+  try {
+    const { session, errorResponse } = await requireKoperasiApiSession('hapus_anggota');
+    if (errorResponse) return errorResponse;
 
-  const { searchParams } = new URL(request.url);
-  const id = searchParams.get('id')?.trim() || '';
-  if (!id) {
-    return NextResponse.json({ error: 'ID anggota wajib disertakan.' }, { status: 400 });
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get('id')?.trim() || '';
+    if (!id || !UUID_REGEX.test(id)) {
+      return jsonNoStore({ error: 'ID anggota tidak valid.' }, 400);
+    }
+
+    const db5 = createKoperasiSupabaseAdminClient();
+    const { data: existing, error: findErr } = await db5
+      .from('koperasi_members')
+      .select('id, user_id, full_name')
+      .eq('id', id)
+      .is('deleted_at', null)
+      .maybeSingle();
+
+    if (findErr) {
+      return jsonNoStore({ error: 'Gagal memeriksa data anggota.' }, 500);
+    }
+    if (!existing) {
+      return jsonNoStore({ error: 'Anggota tidak ditemukan.' }, 404);
+    }
+    if (existing.user_id === session.userId) {
+      return jsonNoStore(
+        { error: 'Anda tidak dapat menghapus keanggotaan diri sendiri.' },
+        400
+      );
+    }
+
+    // Soft-delete HANYA di DB-5 Koperasi (akun utama DB-1 tetap aman)
+    const { error } = await db5
+      .from('koperasi_members')
+      .update({
+        status: 'Nonaktif',
+        deleted_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', existing.id);
+
+    if (error) {
+      return jsonNoStore({ error: 'Gagal menghapus keanggotaan Koperasi.' }, 500);
+    }
+
+    await db5.from('koperasi_activity_logs').insert({
+      actor_user_id: session.userId,
+      actor_name: session.fullName,
+      action: 'HAPUS_ANGGOTA_KOPERASI',
+      target_type: 'MEMBER',
+      target_id: existing.id,
+      payload: { fullName: existing.full_name, note: 'Soft-delete DB-5 saja; akun DB-1 tidak dihapus' },
+    });
+
+    return jsonNoStore({
+      ok: true,
+      message: `Keanggotaan Koperasi ${existing.full_name} berhasil dicabut (akun SIMMS utama tetap aman).`,
+    });
+  } catch {
+    return jsonNoStore({ error: 'Terjadi kesalahan saat mencabut keanggotaan.' }, 500);
   }
-
-  const db5 = createKoperasiSupabaseAdminClient();
-  const { data: existing } = await db5
-    .from('koperasi_members')
-    .select('id, user_id, full_name')
-    .eq('id', id)
-    .is('deleted_at', null)
-    .maybeSingle();
-
-  if (!existing) {
-    return NextResponse.json({ error: 'Anggota tidak ditemukan.' }, { status: 404 });
-  }
-  if (existing.user_id === session.userId) {
-    return NextResponse.json({ error: 'Anda tidak dapat menghapus keanggotaan diri sendiri.' }, { status: 400 });
-  }
-
-  // Soft-delete HANYA di DB-5 Koperasi (akun utama DB-1 tetap aman)
-  const { error } = await db5
-    .from('koperasi_members')
-    .update({
-      status: 'Nonaktif',
-      deleted_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', existing.id);
-
-  if (error) {
-    return NextResponse.json({ error: 'Gagal menghapus keanggotaan Koperasi.' }, { status: 500 });
-  }
-
-  await db5.from('koperasi_activity_logs').insert({
-    actor_user_id: session.userId,
-    actor_name: session.fullName,
-    action: 'HAPUS_ANGGOTA_KOPERASI',
-    target_type: 'MEMBER',
-    target_id: existing.id,
-    payload: { fullName: existing.full_name, note: 'Soft-delete DB-5 saja; akun DB-1 tidak dihapus' },
-  });
-
-  return NextResponse.json({
-    ok: true,
-    message: `Keanggotaan Koperasi ${existing.full_name} berhasil dicabut (akun SIMMS utama tetap aman).`,
-  });
 }

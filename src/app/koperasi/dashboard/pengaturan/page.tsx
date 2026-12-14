@@ -7,10 +7,10 @@ import {
 import { AdminSettingsSection } from '@/components/koperasi/AdminSettingsSection';
 
 export default function KoperasiPengaturanPage() {
-  const { showToast } = useKoperasiDashboard();
+  const { hasPerm, showToast } = useKoperasiDashboard();
   return (
     <KoperasiPermissionGate permission="kelola_pengaturan">
-      <AdminSettingsSection onToast={showToast} />
+      <AdminSettingsSection canBackup={hasPerm('backup_data')} onToast={showToast} />
     </KoperasiPermissionGate>
   );
 }

@@ -41,6 +41,9 @@ export function addItemToKoperasiCart(
   product: { id: string; name: string; price: number; stock: number; image_url?: string }
 ): { ok: boolean; items: KoperasiCartItem[]; message: string } {
   const current = loadKoperasiCart(userId);
+  if (!Number.isFinite(product.stock) || product.stock <= 0) {
+    return { ok: false, items: current, message: 'Stok produk sedang habis.' };
+  }
   const existingIdx = current.findIndex((i) => i.productId === product.id);
   if (existingIdx >= 0) {
     const item = current[existingIdx];

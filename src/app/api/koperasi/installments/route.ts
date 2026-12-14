@@ -23,66 +23,92 @@ const ApplyInstallmentSchema = z.object({
   notes: z.string().trim().max(500).optional().default(''),
 });
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const VALID_PAYMENT_METHODS = new Set<KoperasiPaymentMethod>([
+  'TUNAI',
+  'QRIS',
+  'TRANSFER_BANK',
+  'SALDO_SUKARELA',
+]);
+
+function jsonNoStore(body: unknown, init?: { status?: number }) {
+  const res = NextResponse.json(body, init);
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
+
+function getTodayWibDate(): string {
+  return new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 export async function GET(request: Request) {
-  const { session, errorResponse } = await requireKoperasiApiSession();
-  if (errorResponse) return errorResponse;
-
-  const { searchParams } = new URL(request.url);
-  const id = searchParams.get('id')?.trim();
-  const scope = searchParams.get('scope')?.trim();
-  const pendingVerifications = searchParams.get('pendingVerifications') === 'true';
-
-  const db5 = createKoperasiSupabaseAdminClient();
-
-  // Daftar antrean verifikasi angsuran (untuk halaman Verifikasi Pembayaran Admin/Bendahara)
-  if (pendingVerifications) {
-    if (!session.permissions.includes('approve_cicilan')) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+  try {
+    const { session, errorResponse } = await requireKoperasiApiSession();
+    if (errorResponse) {
+      errorResponse.headers.set('Cache-Control', 'no-store, private');
+      return errorResponse;
     }
-    const { data: scheds } = await db5
-      .from('koperasi_installment_schedules')
-      .select('*')
-      .eq('status', 'Menunggu Verifikasi')
-      .order('updated_at', { ascending: false });
 
-    const instIds = Array.from(new Set((scheds || []).map((s) => String(s.installment_id))));
-    const { data: insts } =
-      instIds.length > 0
-        ? await db5.from('koperasi_installments').select('*').in('id', instIds)
-        : { data: [] };
-    const memIds = Array.from(new Set((insts || []).map((i) => String(i.member_id))));
-    const { data: mems } =
-      memIds.length > 0
-        ? await db5.from('koperasi_members').select('id, full_name, member_code').in('id', memIds)
-        : { data: [] };
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get('id')?.trim();
+    const scope = searchParams.get('scope')?.trim();
+    const pendingVerifications = searchParams.get('pendingVerifications') === 'true';
 
-    const instMap = new Map((insts || []).map((i) => [String(i.id), i]));
-    const memMap = new Map((mems || []).map((m) => [String(m.id), m]));
+    const db5 = createKoperasiSupabaseAdminClient();
 
-    const items = (scheds || []).map((s) => {
-      const inst = instMap.get(String(s.installment_id));
-      const mem = inst ? memMap.get(String(inst.member_id)) : null;
-      return {
-        ...s,
-        installment_code: inst?.installment_code || '-',
-        product_name: inst?.product_name_snapshot || '-',
-        member_name: mem?.full_name || '-',
-        member_code: mem?.member_code || '-',
-        payment_proof_url: s.payment_proof_key ? toKoperasiMediaProxyUrl(String(s.payment_proof_key)) : null,
-      };
-    });
+    // Daftar antrean verifikasi angsuran (untuk halaman Verifikasi Pembayaran Admin/Bendahara)
+    if (pendingVerifications) {
+      if (!session.permissions.includes('approve_cicilan')) {
+        return jsonNoStore({ error: 'Akses ditolak.' }, { status: 403 });
+      }
+      const { data: scheds } = await db5
+        .from('koperasi_installment_schedules')
+        .select('*')
+        .eq('status', 'Menunggu Verifikasi')
+        .order('updated_at', { ascending: false });
 
-    return NextResponse.json({ pendingSchedules: items });
-  }
+      const instIds = Array.from(new Set((scheds || []).map((s) => String(s.installment_id))));
+      const { data: insts } =
+        instIds.length > 0
+          ? await db5.from('koperasi_installments').select('*').in('id', instIds)
+          : { data: [] };
+      const memIds = Array.from(new Set((insts || []).map((i) => String(i.member_id))));
+      const { data: mems } =
+        memIds.length > 0
+          ? await db5.from('koperasi_members').select('id, full_name, member_code').in('id', memIds)
+          : { data: [] };
+
+      const instMap = new Map((insts || []).map((i) => [String(i.id), i]));
+      const memMap = new Map((mems || []).map((m) => [String(m.id), m]));
+
+      const items = (scheds || []).map((s) => {
+        const inst = instMap.get(String(s.installment_id));
+        const mem = inst ? memMap.get(String(inst.member_id)) : null;
+        return {
+          ...s,
+          installment_code: inst?.installment_code || '-',
+          product_name: inst?.product_name_snapshot || '-',
+          member_name: mem?.full_name || '-',
+          member_code: mem?.member_code || '-',
+          payment_proof_url: s.payment_proof_key ? toKoperasiMediaProxyUrl(String(s.payment_proof_key)) : null,
+        };
+      });
+
+      return jsonNoStore({ pendingSchedules: items });
+    }
 
   // Detail jadwal angsuran 1 cicilan
   if (id) {
+    if (!UUID_REGEX.test(id)) {
+      return jsonNoStore({ error: 'ID cicilan tidak valid.' }, { status: 400 });
+    }
     const { data: inst } = await db5.from('koperasi_installments').select('*').eq('id', id).maybeSingle();
     if (!inst) {
-      return NextResponse.json({ error: 'Data cicilan tidak ditemukan.' }, { status: 404 });
+      return jsonNoStore({ error: 'Data cicilan tidak ditemukan.' }, { status: 404 });
     }
     if (!session.permissions.includes('approve_cicilan') && String(inst.member_id) !== session.memberId) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+      return jsonNoStore({ error: 'Akses ditolak.' }, { status: 403 });
     }
     const { data: schedules } = await db5
       .from('koperasi_installment_schedules')
@@ -90,7 +116,7 @@ export async function GET(request: Request) {
       .eq('installment_id', inst.id)
       .order('installment_number', { ascending: true });
 
-    return NextResponse.json({
+    return jsonNoStore({
       installment: {
         ...inst,
         agreement_pdf_url: inst.agreement_pdf_key ? toKoperasiMediaProxyUrl(String(inst.agreement_pdf_key)) : null,
@@ -116,7 +142,7 @@ export async function GET(request: Request) {
       : { data: [] };
   const memMap = new Map((mems || []).map((m) => [String(m.id), m]));
 
-  return NextResponse.json({
+  return jsonNoStore({
     installments: (rows || []).map((r) => {
       const m = memMap.get(String(r.member_id));
       return {
@@ -127,6 +153,9 @@ export async function GET(request: Request) {
       };
     }),
   });
+  } catch {
+    return jsonNoStore({ error: 'Terjadi kesalahan saat memuat data cicilan.' }, { status: 500 });
+  }
 }
 
 export async function POST(request: Request) {
@@ -208,46 +237,83 @@ async function checkAndCompleteInstallment(db5: ReturnType<typeof createKoperasi
 }
 
 export async function PATCH(request: Request) {
-  const { session, errorResponse } = await requireKoperasiApiSession();
-  if (errorResponse) return errorResponse;
-
-  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  const action = String(body?.action || '');
-  const db5 = createKoperasiSupabaseAdminClient();
-  const config = await getKoperasiConfig();
-  const nowIso = new Date().toISOString();
-
-  // 1. APPROVE / REJECT pengajuan cicilan (Admin/Bendahara)
-  if (action === 'APPROVE' || action === 'REJECT_APPLICATION') {
-    if (!session.permissions.includes('approve_cicilan')) {
-      return NextResponse.json({ error: 'Izin approve_cicilan diperlukan.' }, { status: 403 });
-    }
-    const instId = String(body?.id || '');
-    const adminNotes = String(body?.adminNotes || '').trim();
-    const { data: inst } = await db5.from('koperasi_installments').select('*').eq('id', instId).maybeSingle();
-    if (!inst || inst.status !== 'Pending') {
-      return NextResponse.json({ error: 'Pengajuan cicilan tidak ditemukan atau tidak berstatus Pending.' }, { status: 400 });
+  try {
+    const { session, errorResponse } = await requireKoperasiApiSession();
+    if (errorResponse) {
+      errorResponse.headers.set('Cache-Control', 'no-store, private');
+      return errorResponse;
     }
 
-    if (action === 'REJECT_APPLICATION') {
-      await db5
-        .from('koperasi_installments')
-        .update({ status: 'Ditolak', admin_notes: adminNotes, updated_at: nowIso })
-        .eq('id', inst.id);
-      await db5.from('koperasi_notifications').insert({
-        member_id: inst.member_id,
-        title: 'Pengajuan Cicilan Ditolak',
-        message: `Pengajuan ${inst.installment_code} ditolak. ${adminNotes}`,
-        type: 'warning',
-      });
-      return NextResponse.json({ ok: true, message: 'Pengajuan cicilan ditolak.' });
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== 'object') {
+      return jsonNoStore({ error: 'Payload permintaan tidak valid.' }, { status: 400 });
+    }
+    const action = String(body.action || '');
+    const db5 = createKoperasiSupabaseAdminClient();
+    const config = await getKoperasiConfig();
+    const nowIso = new Date().toISOString();
+
+    // 1. APPROVE / REJECT pengajuan cicilan (Admin/Bendahara)
+    if (action === 'APPROVE' || action === 'REJECT_APPLICATION') {
+      if (!session.permissions.includes('approve_cicilan')) {
+        return jsonNoStore({ error: 'Izin approve_cicilan diperlukan.' }, { status: 403 });
+      }
+      const instId = String(body.id || '').trim();
+      if (!UUID_REGEX.test(instId)) {
+        return jsonNoStore({ error: 'ID cicilan tidak valid.' }, { status: 400 });
+      }
+      const adminNotes = String(body.adminNotes || '').trim().slice(0, 500);
+      const { data: inst } = await db5.from('koperasi_installments').select('*').eq('id', instId).maybeSingle();
+      if (!inst || inst.status !== 'Pending') {
+        return jsonNoStore({ error: 'Pengajuan cicilan tidak ditemukan atau tidak berstatus Pending.' }, { status: 400 });
+      }
+
+      if (action === 'REJECT_APPLICATION') {
+        await db5
+          .from('koperasi_installments')
+          .update({ status: 'Ditolak', admin_notes: adminNotes, updated_at: nowIso })
+          .eq('id', inst.id)
+          .eq('status', 'Pending');
+        await db5.from('koperasi_notifications').insert({
+          member_id: inst.member_id,
+          title: 'Pengajuan Cicilan Ditolak',
+          message: `Pengajuan ${inst.installment_code} ditolak. ${adminNotes}`,
+          type: 'warning',
+        });
+        return jsonNoStore({ ok: true, message: 'Pengajuan cicilan ditolak.' });
+      }
+
+    // Kunci transisi status secara atomik sebelum memotong stok & membuat jadwal angsuran
+    const { data: lockedInst } = await db5
+      .from('koperasi_installments')
+      .update({
+        status: 'Berjalan',
+        admin_notes: adminNotes,
+        approved_by: session.userId,
+        approved_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('id', inst.id)
+      .eq('status', 'Pending')
+      .select('id')
+      .maybeSingle();
+
+    if (!lockedInst) {
+      return jsonNoStore(
+        { error: 'Pengajuan cicilan ini sudah diproses oleh permintaan lain.' },
+        { status: 409 }
+      );
     }
 
     // Potong stok 1 unit produk
     if (inst.product_id) {
       const { data: prod } = await db5.from('koperasi_products').select('id, stock').eq('id', inst.product_id).maybeSingle();
       if (!prod || Number(prod.stock) <= 0) {
-        return NextResponse.json({ error: 'Stok produk habis; tidak dapat menyetujui cicilan.' }, { status: 400 });
+        await db5
+          .from('koperasi_installments')
+          .update({ status: 'Pending', approved_by: null, approved_at: null, updated_at: nowIso })
+          .eq('id', inst.id);
+        return jsonNoStore({ error: 'Stok produk habis; tidak dapat menyetujui cicilan.' }, { status: 400 });
       }
       const prev = Number(prod.stock);
       await db5.from('koperasi_products').update({ stock: prev - 1, updated_at: nowIso }).eq('id', prod.id);
@@ -279,16 +345,6 @@ export async function PATCH(request: Request) {
       });
     }
     await db5.from('koperasi_installment_schedules').insert(schedules);
-    await db5
-      .from('koperasi_installments')
-      .update({
-        status: 'Berjalan',
-        admin_notes: adminNotes,
-        approved_by: session.userId,
-        approved_at: nowIso,
-        updated_at: nowIso,
-      })
-      .eq('id', inst.id);
 
     await db5.from('koperasi_notifications').insert({
       member_id: inst.member_id,
@@ -297,37 +353,53 @@ export async function PATCH(request: Request) {
       type: 'success',
     });
 
-    return NextResponse.json({ ok: true, message: `Cicilan ${inst.installment_code} disetujui & jadwal angsuran dibuat.` });
+    return jsonNoStore({ ok: true, message: `Cicilan ${inst.installment_code} disetujui & jadwal angsuran dibuat.` });
   }
 
   // 2. CANCEL cicilan (Anggota saat Pending atau Staff)
   if (action === 'CANCEL') {
-    const instId = String(body?.id || '');
-    const reason = String(body?.reason || '').trim();
+    const instId = String(body.id || '').trim();
+    const reason = String(body.reason || '').trim();
+    if (!UUID_REGEX.test(instId)) {
+      return jsonNoStore({ error: 'ID cicilan tidak valid.' }, { status: 400 });
+    }
     if (reason.length < 5) {
-      return NextResponse.json({ error: 'Alasan pembatalan minimal 5 karakter.' }, { status: 400 });
+      return jsonNoStore({ error: 'Alasan pembatalan minimal 5 karakter.' }, { status: 400 });
     }
     const { data: inst } = await db5.from('koperasi_installments').select('*').eq('id', instId).maybeSingle();
-    if (!inst) return NextResponse.json({ error: 'Cicilan tidak ditemukan.' }, { status: 404 });
+    if (!inst) return jsonNoStore({ error: 'Cicilan tidak ditemukan.' }, { status: 404 });
+    if (inst.status === 'Lunas' || inst.status === 'Dibatalkan' || inst.status === 'Ditolak') {
+      return jsonNoStore(
+        { error: `Cicilan berstatus ${inst.status} tidak dapat dibatalkan.` },
+        { status: 400 }
+      );
+    }
 
     const isOwner = String(inst.member_id) === session.memberId;
     const isStaff = session.permissions.includes('approve_cicilan');
     if (!isStaff && (!isOwner || inst.status !== 'Pending')) {
-      return NextResponse.json({ error: 'Anda hanya dapat membatalkan cicilan yang masih Pending.' }, { status: 403 });
+      return jsonNoStore({ error: 'Anda hanya dapat membatalkan cicilan yang masih Pending.' }, { status: 403 });
     }
 
     await db5
       .from('koperasi_installments')
-      .update({ status: 'Dibatalkan', cancel_reason: reason, updated_at: nowIso })
+      .update({ status: 'Dibatalkan', cancel_reason: reason.slice(0, 500), updated_at: nowIso })
       .eq('id', inst.id);
 
-    return NextResponse.json({ ok: true, message: `Cicilan ${inst.installment_code} dibatalkan.` });
+    return jsonNoStore({ ok: true, message: `Cicilan ${inst.installment_code} dibatalkan.` });
   }
 
   // 3. PAY_SCHEDULE (Anggota bayar angsuran dengan 4 metode pembayaran)
   if (action === 'PAY_SCHEDULE') {
-    const scheduleId = String(body?.scheduleId || '');
-    const paymentMethod = String(body?.paymentMethod || 'TUNAI') as KoperasiPaymentMethod;
+    const scheduleId = String(body.scheduleId || '').trim();
+    if (!UUID_REGEX.test(scheduleId)) {
+      return jsonNoStore({ error: 'ID jadwal angsuran tidak valid.' }, { status: 400 });
+    }
+    const rawMethod = String(body?.paymentMethod || 'TUNAI') as KoperasiPaymentMethod;
+    if (!VALID_PAYMENT_METHODS.has(rawMethod)) {
+      return jsonNoStore({ error: 'Metode pembayaran tidak valid.' }, { status: 400 });
+    }
+    const paymentMethod = rawMethod;
     const paymentProofKey = body?.paymentProofKey ? String(body.paymentProofKey) : null;
 
     const { data: sched } = await db5
@@ -407,10 +479,10 @@ export async function PATCH(request: Request) {
       if (!payRes.ok) return NextResponse.json({ error: payRes.error }, { status: 400 });
     }
 
-    const isOnTime = new Date().toISOString().slice(0, 10) <= String(sched.due_date);
+    const isOnTime = getTodayWibDate() <= String(sched.due_date);
     const nextStatus = bd.autoComplete ? 'Lunas' : 'Menunggu Verifikasi';
 
-    await db5
+    const { data: updatedSched } = await db5
       .from('koperasi_installment_schedules')
       .update({
         net_bill_amount: bd.netBillAmount,
@@ -428,7 +500,14 @@ export async function PATCH(request: Request) {
         on_time_point_awarded: bd.autoComplete && isOnTime,
         updated_at: nowIso,
       })
-      .eq('id', sched.id);
+      .eq('id', sched.id)
+      .in('status', ['Belum Lunas', 'Terlambat'])
+      .select('id')
+      .maybeSingle();
+
+    if (!updatedSched) {
+      return jsonNoStore({ error: 'Jadwal angsuran sudah dibayar atau sedang diverifikasi.' }, { status: 409 });
+    }
 
     let earned = 0;
     if (bd.autoComplete) {
@@ -457,23 +536,26 @@ export async function PATCH(request: Request) {
   // 4. VERIFY_SCHEDULE (Admin/Bendahara: Setujui → Lunas + Poin Tepat Waktu; Tolak → Cascade Revert!)
   if (action === 'VERIFY_SCHEDULE' || action === 'ADMIN_DIRECT_PAY') {
     if (!session.permissions.includes('approve_cicilan')) {
-      return NextResponse.json({ error: 'Izin approve_cicilan diperlukan.' }, { status: 403 });
+      return jsonNoStore({ error: 'Izin approve_cicilan diperlukan.' }, { status: 403 });
     }
-    const scheduleId = String(body?.scheduleId || '');
-    const approve = action === 'ADMIN_DIRECT_PAY' ? true : Boolean(body?.approve);
-    const reason = String(body?.reason || '').trim();
+    const scheduleId = String(body.scheduleId || '').trim();
+    if (!UUID_REGEX.test(scheduleId)) {
+      return jsonNoStore({ error: 'ID jadwal angsuran tidak valid.' }, { status: 400 });
+    }
+    const approve = action === 'ADMIN_DIRECT_PAY' ? true : Boolean(body.approve);
+    const reason = String(body.reason || '').trim();
 
     const { data: sched } = await db5
       .from('koperasi_installment_schedules')
       .select('*')
       .eq('id', scheduleId)
       .maybeSingle();
-    if (!sched) return NextResponse.json({ error: 'Jadwal angsuran tidak ditemukan.' }, { status: 404 });
+    if (!sched) return jsonNoStore({ error: 'Jadwal angsuran tidak ditemukan.' }, { status: 404 });
     if (sched.status === 'Lunas') {
-      return NextResponse.json({ error: 'Angsuran ini sudah berstatus Lunas.' }, { status: 400 });
+      return jsonNoStore({ error: 'Angsuran ini sudah berstatus Lunas.' }, { status: 400 });
     }
     if (action === 'VERIFY_SCHEDULE' && sched.status !== 'Menunggu Verifikasi') {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: 'Angsuran ini tidak sedang dalam status Menunggu Verifikasi.' },
         { status: 400 }
       );
@@ -483,11 +565,14 @@ export async function PATCH(request: Request) {
       .from('koperasi_installments')
       .select('*')
       .eq('id', sched.installment_id)
-      .single();
+      .maybeSingle();
+    if (!inst) {
+      return jsonNoStore({ error: 'Data induk cicilan tidak ditemukan.' }, { status: 404 });
+    }
 
     if (approve) {
-      const isOnTime = new Date().toISOString().slice(0, 10) <= String(sched.due_date);
-      await db5
+      const isOnTime = getTodayWibDate() <= String(sched.due_date);
+      const { data: lockedSched } = await db5
         .from('koperasi_installment_schedules')
         .update({
           status: 'Lunas',
@@ -497,7 +582,14 @@ export async function PATCH(request: Request) {
           on_time_point_awarded: isOnTime,
           updated_at: nowIso,
         })
-        .eq('id', sched.id);
+        .eq('id', sched.id)
+        .neq('status', 'Lunas')
+        .select('id')
+        .maybeSingle();
+
+      if (!lockedSched) {
+        return jsonNoStore({ error: 'Angsuran ini sudah diproses menjadi Lunas oleh permintaan lain.' }, { status: 409 });
+      }
 
       // Perbaikan audit #5: pemberian poin ketepatan waktu juga aktif pada verifikasiPembayaranAngsuran!
       let earned = 0;
@@ -513,7 +605,7 @@ export async function PATCH(request: Request) {
       }
 
       await checkAndCompleteInstallment(db5, inst.id);
-      return NextResponse.json({
+      return jsonNoStore({
         ok: true,
         message: `Angsuran ke-${sched.installment_number} diverifikasi Lunas${earned > 0 ? ` (+${earned} poin tepat waktu)` : ''}.`,
       });
@@ -521,14 +613,14 @@ export async function PATCH(request: Request) {
 
     // Tolak angsuran (wajib alasan ≥ 10 karakter) + Cascade Revert angsuran berikutnya yang Menunggu Verifikasi
     if (reason.length < 10) {
-      return NextResponse.json({ error: 'Alasan penolakan angsuran minimal 10 karakter.' }, { status: 400 });
+      return jsonNoStore({ error: 'Alasan penolakan angsuran minimal 10 karakter.' }, { status: 400 });
     }
 
     await db5
       .from('koperasi_installment_schedules')
       .update({
         status: 'Belum Lunas',
-        reject_reason: reason,
+        reject_reason: reason.slice(0, 500),
         payment_proof_key: null,
         updated_at: nowIso,
       })
@@ -547,7 +639,7 @@ export async function PATCH(request: Request) {
       .gt('installment_number', sched.installment_number)
       .eq('status', 'Menunggu Verifikasi');
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       message: `Angsuran ke-${sched.installment_number} ditolak dan antrean bulan berikutnya telah di-cascade revert.`,
     });
@@ -556,23 +648,30 @@ export async function PATCH(request: Request) {
   // 5. GENERATE_AGREEMENT (Generate PDF Surat Perjanjian Cicilan → R2 Koperasi)
   if (action === 'GENERATE_AGREEMENT') {
     if (!session.permissions.includes('approve_cicilan')) {
-      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+      return jsonNoStore({ error: 'Akses ditolak.' }, { status: 403 });
     }
     if (!isKoperasiR2Configured()) {
-      return NextResponse.json({ error: 'R2 Koperasi belum dikonfigurasi.' }, { status: 503 });
+      return jsonNoStore({ error: 'R2 Koperasi belum dikonfigurasi.' }, { status: 503 });
     }
-    const instId = String(body?.id || '');
+    const instId = String(body.id || '').trim();
+    if (!UUID_REGEX.test(instId)) {
+      return jsonNoStore({ error: 'ID cicilan tidak valid.' }, { status: 400 });
+    }
     const { data: inst } = await db5.from('koperasi_installments').select('*').eq('id', instId).maybeSingle();
-    if (!inst) return NextResponse.json({ error: 'Cicilan tidak ditemukan.' }, { status: 404 });
+    if (!inst) return jsonNoStore({ error: 'Cicilan tidak ditemukan.' }, { status: 404 });
 
     const [{ data: member }, { data: schedules }] = await Promise.all([
-      db5.from('koperasi_members').select('*').eq('id', inst.member_id).single(),
+      db5.from('koperasi_members').select('*').eq('id', inst.member_id).maybeSingle(),
       db5
         .from('koperasi_installment_schedules')
         .select('installment_number, due_date, base_amount')
         .eq('installment_id', inst.id)
         .order('installment_number', { ascending: true }),
     ]);
+
+    if (!member) {
+      return jsonNoStore({ error: 'Data anggota pemohon tidak ditemukan.' }, { status: 404 });
+    }
 
     const pdfBuf = buildInstallmentAgreementPdfBuffer({
       namaKoperasi: config.nama_koperasi,
@@ -607,12 +706,15 @@ export async function PATCH(request: Request) {
       .update({ agreement_pdf_key: uploaded.objectKey, updated_at: nowIso })
       .eq('id', inst.id);
 
-    return NextResponse.json({
+    return jsonNoStore({
       ok: true,
       agreementUrl: uploaded.proxyUrl,
       message: 'PDF Surat Perjanjian Cicilan berhasil dibuat dan disimpan ke R2 Koperasi.',
     });
   }
 
-  return NextResponse.json({ error: 'Aksi tidak dikenali.' }, { status: 400 });
+  return jsonNoStore({ error: 'Aksi tidak dikenali.' }, { status: 400 });
+  } catch {
+    return jsonNoStore({ error: 'Terjadi kesalahan saat memproses aksi cicilan.' }, { status: 500 });
+  }
 }

@@ -1744,6 +1744,7 @@ export const PAGE_TITLES: Record<string, string> = {
   '/portal/akun/notifikasi': 'Pusat Notifikasi & Preferensi',
   '/portal/notifikasi/kelola': 'Broadcast, Antrean & Analitik Web Push',
   '/portal/akun/manajemen-pengguna': 'Manajemen Pengguna & Persetujuan Akun',
+  '/portal/koperasi-akses': 'Kontrol Akses Modul Koperasi',
   '/portal/akun/monitoring-pwa': 'Monitoring Instalasi PWA',
   '/portal/akun/kata-sandi': 'Ganti Kata Sandi',
   '/portal/akun/mfa': 'Manajemen MFA',

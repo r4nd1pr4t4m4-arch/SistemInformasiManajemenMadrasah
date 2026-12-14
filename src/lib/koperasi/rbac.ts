@@ -1,4 +1,3 @@
-import type { AppRole } from '@/types/database';
 import type {
   KoperasiAccessOverride,
   KoperasiGlobalRolePolicies,
@@ -69,8 +68,6 @@ export const DEFAULT_GLOBAL_ROLE_POLICIES: KoperasiGlobalRolePolicies = {
   ALUMNI: false,
   UMUM: true,
 };
-
-export const PORTAL_KOPERASI_MANAGER_ROLES: readonly AppRole[] = ['SUPERADMIN', 'OPERATOR'];
 
 export function mapSimmsRoleToPolicyGroup(simmsRole: string): KoperasiSimmsRoleGroup {
   const role = String(simmsRole || 'UMUM').toUpperCase();

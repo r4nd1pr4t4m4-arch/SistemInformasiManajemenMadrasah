@@ -5,6 +5,12 @@ import { getKoperasiConfig } from '@/lib/koperasi/config';
 import { getCurrentKoperasiSession } from '@/lib/koperasi/session';
 import { toKoperasiMediaProxyUrl } from '@/lib/storage/koperasi-r2';
 
+function jsonNoStore(body: unknown, init?: { status?: number }) {
+  const res = NextResponse.json(body, init);
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const isApi = searchParams.get('api') === 'true';
@@ -82,7 +88,7 @@ export async function GET(request: Request) {
   };
 
   if (!isKoperasiSupabaseConfigured()) {
-    return NextResponse.json({
+    return jsonNoStore({
       db5Configured: false,
       config: publicConfig,
       sessionUser: session ? { userId: session.userId, fullName: session.fullName, isStaff: session.isStaff } : null,
@@ -166,8 +172,9 @@ export async function GET(request: Request) {
       updated_at: String(p.updated_at),
     }));
 
-    return NextResponse.json({
+    return jsonNoStore({
       db5Configured: true,
+      dbError: false,
       config: publicConfig,
       sessionUser: session ? { userId: session.userId, fullName: session.fullName, isStaff: session.isStaff } : null,
       stats: {
@@ -184,8 +191,9 @@ export async function GET(request: Request) {
     });
   } catch (err) {
     console.error('[koperasi/public] error:', err);
-    return NextResponse.json({
+    return jsonNoStore({
       db5Configured: true,
+      dbError: true,
       config: publicConfig,
       sessionUser: session ? { userId: session.userId, fullName: session.fullName, isStaff: session.isStaff } : null,
       stats: { totalAnggota: 0, totalProduk: 0, tahunBerdiri: config.tahun_berdiri },

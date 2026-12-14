@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
-import { createKoperasiSupabaseAdminClient, isKoperasiSupabaseConfigured } from '@/lib/supabase/koperasi-admin';
+import {
+  createKoperasiSupabaseAdminClient,
+  isKoperasiSupabaseConfigured,
+} from '@/lib/supabase/koperasi-admin';
 
 const RegisterSchema = z.object({
   email: z.string().trim().email('Email tidak valid.').max(160),
@@ -19,21 +22,27 @@ const RegisterSchema = z.object({
     .regex(/[^A-Za-z0-9]/, 'Kata sandi harus mengandung karakter khusus.'),
 });
 
+function jsonNoStore(body: unknown, init?: { status?: number }) {
+  const res = NextResponse.json(body, init);
+  res.headers.set('Cache-Control', 'no-store, private');
+  return res;
+}
+
 export async function POST(request: Request) {
   if (!isKoperasiSupabaseConfigured() || !isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Layanan pendaftaran belum dikonfigurasi.' }, { status: 503 });
+    return jsonNoStore({ error: 'Layanan pendaftaran belum dikonfigurasi.' }, { status: 503 });
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: 'Payload tidak valid.' }, { status: 400 });
+    return jsonNoStore({ error: 'Payload tidak valid.' }, { status: 400 });
   }
 
   const parsed = RegisterSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: parsed.error.issues[0]?.message || 'Data pendaftaran tidak valid.' },
       { status: 400 }
     );
@@ -56,7 +65,7 @@ export async function POST(request: Request) {
     !otpRow.verified_at ||
     Date.now() - new Date(otpRow.verified_at).getTime() > 30 * 60 * 1000
   ) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: 'Sesi verifikasi OTP tidak valid atau kedaluwarsa. Silakan verifikasi ulang email.' },
       { status: 400 }
     );
@@ -74,9 +83,18 @@ export async function POST(request: Request) {
   });
 
   if (authErr || !authCreated?.user) {
-    return NextResponse.json(
-      { error: authErr?.message || 'Gagal membuat akun. Email mungkin sudah terdaftar.' },
-      { status: 400 }
+    console.error('[koperasi/auth/register] createUser error:', authErr?.message);
+    const isDuplicate =
+      authErr?.message?.toLowerCase().includes('already') ||
+      authErr?.message?.toLowerCase().includes('registered') ||
+      authErr?.message?.toLowerCase().includes('exists');
+    return jsonNoStore(
+      {
+        error: isDuplicate
+          ? 'Email sudah terdaftar. Silakan langsung masuk melalui halaman login.'
+          : 'Gagal membuat akun pendaftaran. Silakan periksa data Anda dan coba lagi.',
+      },
+      { status: isDuplicate ? 409 : 400 }
     );
   }
 
@@ -97,7 +115,7 @@ export async function POST(request: Request) {
 
   if (profErr) {
     await db1.auth.admin.deleteUser(userId).catch(() => {});
-    return NextResponse.json({ error: 'Gagal menyimpan profil akun di database utama.' }, { status: 500 });
+    return jsonNoStore({ error: 'Gagal menyimpan profil akun di database utama.' }, { status: 500 });
   }
 
   // 3. Buat record keanggotaan Koperasi di DB-5 dengan status Pending (menunggu persetujuan Admin Koperasi)
@@ -117,14 +135,16 @@ export async function POST(request: Request) {
   });
 
   if (memberErr) {
+    // Rollback bersih DB-1 (profiles + auth user)
+    await db1.from('profiles').delete().eq('id', userId);
     await db1.auth.admin.deleteUser(userId).catch(() => {});
-    return NextResponse.json({ error: 'Gagal mendaftarkan keanggotaan Koperasi.' }, { status: 500 });
+    return jsonNoStore({ error: 'Gagal mendaftarkan keanggotaan Koperasi.' }, { status: 500 });
   }
 
   // Hapus OTP agar single-use
   await db5.from('koperasi_registration_otps').delete().eq('id', otpRow.id);
 
-  return NextResponse.json({
+  return jsonNoStore({
     ok: true,
     status: 'Pending',
     memberCode,
