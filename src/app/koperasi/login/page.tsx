@@ -1,8 +1,8 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import {
   AlertCircle,
   ArrowLeft,
@@ -91,10 +91,10 @@ async function parseJsonSafe<T = Record<string, unknown>>(res: Response): Promis
 }
 
 function KoperasiLoginContent() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const errCode = searchParams.get('err');
   const expiredFlag = searchParams.get('expired');
+  const loggedOutFlag = searchParams.get('logged_out');
   const nextPath = useMemo(() => resolveSafeNextPath(searchParams.get('next')), [searchParams]);
   const queryNotice = useMemo(
     () => resolveQueryNotice(errCode, expiredFlag),
@@ -105,59 +105,94 @@ function KoperasiLoginContent() {
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
   const [submitNotice, setSubmitNotice] = useState<FeedbackNotice>(null);
   const [branding, setBranding] = useState<KoperasiBranding>({
     nama_koperasi: 'Koperasi Madrasah',
     tagline:
-      'Masuk menggunakan akun SIMMS Anda untuk berbelanja, memantau simpanan sukarela, cicilan 0%, dan poin loyalitas.',
+      'Masuk menggunakan akun SiM-M Anda untuk berbelanja, memantau simpanan sukarela, cicilan 0%, dan poin loyalitas.',
     logo_url: '',
   });
   const [brokenLogo, setBrokenLogo] = useState(false);
 
   const submittingRef = useRef(false);
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  const resetLoginForm = useCallback(() => {
+    setEmail('');
+    setPassword('');
+    setShowPw(false);
+    setSubmitNotice(null);
+    formRef.current?.reset();
+  }, []);
+
+  // Reset form DOM saat halaman dimuat (termasuk setelah logout atau dipulihkan dari bfcache browser)
+  useEffect(() => {
+    formRef.current?.reset();
+
+    if (loggedOutFlag === '1' || loggedOutFlag === 'true') {
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('logged_out');
+        window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+      } catch {
+        // Abaikan jika replaceState gagal
+      }
+    }
+
+    const handlePageShow = () => {
+      resetLoginForm();
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [loggedOutFlag, resetLoginForm]);
 
   // Periksa sesi aktif Koperasi & muat branding lembaga
   useEffect(() => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      fetch('/api/koperasi/auth/me', { cache: 'no-store', signal: controller.signal })
-        .then((res) => (res.ok ? parseJsonSafe<MeResponse>(res) : null))
-        .then((payload) => {
-          if (controller.signal.aborted || !payload) return;
-          if (payload.authenticated) {
-            router.replace(nextPath);
-            return;
-          }
-          if (payload.branding) {
-            setBranding((prev) => ({
-              nama_koperasi: payload.branding?.nama_koperasi?.trim() || prev.nama_koperasi,
-              tagline: payload.branding?.tagline?.trim() || prev.tagline,
-              logo_url: payload.branding?.logo_url?.trim() || '',
-            }));
-          }
-        })
-        .catch(() => {
-          // Abaikan jika gagal memuat branding/session check
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) {
-            setCheckingSession(false);
-          }
-        });
-    }, 0);
+    let navigating = false;
+
+    fetch('/api/koperasi/auth/me', { cache: 'no-store', signal: controller.signal })
+      .then((res) => (res.ok ? parseJsonSafe<MeResponse>(res) : null))
+      .then((payload) => {
+        if (controller.signal.aborted || !payload) return;
+        if (payload.authenticated) {
+          navigating = true;
+          setRedirecting(true);
+          window.location.replace(nextPath);
+          return;
+        }
+        if (payload.branding) {
+          setBranding((prev) => ({
+            nama_koperasi: payload.branding?.nama_koperasi?.trim() || prev.nama_koperasi,
+            tagline: payload.branding?.tagline?.trim() || prev.tagline,
+            logo_url: payload.branding?.logo_url?.trim() || '',
+          }));
+        }
+      })
+      .catch(() => {
+        // Abaikan jika gagal memuat branding/session check
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && !navigating) {
+          setCheckingSession(false);
+        }
+      });
 
     return () => {
-      window.clearTimeout(timer);
       controller.abort();
     };
-  }, [router, nextPath]);
+  }, [nextPath]);
 
   const activeNotice = submitNotice ?? queryNotice;
+  const isBusy = loading || redirecting;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submittingRef.current) return;
+    if (submittingRef.current || redirecting) return;
 
     const normalizedEmail = email.trim().toLowerCase();
     if (!EMAIL_PATTERN.test(normalizedEmail)) {
@@ -173,6 +208,7 @@ function KoperasiLoginContent() {
     setLoading(true);
     setSubmitNotice(null);
 
+    let succeeded = false;
     try {
       const res = await fetch('/api/koperasi/auth/login', {
         method: 'POST',
@@ -189,16 +225,20 @@ function KoperasiLoginContent() {
         return;
       }
 
-      router.replace(nextPath);
-      router.refresh();
+      succeeded = true;
+      setRedirecting(true);
+      resetLoginForm();
+      window.location.replace(nextPath);
     } catch {
       setSubmitNotice({
         tone: 'error',
         message: 'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.',
       });
     } finally {
-      submittingRef.current = false;
-      setLoading(false);
+      if (!succeeded) {
+        submittingRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
@@ -229,7 +269,7 @@ function KoperasiLoginContent() {
           <ul className="mt-8 space-y-3 text-xs text-emerald-100">
             <li className="flex items-start gap-2.5">
               <ShieldCheck className="h-4 w-4 text-emerald-300 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>Terintegrasi aman dengan akun terpusat SIMMS</span>
+              <span>Terintegrasi aman dengan akun terpusat SiM-M</span>
             </li>
             <li className="flex items-start gap-2.5">
               <ShieldCheck className="h-4 w-4 text-emerald-300 shrink-0 mt-0.5" aria-hidden="true" />
@@ -256,7 +296,7 @@ function KoperasiLoginContent() {
             Masuk ke Koperasi
           </h2>
           <p className="mt-1 text-sm text-slate-500">
-            Gunakan email dan kata sandi akun SIMMS Anda.
+            Gunakan email dan kata sandi akun SiM-M Anda.
           </p>
 
           {checkingSession && (
@@ -288,7 +328,7 @@ function KoperasiLoginContent() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
+          <form ref={formRef} onSubmit={handleSubmit} autoComplete="off" noValidate className="mt-6 space-y-4">
             <div>
               <label
                 htmlFor="koperasi-login-email"
@@ -306,9 +346,9 @@ function KoperasiLoginContent() {
                   name="email"
                   type="email"
                   inputMode="email"
-                  autoComplete="email"
+                  autoComplete="off"
                   required
-                  disabled={loading}
+                  disabled={isBusy}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="nama@email.com"
@@ -341,9 +381,9 @@ function KoperasiLoginContent() {
                   id="koperasi-login-password"
                   name="password"
                   type={showPw ? 'text' : 'password'}
-                  autoComplete="current-password"
+                  autoComplete="new-password"
                   required
-                  disabled={loading}
+                  disabled={isBusy}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Masukkan kata sandi"
@@ -351,7 +391,7 @@ function KoperasiLoginContent() {
                 />
                 <button
                   type="button"
-                  disabled={loading}
+                  disabled={isBusy}
                   onClick={() => setShowPw((v) => !v)}
                   aria-label={showPw ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
                   aria-pressed={showPw}
@@ -368,11 +408,17 @@ function KoperasiLoginContent() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={isBusy}
               className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 transition"
             >
-              {loading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              <span>{loading ? 'Memverifikasi...' : 'Masuk ke Dashboard Koperasi'}</span>
+              {isBusy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              <span>
+                {redirecting
+                  ? 'Mengalihkan ke Dashboard...'
+                  : loading
+                    ? 'Memverifikasi...'
+                    : 'Masuk ke Dashboard Koperasi'}
+              </span>
             </button>
           </form>
 

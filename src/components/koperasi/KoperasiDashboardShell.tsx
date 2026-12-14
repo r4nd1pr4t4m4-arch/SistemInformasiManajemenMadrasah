@@ -367,16 +367,13 @@ export function KoperasiDashboardShell({
     };
   }, []);
 
-  const redirectToLogin = useCallback(
-    (expired = false) => {
-      if (redirectingRef.current) return;
-      redirectingRef.current = true;
-      setUser(null);
-      setOverview(null);
-      router.replace(expired ? '/koperasi/login?expired=1' : '/koperasi/login');
-    },
-    [router]
-  );
+  const redirectToLogin = useCallback((expired = false) => {
+    if (redirectingRef.current) return;
+    redirectingRef.current = true;
+    setUser(null);
+    setOverview(null);
+    window.location.replace(expired ? '/koperasi/login?expired=1' : '/koperasi/login?logged_out=1');
+  }, []);
 
   const refreshCartCountByUserId = useCallback((uid?: string) => {
     if (!uid) return;
@@ -593,13 +590,10 @@ export function KoperasiDashboardShell({
       logoutInFlightRef.current = true;
       setIsLoggingOut(true);
       try {
-        await fetch('/api/koperasi/auth/logout', { method: 'POST' });
+        await fetch('/api/koperasi/auth/logout', { method: 'POST', cache: 'no-store' });
       } catch {
         // Tetap arahkan ke login walaupun request jaringan gagal
       } finally {
-        setLogoutModalOpen(false);
-        setIsLoggingOut(false);
-        logoutInFlightRef.current = false;
         redirectToLogin(expired);
       }
     },
@@ -1579,7 +1573,7 @@ export function KoperasiDashboardShell({
                       }`}
                     >
                       <Home className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                      Website Utama SIMMS
+                      Website Utama SiM-M
                     </Link>
 
                     <div className={`my-1 border-t ${surfaceBorder}`} />
@@ -1630,7 +1624,7 @@ export function KoperasiDashboardShell({
                   Kartu Anggota
                 </Link>
                 <Link href="/" className="hover:text-emerald-600 transition">
-                  Beranda SIMMS
+                  Beranda SiM-M
                 </Link>
               </div>
             </div>

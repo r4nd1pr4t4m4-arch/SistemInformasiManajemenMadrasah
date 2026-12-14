@@ -516,7 +516,7 @@ export async function syncSimmsSavingsTransactionToKoperasi(params: {
       balance_after: Math.max(0, Math.round(params.newDb1Balance)),
       source: 'SIMMS_SYNC',
       external_ref: externalRef,
-      notes: `[Sinkron Tabungan SIMMS] ${params.notes || params.transactionType}`,
+      notes: `[Sinkron Tabungan SiM-M] ${params.notes || params.transactionType}`,
       actor_user_id: params.actorUserId || null,
     });
 
@@ -529,7 +529,7 @@ export async function syncSimmsSavingsTransactionToKoperasi(params: {
         rasioPoin: config.rasio_poin,
         sourceType: 'SIMPANAN',
         refId: externalRef,
-        notes: 'Setoran Tabungan SIMMS (Tersinkron)',
+        notes: 'Setoran Tabungan SiM-M (Tersinkron)',
       });
     }
   } catch (err) {

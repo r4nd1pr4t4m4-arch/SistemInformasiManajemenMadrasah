@@ -98,19 +98,30 @@ export async function fetchDb1ProfileSnapshot(userId: string): Promise<Db1UserPr
  */
 export async function syncKoperasiMemberFromDb1(
   userId: string,
-  options?: { createIfMissing?: boolean; initialStatus?: 'Aktif' | 'Pending' }
+  options?: {
+    createIfMissing?: boolean;
+    initialStatus?: 'Aktif' | 'Pending';
+    preloadedSnapshot?: Db1UserProfileSnapshot;
+    preloadedExisting?: KoperasiMemberRecord | null;
+  }
 ): Promise<KoperasiMemberRecord | null> {
   if (!isKoperasiSupabaseConfigured() || !isSupabaseAdminConfigured()) return null;
 
-  const snap = await fetchDb1ProfileSnapshot(userId);
+  const snap = options?.preloadedSnapshot ?? (await fetchDb1ProfileSnapshot(userId));
   if (!snap) return null;
 
   const db5 = createKoperasiSupabaseAdminClient();
-  const { data: existing } = await db5
-    .from('koperasi_members')
-    .select('*')
-    .eq('user_id', userId)
-    .maybeSingle();
+  let existing: KoperasiMemberRecord | null;
+  if (options && 'preloadedExisting' in options) {
+    existing = options.preloadedExisting ?? null;
+  } else {
+    const { data } = await db5
+      .from('koperasi_members')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+    existing = (data as KoperasiMemberRecord | null) ?? null;
+  }
 
   const isUmum = snap.primaryRole.toUpperCase() === 'UMUM';
   const now = new Date().toISOString();

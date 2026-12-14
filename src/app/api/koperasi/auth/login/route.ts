@@ -11,6 +11,7 @@ import { getKoperasiConfig } from '@/lib/koperasi/config';
 import { evaluateKoperasiLoginAccess } from '@/lib/koperasi/rbac';
 import { fetchDb1ProfileSnapshot, syncKoperasiMemberFromDb1 } from '@/lib/koperasi/profile-sync';
 import { setKoperasiSessionCookie } from '@/lib/koperasi/session';
+import type { KoperasiMemberRecord } from '@/lib/koperasi/types';
 import { isGmailSmtpConfigured, sendInstitutionalEmail } from '@/lib/email/mailer';
 
 const LoginSchema = z.object({
@@ -63,14 +64,16 @@ export async function POST(request: Request) {
   const password = parsed.data.password;
 
   const db5 = createKoperasiSupabaseAdminClient();
-  const config = await getKoperasiConfig();
 
-  // 1. Cek proteksi brute-force
-  const { data: attemptRow } = await db5
-    .from('koperasi_login_attempts')
-    .select('failed_count, locked_until')
-    .eq('email', email)
-    .maybeSingle();
+  // 1. Cek konfigurasi & proteksi brute-force secara paralel
+  const [config, { data: attemptRow }] = await Promise.all([
+    getKoperasiConfig(),
+    db5
+      .from('koperasi_login_attempts')
+      .select('failed_count, locked_until')
+      .eq('email', email)
+      .maybeSingle(),
+  ]);
 
   const lockExpiresAt = attemptRow?.locked_until ? new Date(attemptRow.locked_until).getTime() : 0;
   const nowMs = Date.now();
@@ -143,22 +146,21 @@ export async function POST(request: Request) {
     );
   }
 
-  // Reset counter gagal login
-  await db5.from('koperasi_login_attempts').delete().eq('email', email);
-
   try {
     const userId = authData.user.id;
-    const snap = await fetchDb1ProfileSnapshot(userId);
+
+    // Jalankan query profil DB-1, lookup anggota DB-5, dan reset counter gagal login secara paralel
+    const [snap, memberResult] = await Promise.all([
+      fetchDb1ProfileSnapshot(userId),
+      db5.from('koperasi_members').select('*').eq('user_id', userId).maybeSingle(),
+      attemptRow ? db5.from('koperasi_login_attempts').delete().eq('email', email) : Promise.resolve(),
+    ]);
+
     if (!snap) {
       return jsonNoStore({ error: 'Profil akun tidak ditemukan di database utama.' }, { status: 403 });
     }
 
-    // Cek record DB-5 existing
-    const { data: existingMember, error: memberErr } = await db5
-      .from('koperasi_members')
-      .select('id, access_override, staff_role, status, deleted_at')
-      .eq('user_id', userId)
-      .maybeSingle();
+    const { data: existingMember, error: memberErr } = memberResult;
 
     if (memberErr) {
       const resolved = resolveKoperasiDbError(memberErr, 'Gagal memeriksa data keanggotaan Koperasi.');
@@ -170,7 +172,7 @@ export async function POST(request: Request) {
       const pendingMsg =
         existingMember?.status === 'Pending' || snap.accountStatus === 'PENDING'
           ? 'Pendaftaran Anda masih menunggu persetujuan & aktivasi dari Admin Koperasi.'
-          : 'Akun SIMMS Anda sedang tidak aktif. Hubungi Administrator.';
+          : 'Akun SiM-M Anda sedang tidak aktif. Hubungi Administrator.';
       return jsonNoStore({ error: pendingMsg }, { status: 403 });
     }
 
@@ -195,8 +197,12 @@ export async function POST(request: Request) {
       );
     }
 
-    // Sinkronisasi profil DB-1 → DB-5 (auto-create record anggota jika baru pertama kali masuk)
-    const syncedMember = await syncKoperasiMemberFromDb1(userId, { createIfMissing: true });
+    // Sinkronisasi profil DB-1 → DB-5 (pakai snapshot & record existing yang sudah dimuat agar tanpa duplikasi query)
+    const syncedMember = await syncKoperasiMemberFromDb1(userId, {
+      createIfMissing: true,
+      preloadedSnapshot: snap,
+      preloadedExisting: (existingMember as KoperasiMemberRecord | null) ?? null,
+    });
     if (!syncedMember) {
       return jsonNoStore({ error: 'Gagal menyinkronkan profil anggota Koperasi.' }, { status: 500 });
     }

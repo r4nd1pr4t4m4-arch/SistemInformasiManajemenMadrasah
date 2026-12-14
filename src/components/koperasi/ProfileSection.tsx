@@ -419,7 +419,7 @@ export function ProfileSection({
             <h3 className="font-bold text-slate-900">Informasi Profil</h3>
             {!p.isUmum && (
               <p className="text-xs text-slate-500 mt-0.5">
-                Biodata &amp; foto profil tersinkron otomatis dari Portal Utama SIMMS.
+                Biodata &amp; foto profil tersinkron otomatis dari Portal Utama SiM-M.
               </p>
             )}
           </div>
@@ -429,7 +429,7 @@ export function ProfileSection({
               className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 shrink-0 transition"
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Ubah di Profil Portal SIMMS</span>
+              <span>Ubah di Profil Portal SiM-M</span>
             </a>
           )}
         </div>
@@ -566,7 +566,7 @@ export function ProfileSection({
         ) : (
           <p className="text-xs text-slate-500 flex items-center gap-1.5">
             <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Field dikunci karena tersinkron otomatis dari database utama SIMMS.</span>
+            <span>Field dikunci karena tersinkron otomatis dari database utama SiM-M.</span>
           </p>
         )}
       </form>

@@ -120,7 +120,7 @@ export async function PATCH(request: Request) {
     return jsonNoStore(
       {
         error:
-          'Profil Anda tersinkron otomatis dari Portal Utama SIMMS. Ubah biodata melalui Profil Portal SIMMS.',
+          'Profil Anda tersinkron otomatis dari Portal Utama SiM-M. Ubah biodata melalui Profil Portal SiM-M.',
       },
       { status: 403 }
     );
@@ -219,7 +219,7 @@ export async function POST(request: Request) {
   if (contentType.includes('multipart/form-data')) {
     if (!session.isUmum) {
       return jsonNoStore(
-        { error: 'Foto profil Anda mengikuti avatar Portal Utama SIMMS.' },
+        { error: 'Foto profil Anda mengikuti avatar Portal Utama SiM-M.' },
         { status: 403 }
       );
     }

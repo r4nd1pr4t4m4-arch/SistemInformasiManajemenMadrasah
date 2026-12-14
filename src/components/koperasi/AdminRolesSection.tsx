@@ -171,11 +171,11 @@ export function AdminRolesSection() {
         <div className="flex items-start gap-3">
           <Shield className="mt-0.5 h-5 w-5 shrink-0 text-indigo-700" />
           <div className="text-sm text-indigo-950">
-            <p className="font-bold">Pengelolaan Role &amp; Hak Akses Terpusat di Portal Utama SIMMS</p>
+            <p className="font-bold">Pengelolaan Role &amp; Hak Akses Terpusat di Portal Utama SiM-M</p>
             <p className="mt-0.5 text-xs text-indigo-800">
               Halaman ini bersifat <b>read-only</b>. Penambahan Staff Koperasi, perubahan role, dan
               override izin akun dilakukan melalui menu <b>Akses Modul Koperasi</b> di Portal Utama
-              SIMMS oleh Superadmin/Operator.
+              SiM-M oleh Superadmin/Operator.
             </p>
           </div>
         </div>

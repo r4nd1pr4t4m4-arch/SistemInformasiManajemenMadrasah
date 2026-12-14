@@ -658,7 +658,7 @@ export function AdminMembersSection({
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">Role SIMMS / Staf</dt>
+                  <dt className="text-slate-500">Role SiM-M / Staf</dt>
                   <dd className="font-semibold text-slate-800">
                     {detailMember.simms_primary_role || '-'}
                     {detailMember.staff_role ? ` • ${detailMember.staff_role}` : ''}
@@ -868,13 +868,13 @@ export function AdminMembersSection({
                 <p>
                   Aktifkan keanggotaan{' '}
                   <span className="font-bold text-slate-900">{confirmAction.member.full_name}</span>?
-                  Akun pengguna di DB Utama SIMMS juga akan otomatis diaktifkan dan menerima notifikasi.
+                  Akun pengguna di DB Utama SiM-M juga akan otomatis diaktifkan dan menerima notifikasi.
                 </p>
               ) : (
                 <p>
                   Cabut keanggotaan Koperasi milik{' '}
                   <span className="font-bold text-slate-900">{confirmAction.member.full_name}</span>?
-                  Aksi ini melakukan soft-delete di database Koperasi saja (akun utama SIMMS tetap aman
+                  Aksi ini melakukan soft-delete di database Koperasi saja (akun utama SiM-M tetap aman
                   dan tidak dihapus).
                 </p>
               )}

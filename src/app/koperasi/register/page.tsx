@@ -323,7 +323,7 @@ export default function KoperasiRegisterPage() {
             Daftar Anggota Masyarakat
           </h1>
           <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-            Khusus masyarakat umum. Siswa, Guru, dan Orang Tua/Wali cukup langsung masuk menggunakan akun SIMMS.
+            Khusus masyarakat umum. Siswa, Guru, dan Orang Tua/Wali cukup langsung masuk menggunakan akun SiM-M.
           </p>
         </div>
 

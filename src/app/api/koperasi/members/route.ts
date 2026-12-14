@@ -267,7 +267,7 @@ export async function DELETE(request: Request) {
 
     return jsonNoStore({
       ok: true,
-      message: `Keanggotaan Koperasi ${existing.full_name} berhasil dicabut (akun SIMMS utama tetap aman).`,
+      message: `Keanggotaan Koperasi ${existing.full_name} berhasil dicabut (akun SiM-M utama tetap aman).`,
     });
   } catch {
     return jsonNoStore({ error: 'Terjadi kesalahan saat mencabut keanggotaan.' }, 500);

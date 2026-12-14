@@ -332,7 +332,7 @@ export function AdminSettingsSection({
               <div className="text-xs">
                 <p className="font-bold text-slate-900">Logo Koperasi (R2 Koperasi)</p>
                 <p className="text-slate-500">
-                  JPG/PNG/WebP maks. 2 MB. Fallback otomatis ke logo madrasah SIMMS jika kosong.
+                  JPG/PNG/WebP maks. 2 MB. Fallback otomatis ke logo madrasah SiM-M jika kosong.
                 </p>
               </div>
             </div>
@@ -748,7 +748,7 @@ export function AdminSettingsSection({
             </h4>
             <p className="mt-1 text-xs text-slate-500">
               Aturan potongan penarikan menyatu dengan <code>savings_withdrawal_fee_tiers</code> di
-              Portal Keuangan Tabungan SIMMS agar selalu identik di kedua sisi.
+              Portal Keuangan Tabungan SiM-M agar selalu identik di kedua sisi.
             </p>
             <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200">
               <table className="min-w-full divide-y divide-slate-200 text-xs">

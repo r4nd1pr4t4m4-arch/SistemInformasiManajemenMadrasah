@@ -413,7 +413,7 @@ export function SavingsSection({
             {summary.isLinkedToDb1 && (
               <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px]">
                 <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>Simpanan Sukarela tersinkron otomatis dengan Tabungan SIMMS</span>
+                <span>Simpanan Sukarela tersinkron otomatis dengan Tabungan SiM-M</span>
               </p>
             )}
           </div>
@@ -564,7 +564,7 @@ export function SavingsSection({
               </div>
               <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Simpanan Sukarela dapat ditarik kelipatan Rp 1.000 dengan mengikuti tier biaya tarik Tabungan SIMMS:
+                  Simpanan Sukarela dapat ditarik kelipatan Rp 1.000 dengan mengikuti tier biaya tarik Tabungan SiM-M:
                 </p>
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5 text-xs">
                   <label

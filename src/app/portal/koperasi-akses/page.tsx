@@ -116,7 +116,7 @@ const POLICY_GROUPS: { key: keyof KoperasiGlobalRolePolicies; label: string; des
 ];
 
 const ROLE_FILTER_OPTIONS: { value: 'ALL' | AppRole; label: string }[] = [
-  { value: 'ALL', label: 'Semua Role SIMMS' },
+  { value: 'ALL', label: 'Semua Role SiM-M' },
   { value: 'SUPERADMIN', label: 'SUPERADMIN' },
   { value: 'OPERATOR', label: 'OPERATOR' },
   { value: 'KEPALA_LEMBAGA', label: 'KEPALA_LEMBAGA' },
@@ -654,7 +654,7 @@ export default function PortalKoperasiAksesPage() {
             Kontrol Akses Modul Koperasi
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Atur akun SIMMS yang dapat login ke Modul Koperasi, tetapkan peran Staff Koperasi, serta kelola izin granular.
+            Atur akun SiM-M yang dapat login ke Modul Koperasi, tetapkan peran Staff Koperasi, serta kelola izin granular.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -849,8 +849,8 @@ export default function PortalKoperasiAksesPage() {
                 type="text"
                 value={search}
                 onChange={(e) => handleSearchChange(e.target.value)}
-                placeholder="Cari nama atau email akun SIMMS..."
-                aria-label="Cari nama atau email akun SIMMS"
+                placeholder="Cari nama atau email akun SiM-M..."
+                aria-label="Cari nama atau email akun SiM-M"
                 className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white pl-10 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
               />
               {search && (
@@ -868,7 +868,7 @@ export default function PortalKoperasiAksesPage() {
             <select
               value={roleFilter}
               onChange={(e) => handleRoleFilterChange(e.target.value as 'ALL' | AppRole)}
-              aria-label="Filter role SIMMS"
+              aria-label="Filter role SiM-M"
               className="lg:col-span-3 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             >
               {ROLE_FILTER_OPTIONS.map((opt) => (
@@ -912,7 +912,7 @@ export default function PortalKoperasiAksesPage() {
             <LoadingState
               variant="skeleton"
               rows={5}
-              title="Memuat daftar akun SIMMS..."
+              title="Memuat daftar akun SiM-M..."
               description="Menyelaraskan data pengguna utama dengan status akses Koperasi."
             />
           ) : visibleUsers.length === 0 ? (
@@ -1058,8 +1058,8 @@ export default function PortalKoperasiAksesPage() {
                 <table className="min-w-full divide-y divide-slate-200 text-sm">
                   <thead className="bg-slate-50/90 text-left text-xs font-semibold uppercase tracking-wide text-slate-600">
                     <tr>
-                      <th className="px-4 py-3.5">Akun SIMMS</th>
-                      <th className="px-4 py-3.5">Role SIMMS</th>
+                      <th className="px-4 py-3.5">Akun SiM-M</th>
+                      <th className="px-4 py-3.5">Role SiM-M</th>
                       <th className="px-4 py-3.5">Peran Koperasi</th>
                       <th className="px-4 py-3.5">Override</th>
                       <th className="px-4 py-3.5">Status Login Koperasi</th>
@@ -1326,7 +1326,7 @@ export default function PortalKoperasiAksesPage() {
                   Atur Akses Koperasi
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-600 mt-0.5 break-words">
-                  {editingUser.fullName} ({editingUser.email}) — Role SIMMS:{' '}
+                  {editingUser.fullName} ({editingUser.email}) — Role SiM-M:{' '}
                   <b>{editingUser.primaryRole}</b>
                 </p>
               </div>
