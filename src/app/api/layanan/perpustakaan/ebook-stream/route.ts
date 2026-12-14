@@ -3,19 +3,31 @@ import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supa
 import { getCurrentUserWithRoles, hasAnyRole } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { getR2ObjectStream, isR2Configured } from '@/lib/storage/r2';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_UPSTREAM_REDIRECTS = 5;
+const UPSTREAM_TIMEOUT_MS = 25_000;
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+} as const;
 
 function isBlockedUpstreamHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const raw = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const h = raw.startsWith('::ffff:') ? raw.slice(7) : raw;
   if (
     h === 'localhost' ||
     h === '0.0.0.0' ||
     h === '::1' ||
+    h === '::' ||
+    h === 'metadata.google.internal' ||
+    h === 'metadata.goog' ||
     h.endsWith('.local') ||
     h.endsWith('.internal') ||
+    h.startsWith('0.') ||
     h.startsWith('127.') ||
     h.startsWith('10.') ||
     h.startsWith('192.168.') ||
@@ -31,6 +43,11 @@ function isBlockedUpstreamHost(hostname: string): boolean {
     const second = Number(m172[1]);
     if (second >= 16 && second <= 31) return true;
   }
+  const m100 = h.match(/^100\.(\d+)\./);
+  if (m100) {
+    const second = Number(m100[1]);
+    if (second >= 64 && second <= 127) return true;
+  }
   return false;
 }
 
@@ -43,6 +60,9 @@ function validateUpstreamUrl(
     parsed = new URL(rawUrl);
   } catch {
     return { error: 'URL berkas E-Book tidak valid.', status: 400 };
+  }
+  if (parsed.origin === origin && parsed.pathname.startsWith('/api/')) {
+    return { error: 'Endpoint internal tidak diizinkan sebagai sumber E-Book.', status: 403 };
   }
   if (parsed.protocol !== 'https:' && parsed.origin !== origin) {
     return { error: 'URL sumber E-Book harus menggunakan HTTPS.', status: 400 };
@@ -64,6 +84,7 @@ async function fetchUpstreamSafely(
     const res = await fetch(currentUrl.toString(), {
       cache: 'no-store',
       redirect: 'manual',
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       headers: rangeHeader ? { Range: rangeHeader } : undefined,
     });
 
@@ -150,13 +171,26 @@ function createPrefixedStream(
 }
 
 export async function GET(request: NextRequest) {
+  const rateLimitResponse = await enforceProxyRateLimit(request, 'ebook-stream', {
+    ttlSeconds: 60,
+    maxRequests: 180,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitResponse) return rateLimitResponse;
+
   const bookId = request.nextUrl.searchParams.get('book_id')?.trim();
   if (!bookId || !UUID_REGEX.test(bookId)) {
-    return NextResponse.json({ error: 'book_id tidak valid.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'book_id tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json({ error: 'Supabase belum dikonfigurasi.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Supabase belum dikonfigurasi.' },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
   }
 
   const supabase = createSupabaseAdminClient();
@@ -239,6 +273,9 @@ export async function GET(request: NextRequest) {
           'Content-Disposition': 'inline',
           'Accept-Ranges': 'bytes',
           'Cache-Control': cacheControlHeader,
+          'Vary': 'Cookie',
+          'Referrer-Policy': 'no-referrer',
+          'Cross-Origin-Resource-Policy': 'same-origin',
           'X-Content-Type-Options': 'nosniff',
           'X-Robots-Tag': 'noindex, nofollow',
         };
@@ -320,6 +357,9 @@ export async function GET(request: NextRequest) {
       'Content-Disposition': 'inline',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
       'Cache-Control': cacheControlHeader,
+      'Vary': 'Cookie',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Resource-Policy': 'same-origin',
       'X-Content-Type-Options': 'nosniff',
       'X-Robots-Tag': 'noindex, nofollow',
     };

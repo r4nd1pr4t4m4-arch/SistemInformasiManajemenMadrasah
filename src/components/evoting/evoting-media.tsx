@@ -1,11 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { User, Vote } from 'lucide-react';
+import { Expand, User, Vote } from 'lucide-react';
 import {
   extractGoogleDriveFileId,
   toPublicMediaProxyUrl,
 } from '@/lib/storage/r2-url-helper';
+import { LightboxTooltip } from '@/components/ui/lightbox-tooltip';
+import {
+  EvotingPhotoLightbox,
+  type EvotingLightboxSlide,
+} from '@/components/evoting/evoting-photo-lightbox';
 
 /**
  * Menormalkan URL gambar eVoting agar bebas SSL Privacy Error (*.r2.dev)
@@ -19,6 +24,22 @@ export function resolveEvotingImageSrc(rawUrl?: string | null): string {
   const driveId = extractGoogleDriveFileId(trimmed);
   if (driveId) {
     return `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1000`;
+  }
+
+  return toPublicMediaProxyUrl(trimmed);
+}
+
+/**
+ * Resolusi lebih tinggi khusus untuk Lightbox (Google Drive w2000).
+ */
+export function resolveEvotingLightboxImageSrc(rawUrl?: string | null): string {
+  const trimmed = rawUrl?.trim() || '';
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:image/')) return trimmed;
+
+  const driveId = extractGoogleDriveFileId(trimmed);
+  if (driveId) {
+    return `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w2000`;
   }
 
   return toPublicMediaProxyUrl(trimmed);
@@ -46,11 +67,15 @@ function SafeContainImage({
   alt,
   className = 'w-full h-full object-contain',
   fallback,
+  protect = false,
+  onStatusChange,
 }: {
   src: string;
   alt: string;
   className?: string;
   fallback: React.ReactNode;
+  protect?: boolean;
+  onStatusChange?: (failed: boolean) => void;
 }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const resolved = resolveEvotingImageSrc(src);
@@ -66,7 +91,13 @@ function SafeContainImage({
       alt={alt}
       loading="lazy"
       decoding="async"
-      onError={() => setFailedSrc(resolved)}
+      draggable={protect ? false : undefined}
+      onContextMenu={protect ? (e) => e.preventDefault() : undefined}
+      onLoad={() => onStatusChange?.(false)}
+      onError={() => {
+        setFailedSrc(resolved);
+        onStatusChange?.(true);
+      }}
       className={className}
     />
   );
@@ -131,6 +162,89 @@ export function EvotingInstitutionLogo({
   );
 }
 
+function CandidatePhotoTile({
+  rawUrl,
+  alt,
+  compact,
+  iconSize,
+  clickable,
+  onOpen,
+  onFailedChange,
+}: {
+  rawUrl?: string | null;
+  alt: string;
+  compact: boolean;
+  iconSize: string;
+  clickable: boolean;
+  onOpen: () => void;
+  onFailedChange: (failed: boolean) => void;
+}) {
+  const fallback = (
+    <div className="w-full h-full flex items-center justify-center text-slate-400 bg-slate-50">
+      <User className={iconSize} />
+    </div>
+  );
+
+  if (!clickable) {
+    return (
+      <div
+        onContextMenu={(e) => e.preventDefault()}
+        className="w-full h-full bg-white/80 rounded-lg border border-slate-200/70 flex items-center justify-center overflow-hidden select-none"
+      >
+        <SafeContainImage
+          src={rawUrl || ''}
+          alt={alt}
+          protect
+          onStatusChange={onFailedChange}
+          className="w-full h-full object-contain"
+          fallback={fallback}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+      aria-label={`Perbesar foto ${alt}`}
+      className="lightbox-tooltip-root group relative w-full h-full bg-white/80 rounded-lg border border-slate-200/70 flex items-center justify-center overflow-hidden cursor-zoom-in select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+    >
+      <SafeContainImage
+        src={rawUrl || ''}
+        alt={alt}
+        protect
+        onStatusChange={onFailedChange}
+        className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+        fallback={fallback}
+      />
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center justify-center rounded-lg bg-slate-900/65 text-white shadow-sm ring-1 ring-white/20 backdrop-blur-xs transition-opacity duration-150 ${
+          compact
+            ? 'h-5 w-5 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+            : 'h-7 w-7 opacity-65 group-hover:opacity-100 group-focus-visible:opacity-100'
+        }`}
+      >
+        <Expand className={compact ? 'h-3 w-3' : 'h-3.5 w-3.5'} />
+      </span>
+      {!compact && (
+        <span
+          role="tooltip"
+          aria-hidden="true"
+          className="lightbox-tooltip-bubble pointer-events-none absolute right-1.5 bottom-10 z-20 inline-flex items-center whitespace-nowrap rounded-lg bg-slate-900/95 px-2.5 py-1 text-[11px] font-semibold text-slate-100 shadow-lg ring-1 ring-white/15 backdrop-blur-md"
+        >
+          Perbesar foto
+        </span>
+      )}
+    </button>
+  );
+}
+
 export function EvotingCandidatePhoto({
   isEmptyBox = false,
   isPair = false,
@@ -138,9 +252,11 @@ export function EvotingCandidatePhoto({
   photoUrl,
   pairName,
   pairPhotoUrl,
+  orderNumber,
   heightClass = 'h-48',
   roundedClass = '',
   compact = false,
+  disableLightbox = false,
 }: {
   isEmptyBox?: boolean;
   isPair?: boolean;
@@ -148,10 +264,17 @@ export function EvotingCandidatePhoto({
   photoUrl?: string | null;
   pairName?: string | null;
   pairPhotoUrl?: string | null;
+  orderNumber?: number | string | null;
   heightClass?: string;
   roundedClass?: string;
   compact?: boolean;
+  disableLightbox?: boolean;
 }) {
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxInitialIndex, setLightboxInitialIndex] = useState(0);
+  const [failedMainSrc, setFailedMainSrc] = useState<string | null>(null);
+  const [failedPairSrc, setFailedPairSrc] = useState<string | null>(null);
+
   const iconSize = compact ? 'w-5 h-5' : 'w-10 h-10';
   const paddingClass = compact ? 'p-0.5' : 'p-1.5';
 
@@ -172,55 +295,129 @@ export function EvotingCandidatePhoto({
     );
   }
 
+  const resolvedMain = resolveEvotingImageSrc(photoUrl);
+  const resolvedPair = resolveEvotingImageSrc(pairPhotoUrl);
+  const mainAvailable = Boolean(resolvedMain) && failedMainSrc !== resolvedMain;
+  const pairAvailable = Boolean(isPair && resolvedPair) && failedPairSrc !== resolvedPair;
+
+  const slides: EvotingLightboxSlide[] = [];
+  let mainSlideIdx = -1;
+  let pairSlideIdx = -1;
+
+  if (mainAvailable) {
+    mainSlideIdx = slides.length;
+    slides.push({
+      src: resolveEvotingLightboxImageSrc(photoUrl),
+      fallbackSrc: resolvedMain,
+      name,
+      roleLabel: isPair ? 'Calon Utama' : undefined,
+      orderNumber,
+    });
+  }
+  if (pairAvailable) {
+    pairSlideIdx = slides.length;
+    slides.push({
+      src: resolveEvotingLightboxImageSrc(pairPhotoUrl),
+      fallbackSrc: resolvedPair,
+      name: pairName || 'Calon Wakil',
+      roleLabel: 'Calon Wakil',
+      orderNumber,
+    });
+  }
+
+  const openAt = (slideIndex: number) => {
+    if (disableLightbox || slideIndex < 0 || slides.length === 0) return;
+    setLightboxInitialIndex(slideIndex);
+    setLightboxOpen(true);
+  };
+
   if (isPair) {
     return (
-      <div
-        className={`grid grid-cols-2 gap-1 bg-slate-100/90 ${heightClass} ${roundedClass} ${paddingClass} overflow-hidden`}
-      >
-        <div className="w-full h-full bg-white/80 rounded-lg border border-slate-200/70 flex items-center justify-center overflow-hidden">
-          <SafeContainImage
-            src={photoUrl || ''}
-            alt={name}
-            className="w-full h-full object-contain"
-            fallback={
-              <div className="w-full h-full flex items-center justify-center text-slate-400 bg-slate-50">
-                <User className={iconSize} />
-              </div>
-            }
-          />
+      <>
+        <div
+          className={`grid grid-cols-2 gap-1 bg-slate-100/90 ${heightClass} ${roundedClass} ${paddingClass} ${
+            compact ? '' : 'overflow-hidden'
+          }`}
+        >
+          <LightboxTooltip
+            label={`Perbesar foto ${name}`}
+            side="top"
+            align="start"
+            disabled={!compact || disableLightbox || !mainAvailable}
+            className="w-full h-full"
+          >
+            <CandidatePhotoTile
+              rawUrl={photoUrl}
+              alt={name}
+              compact={compact}
+              iconSize={iconSize}
+              clickable={!disableLightbox && mainAvailable}
+              onOpen={() => openAt(mainSlideIdx)}
+              onFailedChange={(failed) => setFailedMainSrc(failed ? resolvedMain : null)}
+            />
+          </LightboxTooltip>
+
+          <LightboxTooltip
+            label={`Perbesar foto ${pairName || 'Calon Wakil'}`}
+            side="top"
+            align="start"
+            disabled={!compact || disableLightbox || !pairAvailable}
+            className="w-full h-full"
+          >
+            <CandidatePhotoTile
+              rawUrl={pairPhotoUrl}
+              alt={pairName || 'Calon Wakil'}
+              compact={compact}
+              iconSize={iconSize}
+              clickable={!disableLightbox && pairAvailable}
+              onOpen={() => openAt(pairSlideIdx)}
+              onFailedChange={(failed) => setFailedPairSrc(failed ? resolvedPair : null)}
+            />
+          </LightboxTooltip>
         </div>
-        <div className="w-full h-full bg-white/80 rounded-lg border border-slate-200/70 flex items-center justify-center overflow-hidden">
-          <SafeContainImage
-            src={pairPhotoUrl || ''}
-            alt={pairName || 'Calon Wakil'}
-            className="w-full h-full object-contain"
-            fallback={
-              <div className="w-full h-full flex items-center justify-center text-slate-400 bg-slate-50">
-                <User className={iconSize} />
-              </div>
-            }
-          />
-        </div>
-      </div>
+
+        <EvotingPhotoLightbox
+          open={lightboxOpen}
+          slides={slides}
+          initialIndex={lightboxInitialIndex}
+          onClose={() => setLightboxOpen(false)}
+        />
+      </>
     );
   }
 
   return (
-    <div
-      className={`${heightClass} ${roundedClass} bg-slate-100/90 ${paddingClass} flex items-center justify-center overflow-hidden`}
-    >
-      <div className="w-full h-full bg-white/80 rounded-lg border border-slate-200/70 flex items-center justify-center overflow-hidden">
-        <SafeContainImage
-          src={photoUrl || ''}
-          alt={name}
-          className="w-full h-full object-contain"
-          fallback={
-            <div className="w-full h-full flex items-center justify-center text-slate-400 bg-slate-50">
-              <User className={compact ? 'w-6 h-6' : 'w-12 h-12'} />
-            </div>
-          }
-        />
+    <>
+      <div
+        className={`${heightClass} ${roundedClass} bg-slate-100/90 ${paddingClass} flex items-center justify-center ${
+          compact ? '' : 'overflow-hidden'
+        }`}
+      >
+        <LightboxTooltip
+          label={`Perbesar foto ${name}`}
+          side="top"
+          align="start"
+          disabled={!compact || disableLightbox || !mainAvailable}
+          className="w-full h-full"
+        >
+          <CandidatePhotoTile
+            rawUrl={photoUrl}
+            alt={name}
+            compact={compact}
+            iconSize={compact ? 'w-6 h-6' : 'w-12 h-12'}
+            clickable={!disableLightbox && mainAvailable}
+            onOpen={() => openAt(mainSlideIdx)}
+            onFailedChange={(failed) => setFailedMainSrc(failed ? resolvedMain : null)}
+          />
+        </LightboxTooltip>
       </div>
-    </div>
+
+      <EvotingPhotoLightbox
+        open={lightboxOpen}
+        slides={slides}
+        initialIndex={lightboxInitialIndex}
+        onClose={() => setLightboxOpen(false)}
+      />
+    </>
   );
 }

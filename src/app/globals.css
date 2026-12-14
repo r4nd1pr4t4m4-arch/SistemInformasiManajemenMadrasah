@@ -117,6 +117,55 @@ body:has(.fixed.inset-0.z-50:not([hidden]):not([style*="display: none"]):not([st
   touch-action: pan-x pan-y !important;
 }
 
+.flipbook-unzoomed .stf__parent,
+.flipbook-unzoomed .stf__wrapper,
+.flipbook-unzoomed .stf__block {
+  touch-action: none !important;
+}
+
+/* Tooltip modern lightbox: aktif hanya pada perangkat hover presisi & fokus keyboard */
+.lightbox-tooltip-bubble {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(3px) scale(0.97);
+  transition: opacity 140ms ease, transform 140ms ease, visibility 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lightbox-tooltip-root:hover > .lightbox-tooltip-bubble {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lightbox-tooltip-root:has(:focus-visible) > .lightbox-tooltip-bubble {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0) scale(1);
+}
+
+@keyframes lightboxFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.lightbox-fade-in {
+  animation: lightboxFadeIn 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lightbox-tooltip-bubble,
+  .lightbox-fade-in {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* ============================================================================
  * Sistem Interaksi & Aksesibilitas Global Tombol (6 Button States)
  * 1. Default  2. Hover (desktop only)  3. Active/Pressed

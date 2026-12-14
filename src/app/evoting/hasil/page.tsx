@@ -392,6 +392,7 @@ function PublicResultsContent() {
                     photoUrl={summary.winner.photoUrl}
                     pairName={summary.winner.pairName}
                     pairPhotoUrl={summary.winner.pairPhotoUrl}
+                    orderNumber={summary.winner.orderNumber}
                     heightClass="h-24"
                     roundedClass="rounded-xl border border-amber-200"
                     compact
@@ -476,6 +477,7 @@ function PublicResultsContent() {
                             photoUrl={c.photoUrl}
                             pairName={c.pairName}
                             pairPhotoUrl={c.pairPhotoUrl}
+                            orderNumber={c.orderNumber}
                             heightClass="h-14"
                             roundedClass="rounded-xl border border-slate-200"
                             compact

@@ -707,6 +707,7 @@ export default function EvotingBoothPage() {
                               photoUrl={c.photo_url}
                               pairName={c.pair_name}
                               pairPhotoUrl={c.pair_photo_url}
+                              orderNumber={c.order_number}
                               heightClass="h-48"
                             />
                           </div>
@@ -842,6 +843,7 @@ export default function EvotingBoothPage() {
                 photoUrl={detailTarget.candidate.photo_url}
                 pairName={detailTarget.candidate.pair_name}
                 pairPhotoUrl={detailTarget.candidate.pair_photo_url}
+                orderNumber={detailTarget.candidate.order_number}
                 heightClass="h-44"
                 roundedClass="rounded-xl border border-slate-200"
               />
@@ -943,6 +945,7 @@ export default function EvotingBoothPage() {
                   photoUrl={confirmTarget.candidate.photo_url}
                   pairName={confirmTarget.candidate.pair_name}
                   pairPhotoUrl={confirmTarget.candidate.pair_photo_url}
+                  orderNumber={confirmTarget.candidate.order_number}
                   heightClass="h-36"
                   roundedClass="rounded-lg border border-blue-100"
                 />

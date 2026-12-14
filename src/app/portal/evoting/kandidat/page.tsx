@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Edit3,
+  Expand,
   Loader2,
   LogIn,
   Plus,
@@ -20,7 +21,13 @@ import {
 import {
   EvotingCandidatePhoto,
   resolveEvotingImageSrc,
+  resolveEvotingLightboxImageSrc,
 } from '@/components/evoting/evoting-media';
+import {
+  EvotingPhotoLightbox,
+  type EvotingLightboxSlide,
+} from '@/components/evoting/evoting-photo-lightbox';
+import { LightboxTooltip } from '@/components/ui/lightbox-tooltip';
 import { EvotingRichTextEditor } from '@/components/evoting/evoting-rich-text';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
 
@@ -145,6 +152,8 @@ export default function PortalEvotingCandidatesPage() {
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [form, setForm] = useState(INITIAL_FORM);
+  const [formLightboxOpen, setFormLightboxOpen] = useState(false);
+  const [formLightboxIndex, setFormLightboxIndex] = useState(0);
 
   // Modal Konfirmasi Hapus Kandidat
   const [deleteTarget, setDeleteTarget] = useState<CandidateRow | null>(null);
@@ -158,6 +167,7 @@ export default function PortalEvotingCandidatesPage() {
   const deleteLockRef = useRef(false);
 
   const handleUnauthorized = useCallback(() => {
+    setFormLightboxOpen(false);
     setModalOpen(false);
     setEditing(null);
     setDeleteTarget(null);
@@ -331,6 +341,7 @@ export default function PortalEvotingCandidatesPage() {
       setNotice({ type: 'error', text: 'Anda tidak memiliki izin menambah kandidat.' });
       return;
     }
+    setFormLightboxOpen(false);
     setEditing(null);
     setErrorMsg('');
     setForm(INITIAL_FORM);
@@ -342,6 +353,7 @@ export default function PortalEvotingCandidatesPage() {
       setNotice({ type: 'error', text: 'Anda tidak memiliki izin mengubah kandidat.' });
       return;
     }
+    setFormLightboxOpen(false);
     setEditing(c);
     setErrorMsg('');
     setForm({
@@ -774,6 +786,7 @@ export default function PortalEvotingCandidatesPage() {
                   photoUrl={c.photo_url}
                   pairName={c.pair_name}
                   pairPhotoUrl={c.pair_photo_url}
+                  orderNumber={c.order_number}
                   heightClass="h-44"
                 />
               </div>
@@ -943,14 +956,33 @@ export default function PortalEvotingCandidatesPage() {
                     </label>
                     <div className="flex flex-wrap items-center gap-3">
                       {form.photoUrl && (
-                        <div className="w-14 h-14 rounded-xl bg-slate-50 border border-slate-200 p-1 flex items-center justify-center overflow-hidden shrink-0">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={resolveEvotingImageSrc(form.photoUrl)}
-                            alt="Pratinjau foto utama"
-                            className="w-full h-full object-contain"
-                          />
-                        </div>
+                        <LightboxTooltip label="Perbesar foto utama" side="top">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormLightboxIndex(0);
+                              setFormLightboxOpen(true);
+                            }}
+                            onContextMenu={(e) => e.preventDefault()}
+                            aria-label="Perbesar pratinjau foto calon utama"
+                            className="group relative w-14 h-14 rounded-xl bg-slate-50 border border-slate-200 p-1 flex items-center justify-center overflow-hidden shrink-0 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={resolveEvotingImageSrc(form.photoUrl)}
+                              alt="Pratinjau foto utama"
+                              draggable={false}
+                              onContextMenu={(e) => e.preventDefault()}
+                              className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-105"
+                            />
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute right-1 bottom-1 inline-flex h-5 w-5 items-center justify-center rounded-md bg-slate-900/70 text-white opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
+                            >
+                              <Expand className="h-3 w-3" />
+                            </span>
+                          </button>
+                        </LightboxTooltip>
                       )}
                       <label
                         className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold cursor-pointer ${
@@ -1028,14 +1060,33 @@ export default function PortalEvotingCandidatesPage() {
                       </label>
                       <div className="flex flex-wrap items-center gap-3">
                         {form.pairPhotoUrl && (
-                          <div className="w-14 h-14 rounded-xl bg-slate-50 border border-slate-200 p-1 flex items-center justify-center overflow-hidden shrink-0">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={resolveEvotingImageSrc(form.pairPhotoUrl)}
-                              alt="Pratinjau foto wakil"
-                              className="w-full h-full object-contain"
-                            />
-                          </div>
+                          <LightboxTooltip label="Perbesar foto wakil" side="top">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormLightboxIndex(form.photoUrl ? 1 : 0);
+                                setFormLightboxOpen(true);
+                              }}
+                              onContextMenu={(e) => e.preventDefault()}
+                              aria-label="Perbesar pratinjau foto calon wakil"
+                              className="group relative w-14 h-14 rounded-xl bg-slate-50 border border-slate-200 p-1 flex items-center justify-center overflow-hidden shrink-0 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={resolveEvotingImageSrc(form.pairPhotoUrl)}
+                                alt="Pratinjau foto wakil"
+                                draggable={false}
+                                onContextMenu={(e) => e.preventDefault()}
+                                className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-105"
+                              />
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute right-1 bottom-1 inline-flex h-5 w-5 items-center justify-center rounded-md bg-slate-900/70 text-white opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
+                              >
+                                <Expand className="h-3 w-3" />
+                              </span>
+                            </button>
+                          </LightboxTooltip>
                         )}
                         <label
                           className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-semibold cursor-pointer ${
@@ -1256,6 +1307,36 @@ export default function PortalEvotingCandidatesPage() {
           </div>
         </div>
       )}
+
+      {modalOpen && (() => {
+        const previewSlides: EvotingLightboxSlide[] = [];
+        if (form.photoUrl) {
+          previewSlides.push({
+            src: resolveEvotingLightboxImageSrc(form.photoUrl),
+            fallbackSrc: resolveEvotingImageSrc(form.photoUrl),
+            name: form.name.trim() || 'Calon Utama',
+            roleLabel: isPairMode ? 'Calon Utama' : undefined,
+            orderNumber: form.orderNumber.trim() || undefined,
+          });
+        }
+        if (isPairMode && form.pairPhotoUrl) {
+          previewSlides.push({
+            src: resolveEvotingLightboxImageSrc(form.pairPhotoUrl),
+            fallbackSrc: resolveEvotingImageSrc(form.pairPhotoUrl),
+            name: form.pairName.trim() || 'Calon Wakil',
+            roleLabel: 'Calon Wakil',
+            orderNumber: form.orderNumber.trim() || undefined,
+          });
+        }
+        return (
+          <EvotingPhotoLightbox
+            open={formLightboxOpen}
+            slides={previewSlides}
+            initialIndex={formLightboxIndex}
+            onClose={() => setFormLightboxOpen(false)}
+          />
+        );
+      })()}
     </div>
   );
 }

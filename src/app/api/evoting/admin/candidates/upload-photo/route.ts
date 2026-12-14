@@ -7,6 +7,7 @@ import {
 import { createEvotingSupabaseAdminClient } from '@/lib/supabase/evoting-admin';
 import { isValidEvotingUuid } from '@/lib/evoting/crypto';
 import { isR2Configured, uploadBufferToR2 } from '@/lib/storage/r2';
+import { enforceProxyRateLimit } from '@/lib/storage/safe-file-proxy';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' } as const;
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -43,16 +44,26 @@ export async function POST(req: NextRequest) {
   const { ctx, errorResponse } = await requireEvotingApiAccess();
   if (errorResponse) return errorResponse;
 
+  const rateLimitResponse = await enforceProxyRateLimit(req, 'evoting-photo-upload', {
+    ttlSeconds: 60,
+    maxRequests: 30,
+    lockoutMs: 60_000,
+  });
+  if (rateLimitResponse) return rateLimitResponse;
+
   if (!isR2Configured()) {
     return NextResponse.json(
       { error: 'Cloudflare R2 belum dikonfigurasi pada server.' },
-      { status: 503 }
+      { status: 503, headers: NO_STORE_HEADERS }
     );
   }
 
   const formData = await req.formData().catch(() => null);
   if (!formData) {
-    return NextResponse.json({ error: 'Payload upload tidak valid.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Payload upload tidak valid.' },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const electionId = String(formData.get('electionId') || '').trim();

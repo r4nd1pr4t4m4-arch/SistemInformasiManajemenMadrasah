@@ -502,6 +502,7 @@ function PublicCandidatesContent() {
                           photoUrl={c.photo_url}
                           pairName={c.pair_name}
                           pairPhotoUrl={c.pair_photo_url}
+                          orderNumber={c.order_number}
                           heightClass="h-56"
                         />
                       </div>
@@ -617,6 +618,7 @@ function PublicCandidatesContent() {
                 photoUrl={detailCandidate.photo_url}
                 pairName={detailCandidate.pair_name}
                 pairPhotoUrl={detailCandidate.pair_photo_url}
+                orderNumber={detailCandidate.order_number}
                 heightClass="h-44 sm:h-52"
                 roundedClass="rounded-xl border border-slate-200"
               />

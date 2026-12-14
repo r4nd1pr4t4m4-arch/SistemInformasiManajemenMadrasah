@@ -28,6 +28,7 @@ declare module 'page-flip' {
     updateFromHtml(items: NodeListOf<HTMLElement> | HTMLElement[]): void;
     turnToPrevPage(): void;
     turnToNextPage(): void;
+    turnToPage(page: number): void;
     flipPrev(corner?: 'top' | 'bottom'): void;
     flipNext(corner?: 'top' | 'bottom'): void;
     flip(page: number, corner?: 'top' | 'bottom'): void;
