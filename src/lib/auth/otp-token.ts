@@ -13,11 +13,13 @@ export const RESET_OTP_COOKIE_NAME = 'simms_reset_otp';
 export const REGISTER_OTP_COOKIE = 'simms_register_otp';
 export const REGISTER_VERIFIED_COOKIE = 'simms_register_verified';
 export const TTE_OTP_COOKIE_NAME = 'simms_tte_otp';
+export const KOPERASI_PWD_OTP_COOKIE_NAME = 'simms_koperasi_pwd_otp';
 
 export type OtpPurpose =
   | 'register'
   | 'reset_password'
   | 'change_password'
+  | 'koperasi_change_password'
   | 'reset_mfa'
   | 'change_email'
   | 'tte_approve';

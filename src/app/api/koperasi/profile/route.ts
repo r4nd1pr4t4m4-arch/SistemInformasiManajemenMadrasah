@@ -1,3 +1,4 @@
+import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -5,7 +6,7 @@ import { requireKoperasiApiSession } from '@/lib/koperasi/session';
 import { createKoperasiSupabaseAdminClient } from '@/lib/supabase/koperasi-admin';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { getKoperasiConfig } from '@/lib/koperasi/config';
-import { syncKoperasiMemberFromDb1 } from '@/lib/koperasi/profile-sync';
+import { fetchDb1ProfileSnapshot, syncKoperasiMemberFromDb1 } from '@/lib/koperasi/profile-sync';
 import { toPublicMediaProxyUrl } from '@/lib/storage/r2-url-helper';
 import {
   deleteKoperasiR2Object,
@@ -13,6 +14,32 @@ import {
   toKoperasiMediaProxyUrl,
   uploadBufferToKoperasiR2,
 } from '@/lib/storage/koperasi-r2';
+import {
+  KOPERASI_PWD_OTP_COOKIE_NAME,
+  createSignedOtpToken,
+  generateNumericOtp,
+  verifySignedOtpToken,
+} from '@/lib/auth/otp-token';
+import { validatePasswordStrength } from '@/lib/auth/password-policy';
+import {
+  formatWibDateTime,
+  isGmailSmtpConfigured,
+  sendInstitutionalEmail,
+} from '@/lib/email/mailer';
+import { buildPasswordChangedEmail, buildPasswordOtpEmail } from '@/lib/email/templates';
+import {
+  clearRateLimit,
+  getRateLimitState,
+  incrementRateLimit,
+} from '@/lib/security/rate-limit';
+
+const PWD_OTP_COOLDOWN_SECONDS = 60;
+const PWD_OTP_MAX_PER_WINDOW = 5;
+const PWD_OTP_WINDOW_SECONDS = 15 * 60;
+const PWD_OTP_LOCKOUT_MS = 15 * 60 * 1000;
+const PWD_CHANGE_MAX_FAILS = 5;
+const PWD_CHANGE_WINDOW_SECONDS = 15 * 60;
+const PWD_CHANGE_LOCKOUT_MS = 15 * 60 * 1000;
 
 const UpdateProfileSchema = z.object({
   full_name: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter.').max(120).optional(),
@@ -27,19 +54,16 @@ const UpdateProfileSchema = z.object({
 
 const ChangePasswordSchema = z.object({
   action: z.literal('CHANGE_PASSWORD'),
-  currentPassword: z.string().min(1, 'Kata sandi lama wajib diisi.'),
-  newPassword: z
+  currentPassword: z.string().min(1, 'Kata sandi saat ini wajib diisi.').max(128),
+  otpCode: z
     .string()
-    .min(10, 'Kata sandi baru minimal 10 karakter.')
-    .max(128)
-    .regex(/[A-Z]/, 'Harus mengandung huruf besar.')
-    .regex(/[a-z]/, 'Harus mengandung huruf kecil.')
-    .regex(/[0-9]/, 'Harus mengandung angka.')
-    .regex(/[^A-Za-z0-9]/, 'Harus mengandung karakter khusus.'),
+    .trim()
+    .regex(/^\d{6}$/, 'Kode OTP harus 6 digit angka.'),
+  newPassword: z.string().min(8, 'Kata sandi baru minimal 8 karakter.').max(128),
 });
 
-function jsonNoStore(body: unknown, init?: { status?: number }) {
-  const res = NextResponse.json(body, init);
+function jsonNoStore(body: unknown, init?: { status?: number; headers?: Record<string, string> }) {
+  const res = NextResponse.json(body, { status: init?.status, headers: init?.headers });
   res.headers.set('Cache-Control', 'no-store, private');
   return res;
 }
@@ -298,46 +322,318 @@ export async function POST(request: Request) {
     }
   }
 
-  // Ganti Password (berlaku untuk semua role — memperbarui password di Supabase Auth DB-1)
+  // Aksi keamanan kata sandi khusus peran UMUM (non-UMUM diarahkan ke Portal Utama)
+  if (!session.isUmum) {
+    return jsonNoStore(
+      {
+        error:
+          'Perubahan kata sandi akun SiM-M dilakukan terpusat di Portal Utama (/portal/akun/kata-sandi).',
+      },
+      { status: 403 }
+    );
+  }
+
+  // Verifikasi ulang peran & status akun langsung dari DB-1 agar tidak bisa bypass via role DB-5 yang basi
+  const db1Snap = await fetchDb1ProfileSnapshot(session.userId);
+  if (!db1Snap) {
+    return jsonNoStore(
+      { error: 'Profil akun tidak ditemukan atau layanan autentikasi belum siap.' },
+      { status: 503 }
+    );
+  }
+  if (!db1Snap.isActive || db1Snap.accountStatus.toUpperCase() !== 'AKTIF') {
+    return jsonNoStore(
+      { error: 'Akun Anda sedang tidak aktif. Hubungi Administrator Madrasah.' },
+      { status: 403 }
+    );
+  }
+  if (db1Snap.primaryRole.toUpperCase() !== 'UMUM') {
+    // Segarkan DB-5 secara non-blocking agar role Koperasi langsung sinkron
+    syncKoperasiMemberFromDb1(session.userId, {
+      createIfMissing: false,
+      preloadedSnapshot: db1Snap,
+    }).catch(() => {});
+    return jsonNoStore(
+      {
+        error:
+          'Perubahan kata sandi akun SiM-M dilakukan terpusat di Portal Utama (/portal/akun/kata-sandi).',
+      },
+      { status: 403 }
+    );
+  }
+
+  const targetEmail = (db1Snap.email || session.email || '').trim().toLowerCase();
+  const targetFullName = (db1Snap.fullName || session.fullName || targetEmail).trim();
+
+  if (!targetEmail) {
+    return jsonNoStore(
+      { error: 'Akun Anda belum memiliki alamat email terdaftar.' },
+      { status: 400 }
+    );
+  }
+
   const body = await request.json().catch(() => null);
+  const action =
+    body && typeof body === 'object' && 'action' in body
+      ? String((body as { action?: unknown }).action || '')
+      : '';
+
+  // 1. Kirim OTP Email untuk verifikasi ganti kata sandi peran UMUM
+  if (action === 'SEND_PASSWORD_OTP') {
+    if (!isGmailSmtpConfigured()) {
+      return jsonNoStore(
+        { error: 'Layanan pengiriman email OTP belum aktif. Hubungi Pengurus Koperasi.' },
+        { status: 503 }
+      );
+    }
+
+    const cooldownKey = `kop_pwd_otp_cd:${session.userId}`;
+    const windowKey = `kop_pwd_otp_win:${session.userId}`;
+    const [cooldownState, windowState] = await Promise.all([
+      getRateLimitState(cooldownKey),
+      getRateLimitState(windowKey),
+    ]);
+
+    if (windowState.lockedUntil && windowState.lockedUntil > Date.now()) {
+      const retryAfter = Math.max(1, Math.ceil((windowState.lockedUntil - Date.now()) / 1000));
+      const waitMin = Math.max(1, Math.ceil(retryAfter / 60));
+      return jsonNoStore(
+        {
+          error: `Terlalu banyak permintaan kode OTP. Silakan coba lagi dalam ${waitMin} menit.`,
+        },
+        { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+      );
+    }
+
+    if (cooldownState.count > 0) {
+      return jsonNoStore(
+        {
+          error: `Mohon tunggu ${PWD_OTP_COOLDOWN_SECONDS} detik sebelum mengirim ulang kode OTP.`,
+        },
+        { status: 429, headers: { 'Retry-After': String(PWD_OTP_COOLDOWN_SECONDS) } }
+      );
+    }
+
+    try {
+      const [, nextWindow] = await Promise.all([
+        incrementRateLimit(cooldownKey, { ttlSeconds: PWD_OTP_COOLDOWN_SECONDS }),
+        incrementRateLimit(windowKey, {
+          ttlSeconds: PWD_OTP_WINDOW_SECONDS,
+          lockoutThreshold: PWD_OTP_MAX_PER_WINDOW,
+          lockoutDurationMs: PWD_OTP_LOCKOUT_MS,
+        }),
+      ]);
+
+      if (
+        nextWindow.lockedUntil &&
+        nextWindow.lockedUntil > Date.now() &&
+        nextWindow.count > PWD_OTP_MAX_PER_WINDOW
+      ) {
+        const retryAfter = Math.max(1, Math.ceil((nextWindow.lockedUntil - Date.now()) / 1000));
+        return jsonNoStore(
+          { error: 'Batas permintaan kode OTP tercapai. Silakan coba lagi nanti.' },
+          { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+        );
+      }
+
+      const kopCfg = await getKoperasiConfig().catch(() => null);
+      const koperasiName = kopCfg?.nama_koperasi || 'Koperasi Madrasah';
+      const otp = generateNumericOtp();
+      const signedToken = createSignedOtpToken(session.userId, otp, 'koperasi_change_password');
+
+      const emailPayload = buildPasswordOtpEmail({
+        institutionName: koperasiName,
+        institutionAddress: kopCfg?.alamat || null,
+        institutionEmail: kopCfg?.email_koperasi || null,
+        recipientName: targetFullName,
+        recipientEmail: targetEmail,
+        otpCode: otp,
+        requestedAtWib: formatWibDateTime(),
+      });
+
+      try {
+        await sendInstitutionalEmail({
+          senderLabel: koperasiName,
+          to: targetEmail,
+          ...emailPayload,
+        });
+      } catch (smtpErr) {
+        await clearRateLimit(cooldownKey);
+        throw smtpErr;
+      }
+
+      const response = jsonNoStore({
+        ok: true,
+        message: `Kode OTP 6 digit telah dikirim ke ${targetEmail}. Periksa kotak masuk atau folder spam Anda.`,
+      });
+      response.cookies.set(KOPERASI_PWD_OTP_COOKIE_NAME, signedToken, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: 600,
+        path: '/',
+      });
+      return response;
+    } catch (err) {
+      console.error('[koperasi/profile SEND_PASSWORD_OTP] error:', err);
+      return jsonNoStore(
+        { error: 'Gagal mengirim kode OTP ke email Anda. Silakan coba beberapa saat lagi.' },
+        { status: 500 }
+      );
+    }
+  }
+
+  if (action !== 'CHANGE_PASSWORD') {
+    return jsonNoStore({ error: 'Aksi tidak dikenali.' }, { status: 400 });
+  }
+
+  // 2. Ganti Password peran UMUM (dengan verifikasi kata sandi lama + OTP Email + kebijakan kekuatan sandi)
   const parsed = ChangePasswordSchema.safeParse(body);
   if (!parsed.success) {
     return jsonNoStore(
-      { error: parsed.error.issues[0]?.message || 'Input ganti password tidak valid.' },
+      { error: parsed.error.issues[0]?.message || 'Input ganti kata sandi tidak valid.' },
       { status: 400 }
     );
   }
   if (parsed.data.newPassword === parsed.data.currentPassword) {
     return jsonNoStore(
-      { error: 'Kata sandi baru tidak boleh sama dengan kata sandi lama.' },
+      { error: 'Kata sandi baru harus berbeda dari kata sandi saat ini.' },
       { status: 400 }
     );
   }
 
-  const db1Url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const db1Anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
-  if (!db1Url || !db1Anon || !isSupabaseAdminConfigured()) {
-    return jsonNoStore({ error: 'Konfigurasi Auth DB-1 tidak lengkap.' }, { status: 503 });
-  }
+  try {
+    const rateKey = `kop_pwd_change_confirm:${session.userId}`;
+    const rateState = await getRateLimitState(rateKey);
+    if (rateState.lockedUntil && rateState.lockedUntil > Date.now()) {
+      const retryAfter = Math.max(1, Math.ceil((rateState.lockedUntil - Date.now()) / 1000));
+      const waitMin = Math.max(1, Math.ceil(retryAfter / 60));
+      return jsonNoStore(
+        {
+          error: `Terlalu banyak percobaan verifikasi yang gagal. Silakan coba lagi dalam ${waitMin} menit.`,
+        },
+        { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+      );
+    }
 
-  const verifyClient = createClient(db1Url, db1Anon, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-  const { error: signInErr } = await verifyClient.auth.signInWithPassword({
-    email: session.email,
-    password: parsed.data.currentPassword,
-  });
-  if (signInErr) {
-    return jsonNoStore({ error: 'Kata sandi lama tidak sesuai.' }, { status: 400 });
-  }
+    const recordFailure = async () => {
+      await incrementRateLimit(rateKey, {
+        ttlSeconds: PWD_CHANGE_WINDOW_SECONDS,
+        lockoutThreshold: PWD_CHANGE_MAX_FAILS,
+        lockoutDurationMs: PWD_CHANGE_LOCKOUT_MS,
+      });
+    };
 
-  const db1 = createSupabaseAdminClient();
-  const { error: updErr } = await db1.auth.admin.updateUserById(session.userId, {
-    password: parsed.data.newPassword,
-  });
-  if (updErr) {
-    return jsonNoStore({ error: 'Gagal memperbarui kata sandi.' }, { status: 500 });
-  }
+    const db1Url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+    const db1Anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+    if (!db1Url || !db1Anon || !isSupabaseAdminConfigured()) {
+      return jsonNoStore({ error: 'Konfigurasi Auth DB-1 tidak lengkap.' }, { status: 503 });
+    }
 
-  return jsonNoStore({ ok: true, message: 'Kata sandi berhasil diperbarui.' });
+    const verifyClient = createClient(db1Url, db1Anon, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const { data: pwdData, error: signInErr } = await verifyClient.auth.signInWithPassword({
+      email: targetEmail,
+      password: parsed.data.currentPassword,
+    });
+    if (signInErr || !pwdData.user || pwdData.user.id !== session.userId) {
+      await recordFailure();
+      return jsonNoStore({ error: 'Kata sandi saat ini salah.' }, { status: 400 });
+    }
+
+    const strengthCheck = validatePasswordStrength(parsed.data.newPassword, targetFullName);
+    if (!strengthCheck.isValid) {
+      return jsonNoStore(
+        { error: `Kata sandi baru belum memenuhi syarat: ${strengthCheck.errors[0]}` },
+        { status: 400 }
+      );
+    }
+
+    const cookieStore = await cookies();
+    const otpToken = cookieStore.get(KOPERASI_PWD_OTP_COOKIE_NAME)?.value;
+    if (!otpToken) {
+      return jsonNoStore(
+        {
+          error:
+            'Kode OTP belum dikirim atau sudah kedaluwarsa. Klik Kirim Kode OTP terlebih dahulu.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const otpCheck = await verifySignedOtpToken(
+      otpToken,
+      session.userId,
+      parsed.data.otpCode,
+      'koperasi_change_password'
+    );
+    if (!otpCheck.valid) {
+      await recordFailure();
+      return jsonNoStore({ error: otpCheck.reason || 'Kode OTP tidak valid.' }, { status: 400 });
+    }
+
+    const db1 = createSupabaseAdminClient();
+    const { error: updErr } = await db1.auth.admin.updateUserById(session.userId, {
+      password: parsed.data.newPassword,
+    });
+    if (updErr) {
+      return jsonNoStore({ error: 'Gagal memperbarui kata sandi.' }, { status: 500 });
+    }
+
+    await clearRateLimit(rateKey);
+
+    // Catat audit log ke DB-5 (koperasi_activity_logs, best-effort)
+    try {
+      const db5 = createKoperasiSupabaseAdminClient();
+      await Promise.resolve(
+        db5.from('koperasi_activity_logs').insert({
+          actor_user_id: session.userId,
+          action: 'KOPERASI_PASSWORD_CHANGED',
+          entity_type: 'koperasi_member',
+          entity_id: session.memberId,
+          details: {
+            member_code: session.memberCode,
+            email: targetEmail,
+            method: 'otp',
+          },
+        })
+      ).catch(() => {});
+    } catch {
+      // Non-blocking audit log
+    }
+
+    // Kirim email notifikasi perubahan kata sandi dengan identitas Koperasi (non-blocking)
+    if (isGmailSmtpConfigured()) {
+      try {
+        const kopCfg = await getKoperasiConfig().catch(() => null);
+        const koperasiName = kopCfg?.nama_koperasi || 'Koperasi Madrasah';
+        const notice = buildPasswordChangedEmail({
+          institutionName: koperasiName,
+          institutionAddress: kopCfg?.alamat || null,
+          institutionEmail: kopCfg?.email_koperasi || null,
+          recipientName: targetFullName,
+          recipientEmail: targetEmail,
+          changedAtWib: formatWibDateTime(),
+        });
+        await sendInstitutionalEmail({
+          senderLabel: koperasiName,
+          to: targetEmail,
+          ...notice,
+        });
+      } catch {
+        // Non-blocking notification
+      }
+    }
+
+    const response = jsonNoStore({
+      ok: true,
+      message: 'Kata sandi berhasil diperbarui. Gunakan kata sandi baru pada login berikutnya.',
+    });
+    response.cookies.delete(KOPERASI_PWD_OTP_COOKIE_NAME);
+    return response;
+  } catch (err) {
+    console.error('[koperasi/profile CHANGE_PASSWORD] error:', err);
+    return jsonNoStore({ error: 'Gagal memproses perubahan kata sandi.' }, { status: 500 });
+  }
 }
