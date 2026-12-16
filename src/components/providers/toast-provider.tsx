@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  Suspense,
   createContext,
   useCallback,
   useContext,
@@ -90,13 +91,24 @@ function resolveOptions(type: ToastType, options?: ToastOptionArg): {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
-export function ToastProvider({ children }: { children: React.ReactNode }) {
+function ToastRouteChangeWatcher({ onRouteChange }: { onRouteChange: () => void }) {
   const pathname = usePathname();
+  const lastPathnameRef = useRef<string | null>(pathname);
+
+  useEffect(() => {
+    if (lastPathnameRef.current === pathname) return;
+    lastPathnameRef.current = pathname;
+    onRouteChange();
+  }, [pathname, onRouteChange]);
+
+  return null;
+}
+
+export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [theme, setThemeState] = useState<ToastTheme>('light');
   const timersRef = useRef<Map<string, TimerMeta>>(new Map());
   const toastsRef = useRef<ToastItem[]>([]);
-  const lastPathnameRef = useRef<string | null>(pathname);
 
   useEffect(() => {
     toastsRef.current = toasts;
@@ -213,10 +225,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   );
 
   // Auto-clear saat pathname berubah, kecuali toast yang diberi persistOnNavigate: true.
-  useEffect(() => {
-    if (lastPathnameRef.current === pathname) return;
-    lastPathnameRef.current = pathname;
-
+  const handleRouteChange = useCallback(() => {
     setToasts((prev) => {
       if (prev.length === 0) return prev;
       const kept: ToastItem[] = [];
@@ -230,7 +239,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       }
       return kept;
     });
-  }, [pathname, clearTimer]);
+  }, [clearTimer]);
 
   // Bersihkan seluruh timer saat unmount.
   useEffect(() => {
@@ -323,6 +332,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <ToastContext.Provider value={value}>
+      <Suspense fallback={null}>
+        <ToastRouteChangeWatcher onRouteChange={handleRouteChange} />
+      </Suspense>
       {children}
       {toasts.length > 0 && (
         <div
