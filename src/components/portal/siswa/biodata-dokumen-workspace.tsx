@@ -424,7 +424,6 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
 
     savingBiodataRef.current = true;
     setSavingBiodata(true);
-    setMessage(null);
     try {
       const res = await fetch('/api/siswa/biodata-dokumen', {
         method: 'PATCH',
@@ -482,7 +481,6 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
 
     uploadingRef.current = true;
     setUploadingType(docType);
-    setMessage(null);
     try {
       const formData = new FormData();
       formData.append('file', file);
@@ -538,7 +536,6 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
     const doc = deleteTargetDoc;
     deletingDocRef.current = true;
     setDeletingDocId(doc.id);
-    setMessage(null);
     try {
       const res = await fetch(`/api/siswa/biodata-dokumen?id=${encodeURIComponent(doc.id)}`, {
         method: 'DELETE',

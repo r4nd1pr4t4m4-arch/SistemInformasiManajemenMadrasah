@@ -148,7 +148,6 @@ export function SdmDocumentSection({
     }
     uploadingRef.current = true;
     setUploading(true);
-    setMessage(null);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
     try {

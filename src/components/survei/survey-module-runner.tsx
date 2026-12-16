@@ -400,9 +400,6 @@ export function SurveyModuleRunner({
         return next;
       });
     }
-    if (submitError) {
-      setSubmitError(null);
-    }
   }
 
   function handleRequestSubmit(e: React.FormEvent) {

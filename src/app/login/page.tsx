@@ -141,13 +141,11 @@ function LoginCardContent() {
     setConfirmPassword('');
     resetOtpState();
     setMessage(null);
-    setUrlStatusDismissed(true);
   }
 
   async function handleSendRegisterOtp(isResend = false) {
     if (otpSending || loading) return;
     setMessage(null);
-    setUrlStatusDismissed(true);
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
       setMessage({ type: 'error', text: 'Masukkan alamat email terlebih dahulu.' });
@@ -213,7 +211,6 @@ function LoginCardContent() {
     if (otpVerifying || otpVerified || loading) return;
     setMessage(null);
     setOtpVerifyFailed(false);
-    setUrlStatusDismissed(true);
     const trimmedEmail = email.trim();
     const trimmedOtp = (overrideCode ?? otpCode).trim();
     if (!isValidEmailFormat(trimmedEmail)) {
