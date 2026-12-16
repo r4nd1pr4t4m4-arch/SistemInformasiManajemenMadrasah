@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   Calendar,
   CheckCircle2,
@@ -9,7 +10,6 @@ import {
   Megaphone,
   Plus,
   Trash2,
-  X,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 
@@ -45,7 +45,18 @@ export function AlumniBoardSection({
   const [isStaff, setIsStaff] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
+  const setFeedback = useCallback(
+    (next: { type: 'ok' | 'err'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
   const [deleteTarget, setDeleteTarget] = useState<AlumniBoardPost | null>(null);
   const deleteModalRef = useRef<HTMLDivElement | null>(null);
 
@@ -213,28 +224,6 @@ export function AlumniBoardSection({
             : 'Ajukan informasi beasiswa, agenda reuni, atau lowongan untuk dibagikan ke adik kelas & sesama alumni (akan dikurasi Admin/Humas/BK sebelum tayang).'}
         </p>
       </div>
-
-      {feedback && (
-        <div
-          role={feedback.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-900'
-          }`}
-        >
-          <span className="min-w-0 break-words">{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label="Tutup pesan papan info"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {(isStaff || canSubmitBoard) && (
         <form

@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  AlertCircle,
   ArrowLeft,
   Check,
   CheckCircle2,
@@ -15,6 +14,7 @@ import {
   ShieldCheck,
   Store,
 } from 'lucide-react';
+import { useToast } from '@/components/providers/toast-provider';
 
 type BusyAction = null | 'send_otp' | 'verify_otp' | 'register';
 
@@ -52,9 +52,8 @@ export default function KoperasiRegisterPage() {
   const [showConfirmPw, setShowConfirmPw] = useState(false);
 
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
   const [memberCode, setMemberCode] = useState('');
+  const toast = useToast();
 
   const submittingRef = useRef(false);
 
@@ -124,21 +123,18 @@ export default function KoperasiRegisterPage() {
       setCountdown(0);
       setResendCooldown(0);
       setDevCode(null);
-      setInfo(null);
     }
   };
 
   const sendOtp = async () => {
     if (submittingRef.current || otpId || resendCooldown > 0) return;
     if (!isEmailValid) {
-      setError('Masukkan alamat email yang valid sebelum mengirim OTP.');
+      toast.error('Masukkan alamat email yang valid sebelum mengirim OTP.');
       return;
     }
 
     submittingRef.current = true;
     setBusyAction('send_otp');
-    setError(null);
-    setInfo(null);
     setDevCode(null);
 
     try {
@@ -149,17 +145,18 @@ export default function KoperasiRegisterPage() {
       });
       const data = await parseJsonSafe<{ ok?: boolean; message?: string; error?: string; devCode?: string }>(res);
       if (!res.ok || !data) {
-        setError(data?.error || 'Gagal mengirim OTP. Silakan coba lagi.');
+        toast.error(data?.error || 'Gagal mengirim OTP. Silakan coba lagi.');
         return;
       }
       setOtpSent(true);
       setOtpCode('');
       setCountdown(OTP_VALID_SECONDS);
       setResendCooldown(RESEND_COOLDOWN_SECONDS);
-      setInfo(data.message || 'Kode OTP 6 digit telah dikirim ke email Anda.');
+      const devSuffix = data.devCode ? ` [DEV OTP: ${String(data.devCode)}]` : '';
+      toast.success((data.message || 'Kode OTP 6 digit telah dikirim ke email Anda.') + devSuffix);
       if (data.devCode) setDevCode(String(data.devCode));
     } catch {
-      setError('Gagal terhubung ke server saat mengirim OTP. Periksa koneksi Anda.');
+      toast.error('Gagal terhubung ke server saat mengirim OTP. Periksa koneksi Anda.');
     } finally {
       submittingRef.current = false;
       setBusyAction(null);
@@ -169,17 +166,16 @@ export default function KoperasiRegisterPage() {
   const verifyOtp = async () => {
     if (submittingRef.current || otpId) return;
     if (!isEmailValid) {
-      setError('Alamat email tidak valid.');
+      toast.error('Alamat email tidak valid.');
       return;
     }
     if (otpCode.length !== 6) {
-      setError('Masukkan 6 digit kode OTP terlebih dahulu.');
+      toast.error('Masukkan 6 digit kode OTP terlebih dahulu.');
       return;
     }
 
     submittingRef.current = true;
     setBusyAction('verify_otp');
-    setError(null);
 
     try {
       const res = await fetch('/api/koperasi/auth/register-otp', {
@@ -189,16 +185,16 @@ export default function KoperasiRegisterPage() {
       });
       const data = await parseJsonSafe<{ ok?: boolean; otpId?: string; error?: string }>(res);
       if (!res.ok || !data?.otpId) {
-        setError(data?.error || 'Kode OTP salah atau kedaluwarsa.');
+        toast.error(data?.error || 'Kode OTP salah atau kedaluwarsa.');
         return;
       }
       setOtpId(data.otpId);
       setDevCode(null);
       setCountdown(0);
       setResendCooldown(0);
-      setInfo('Email terverifikasi! Lanjutkan mengisi biodata pendaftaran.');
+      toast.success('Email terverifikasi! Lanjutkan mengisi biodata pendaftaran.');
     } catch {
-      setError('Gagal terhubung ke server saat memverifikasi OTP.');
+      toast.error('Gagal terhubung ke server saat memverifikasi OTP.');
     } finally {
       submittingRef.current = false;
       setBusyAction(null);
@@ -210,32 +206,31 @@ export default function KoperasiRegisterPage() {
     if (submittingRef.current) return;
 
     if (!otpId) {
-      setError('Verifikasi OTP email terlebih dahulu.');
+      toast.error('Verifikasi OTP email terlebih dahulu.');
       return;
     }
     if (fullName.trim().length < 3) {
-      setError('Nama lengkap minimal 3 karakter.');
+      toast.error('Nama lengkap minimal 3 karakter.');
       return;
     }
     const cleanPhone = phone.trim();
     if (cleanPhone.replace(/\D/g, '').length < 9) {
-      setError('Nomor HP / WhatsApp minimal 9 digit angka.');
+      toast.error('Nomor HP / WhatsApp minimal 9 digit angka.');
       return;
     }
     if (!isPasswordStrong) {
-      setError(
+      toast.error(
         'Kata sandi belum memenuhi syarat (minimal 10 karakter, huruf besar, huruf kecil, angka, dan simbol khusus).'
       );
       return;
     }
     if (password !== confirmPassword) {
-      setError('Konfirmasi kata sandi tidak cocok.');
+      toast.error('Konfirmasi kata sandi tidak cocok.');
       return;
     }
 
     submittingRef.current = true;
     setBusyAction('register');
-    setError(null);
 
     try {
       const res = await fetch('/api/koperasi/auth/register', {
@@ -251,13 +246,14 @@ export default function KoperasiRegisterPage() {
       });
       const data = await parseJsonSafe<{ ok?: boolean; memberCode?: string; error?: string }>(res);
       if (!res.ok || !data) {
-        setError(data?.error || 'Pendaftaran gagal. Silakan periksa data Anda.');
+        toast.error(data?.error || 'Pendaftaran gagal. Silakan periksa data Anda.');
         return;
       }
       setMemberCode(data.memberCode || '');
+      toast.success('Pendaftaran akun berhasil dikirim!');
       setStep('success');
     } catch {
-      setError('Gagal terhubung ke server saat memproses pendaftaran.');
+      toast.error('Gagal terhubung ke server saat memproses pendaftaran.');
     } finally {
       submittingRef.current = false;
       setBusyAction(null);
@@ -338,27 +334,9 @@ export default function KoperasiRegisterPage() {
           </div>
         )}
 
-        {error && (
-          <div
-            role="alert"
-            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700 flex items-start gap-2.5"
-          >
-            <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
-            <span className="leading-relaxed break-words">{error}</span>
-          </div>
-        )}
-
-        {info && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800 flex items-start gap-2.5"
-          >
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
-            <span className="leading-relaxed break-words">
-              {info}
-              {devCode && <span className="ml-2 font-mono font-bold">[DEV OTP: {devCode}]</span>}
-            </span>
+        {devCode && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-mono font-bold text-amber-900">
+            [DEV OTP: {devCode}]
           </div>
         )}
 

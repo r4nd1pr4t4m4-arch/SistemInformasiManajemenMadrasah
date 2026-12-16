@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
+import { useToast } from '@/components/providers/toast-provider';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';
 import type {
@@ -56,8 +57,7 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
   const [sessionExpired, setSessionExpired] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [submittingAction, setSubmittingAction] = useState<string | null>(null);
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const globalToast = useToast();
   const refreshAbortRef = useRef<AbortController | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -73,29 +73,19 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
   const [editBookForm, setEditBookForm] = useState<BookFormState>(DEFAULT_EDIT_BOOK_FORM);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
-  const dismissToast = useCallback(() => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
-    setToast(null);
-  }, []);
-
-  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setToast({ type, message });
-    toastTimerRef.current = setTimeout(() => {
-      setToast(null);
-    }, 4500);
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: 'success' | 'error' = 'success') => {
+      if (type === 'error') {
+        globalToast.error(message);
+      } else {
+        globalToast.success(message);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-      }
       refreshAbortRef.current?.abort();
     };
   }, []);
@@ -391,32 +381,6 @@ export function PerpustakaanWorkspace({ section }: { section: PerpustakaanSectio
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {toast && (
-        <div
-          role={toast.type === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start gap-2.5 shadow-xl backdrop-blur-md transition-all ${toast.type === 'error'
-            ? 'bg-rose-50/95 border-rose-200 text-rose-950'
-            : 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-            }`}
-        >
-          {toast.type === 'error' ? (
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-          )}
-          <span className="min-w-0 flex-1 break-words">{toast.message}</span>
-          <button
-            type="button"
-            onClick={dismissToast}
-            aria-label="Tutup notifikasi"
-            className="shrink-0 p-1 rounded-lg hover:bg-black/5 text-current opacity-70 hover:opacity-100 transition"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {section === 'katalog' && (
         <KatalogSection
           books={books}

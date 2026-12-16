@@ -18,9 +18,8 @@ import {
 import {
   AkademikErrorBanner,
   AkademikLoading,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
@@ -126,7 +125,7 @@ const DEFAULT_RC_FORM: ReportCardFormState = {
 export default function LegerERaportPage() {
   const { user, roles, loading: sessionLoading, hasPermission } = usePortalSession();
   const canAccessLeger = hasPermission(LEGER_ALLOWED_ROLES);
-  const { toast, showToast, dismissToast } = useAkademikToast(4500);
+  const { showToast } = useToast();
 
   const [classroomId, setClassroomId] = useState('');
   const [viewMode, setViewMode] = useState<'TABLE' | 'CARD'>('TABLE');
@@ -489,7 +488,6 @@ export default function LegerERaportPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 pb-6">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
 
       <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4">
         {/* Header & Toolbar */}

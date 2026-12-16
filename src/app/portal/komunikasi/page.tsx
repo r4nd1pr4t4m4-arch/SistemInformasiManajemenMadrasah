@@ -1,5 +1,7 @@
 'use client';
 
+import { useToast } from '@/components/providers/toast-provider';
+
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
@@ -111,7 +113,6 @@ export default function KomunikasiPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [isStaff, setIsStaff] = useState(false);
   const [hasWaEnvToken, setHasWaEnvToken] = useState(false);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showComposeForm, setShowComposeForm] = useState(false);
 
   const [messages, setMessages] = useState<MessageRow[]>([]);
@@ -155,19 +156,23 @@ export default function KomunikasiPage() {
   });
 
   const abortRef = useRef<AbortController | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const replyDialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(replyDialogRef, Boolean(replyModal));
 
-  const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
-    setToast({ type, text });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 4500);
-  }, []);
+  const globalToast = useToast();
+  const showToast = useCallback(
+    (text: string, type: 'ok' | 'err' = 'ok') => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       abortRef.current?.abort();
     };
   }, []);
@@ -430,36 +435,6 @@ export default function KomunikasiPage() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0 overflow-x-clip">
-      {/* Floating Toast Notification */}
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 left-3 right-3 sm:left-auto sm:right-6 z-[60] sm:max-w-md p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <div className="flex items-start gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-            )}
-            <span className="[overflow-wrap:anywhere] leading-relaxed">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {loadError && (
         <div
           role="alert"

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   CheckCircle2,
@@ -233,7 +234,14 @@ export default function PortalKoperasiAksesPage() {
   const [canAssignSuperAdmin, setCanAssignSuperAdmin] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const globalToast = useToast();
+  const setToast = useCallback(
+    (msg: string | null) => {
+      if (!msg) return;
+      globalToast.success(msg);
+    },
+    [globalToast]
+  );
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | AppRole>('ALL');
@@ -274,13 +282,6 @@ export default function PortalKoperasiAksesPage() {
     () => POLICY_GROUPS.some((g) => policies[g.key] !== savedPolicies[g.key]),
     [policies, savedPolicies]
   );
-
-  // Auto-dismiss toast setelah 5 detik
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 5000);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
 
   const closeEditModal = useCallback((force = false) => {
     if (!force && savingRef.current) return;
@@ -723,27 +724,6 @@ export default function PortalKoperasiAksesPage() {
         </div>
       )}
 
-      {/* Alert Toast Success */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex items-center justify-between gap-3"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="break-words">{toast}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="rounded-lg p-1 text-emerald-600 hover:bg-emerald-100 transition shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

@@ -32,6 +32,7 @@ import {
 import type { PublicCbtStudentProfile } from '@/lib/cbt/crypto';
 import { prepareRichTextHtmlForRender } from '@/lib/security/rich-text';
 import { ARABIC_TEXT_CLASS, hasArabicText } from '@/lib/text/arabic';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   CbtMobileKeyboardButton,
   CbtMobileKeyboardDrawer,
@@ -143,7 +144,7 @@ export function CbtExamRunnerClient({
   const [lockedOut, setLockedOut] = useState(false);
   const [isPortraitWarning, setIsPortraitWarning] = useState(false);
   const [needsFullscreen, setNeedsFullscreen] = useState(false);
-  const [antiCheatNotice, setAntiCheatNotice] = useState<string | null>(null);
+  const toast = useToast();
 
   // UI & Modals
   const [isDesktop, setIsDesktop] = useState(false);
@@ -211,7 +212,6 @@ export function CbtExamRunnerClient({
   const sectionExpiryTriggeredForRef = useRef<string | null>(null);
   const lastViolationAtRef = useRef(0);
   const hasEnteredFullscreenRef = useRef(false);
-  const noticeTimerRef = useRef<number | null>(null);
   const shieldTimerRef = useRef<number | null>(null);
   const warned5mRef = useRef(false);
   const warned1mRef = useRef(false);
@@ -237,10 +237,6 @@ export function CbtExamRunnerClient({
         window.clearTimeout(tid);
       }
       timersRef.current = {};
-      if (noticeTimerRef.current) {
-        window.clearTimeout(noticeTimerRef.current);
-        noticeTimerRef.current = null;
-      }
       if (shieldTimerRef.current) {
         window.clearTimeout(shieldTimerRef.current);
         shieldTimerRef.current = null;
@@ -441,13 +437,12 @@ export function CbtExamRunnerClient({
     [attemptId, examId]
   );
 
-  const showAntiCheatNotice = useCallback((msg: string) => {
-    setAntiCheatNotice(msg);
-    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => {
-      setAntiCheatNotice(null);
-    }, 3200);
-  }, []);
+  const showAntiCheatNotice = useCallback(
+    (msg: string) => {
+      toast.warning(msg);
+    },
+    [toast]
+  );
 
   type AttemptInitPayload = {
     ok?: boolean;
@@ -3006,14 +3001,13 @@ export function CbtExamRunnerClient({
           />
         </main>
 
-        {/* Security Overlays & Notice Toast */}
+        {/* Security Overlays */}
         <CbtExamSecurityOverlays
           screenProtected={screenProtected}
           needsFullscreen={needsFullscreen}
           lockedOut={lockedOut}
           warningOverlay={warningOverlay}
           isPortraitWarning={isPortraitWarning}
-          antiCheatNotice={antiCheatNotice}
           onEnterFullscreen={() => void handleEnterFullscreen()}
           onDismissWarning={() => setWarningOverlay(null)}
         />

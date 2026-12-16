@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,7 +10,6 @@ import {
   Loader2,
   Trash2,
   Upload,
-  X,
   XCircle,
 } from 'lucide-react';
 import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
@@ -109,7 +109,7 @@ export function SdmDocumentSection({
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SdmDocumentItem | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
 
   const uploadingRef = useRef(false);
   const busyRef = useRef(false);
@@ -117,18 +117,12 @@ export function SdmDocumentSection({
   function notify(type: 'ok' | 'err', text: string) {
     if (onNotifyToast) {
       onNotifyToast(type, text);
+    } else if (type === 'err') {
+      globalToast.error(text);
     } else {
-      setMessage({ type, text });
+      globalToast.success(text);
     }
   }
-
-  useEffect(() => {
-    if (!message) return;
-    const timer = setTimeout(() => {
-      setMessage(null);
-    }, 5000);
-    return () => clearTimeout(timer);
-  }, [message]);
 
   async function handleUpload(file: File) {
     if (!canManage) {
@@ -311,28 +305,6 @@ export function SdmDocumentSection({
           </p>
         </div>
       </div>
-
-      {message && (
-        <div
-          role={message.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl text-xs font-medium border flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            message.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <span className="break-words">{message.text}</span>
-          <button
-            type="button"
-            onClick={() => setMessage(null)}
-            aria-label="Tutup pesan dokumen"
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5 -mt-1 transition cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {canManage && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs bg-slate-50 border border-slate-200/80 p-3.5 rounded-2xl">

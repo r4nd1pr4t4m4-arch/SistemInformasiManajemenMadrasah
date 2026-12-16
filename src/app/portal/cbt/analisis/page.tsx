@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import * as XLSX from 'xlsx';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
@@ -16,7 +16,6 @@ import {
   RefreshCw,
   Search,
   Users,
-  X,
 } from 'lucide-react';
 import { groupExamsBySchedule } from '@/lib/cbt/exam-grouping';
 import {
@@ -114,7 +113,18 @@ export default function CbtItemAnalysisPage() {
   const [data, setData] = useState<AnalysisData | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
+  const setToast = useCallback(
+    (next: { type: 'ok' | 'err'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   // Filter, Search & Pagination
   const [search, setSearch] = useState('');
@@ -710,34 +720,6 @@ export default function CbtItemAnalysisPage() {
             className="min-h-[36px] self-start sm:self-auto px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-100 font-semibold text-rose-700 shrink-0"
           >
             Coba Lagi
-          </button>
-        </div>
-      )}
-
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 text-xs font-medium ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-            )}
-            <span className="truncate">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}

@@ -20,6 +20,7 @@ import {
 } from '@/components/evoting/evoting-media';
 import { EvotingRichTextContent } from '@/components/evoting/evoting-rich-text';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
+import { useToast } from '@/components/providers/toast-provider';
 
 interface CandidateItem {
   id: string;
@@ -111,9 +112,9 @@ export default function EvotingBoothPage() {
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
-  const [submitError, setSubmitError] = useState('');
   const [sessionExpiredBanner, setSessionExpiredBanner] = useState('');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const toast = useToast();
 
   const submittingRef = useRef(false);
   const loggingOutRef = useRef(false);
@@ -135,7 +136,6 @@ export default function EvotingBoothPage() {
   const closeConfirmModal = useCallback(() => {
     if (submittingRef.current) return;
     setConfirmTarget(null);
-    setSubmitError('');
     restoreFocus();
   }, [restoreFocus]);
 
@@ -289,7 +289,6 @@ export default function EvotingBoothPage() {
     if (!confirmTarget || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
-    setSubmitError('');
     try {
       const res = await fetch('/api/evoting/voter/vote', {
         method: 'POST',
@@ -302,10 +301,11 @@ export default function EvotingBoothPage() {
       const d = await res.json().catch(() => ({}));
 
       if (res.status === 401) {
+        const msg =
+          d.error || 'Sesi bilik suara Anda telah berakhir atau digunakan di perangkat lain.';
         setConfirmTarget(null);
-        setSessionExpiredBanner(
-          d.error || 'Sesi bilik suara Anda telah berakhir atau digunakan di perangkat lain.'
-        );
+        setSessionExpiredBanner(msg);
+        toast.warning(msg, { persistOnNavigate: true });
         expiredRedirectTimerRef.current = window.setTimeout(() => {
           router.replace('/evoting');
         }, 1200);
@@ -322,13 +322,15 @@ export default function EvotingBoothPage() {
 
       if (res.status === 409 || res.status === 403) {
         setConfirmTarget(null);
-        setSubmitError('');
+        if (d.error) {
+          toast.warning(String(d.error));
+        }
         await loadStatus();
         return;
       }
 
       if (!res.ok) {
-        setSubmitError(d.error || 'Gagal mengirim suara. Silakan coba lagi.');
+        toast.error(d.error || 'Gagal mengirim suara. Silakan coba lagi.');
         return;
       }
 
@@ -347,14 +349,15 @@ export default function EvotingBoothPage() {
       }
 
       setConfirmTarget(null);
-      setSubmitError('');
       if (d.allVoted) {
+        toast.success('Suara Anda berhasil disimpan.', { persistOnNavigate: true });
         router.replace('/evoting/sukses');
       } else {
+        toast.success('Suara Anda berhasil disimpan.');
         await loadStatus();
       }
     } catch {
-      setSubmitError('Gagal terhubung ke server. Periksa koneksi Anda lalu coba lagi.');
+      toast.error('Gagal terhubung ke server. Periksa koneksi Anda lalu coba lagi.');
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -730,7 +733,6 @@ export default function EvotingBoothPage() {
                                   e.stopPropagation();
                                   lastTriggerElRef.current = e.currentTarget;
                                   setConfirmTarget(null);
-                                  setSubmitError('');
                                   setDetailTarget({
                                     electionId: el.id,
                                     candidateMode: el.candidate_mode,
@@ -779,7 +781,6 @@ export default function EvotingBoothPage() {
                         if (!selectedCandidate || !isOpen) return;
                         lastTriggerElRef.current = e.currentTarget;
                         setDetailTarget(null);
-                        setSubmitError('');
                         setConfirmTarget({
                           electionId: el.id,
                           electionTitle: el.title,
@@ -965,14 +966,6 @@ export default function EvotingBoothPage() {
                 Perhatian: Pilihan suara yang sudah dikirim bersifat final dan tidak dapat diubah
                 kembali.
               </p>
-              {submitError && (
-                <div
-                  role="alert"
-                  className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5 font-semibold"
-                >
-                  {submitError}
-                </div>
-              )}
             </div>
             <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-col-reverse sm:flex-row justify-end gap-2.5 shrink-0">
               <button

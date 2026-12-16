@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
-  CheckCircle2,
   Edit3,
   Expand,
   Loader2,
@@ -28,6 +27,7 @@ import {
   type EvotingLightboxSlide,
 } from '@/components/evoting/evoting-photo-lightbox';
 import { LightboxTooltip } from '@/components/ui/lightbox-tooltip';
+import { useToast } from '@/components/providers/toast-provider';
 import { EvotingRichTextEditor } from '@/components/evoting/evoting-rich-text';
 import { stripHtmlToPlainText } from '@/lib/security/rich-text';
 
@@ -142,7 +142,18 @@ export default function PortalEvotingCandidatesPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [pageError, setPageError] = useState('');
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
-  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const toast = useToast();
+  const setNotice = useCallback(
+    (next: { type: 'success' | 'error'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'error') {
+        toast.error(next.text);
+      } else {
+        toast.success(next.text);
+      }
+    },
+    [toast]
+  );
   const [searchQuery, setSearchQuery] = useState('');
 
   // Modal Tambah / Edit Kandidat
@@ -644,35 +655,6 @@ export default function PortalEvotingCandidatesPage() {
           )}
         </div>
       </div>
-
-      {/* Feedback Banner */}
-      {notice && (
-        <div
-          role={notice.type === 'error' ? 'alert' : 'status'}
-          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
-            notice.type === 'error'
-              ? 'border-red-200 bg-red-50 text-red-700'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {notice.type === 'error' ? (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            )}
-            <span className="break-words">{notice.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {pageError && elections.length > 0 && (
         <div

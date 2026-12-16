@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   CheckCircle2,
@@ -11,7 +12,6 @@ import {
   LogIn,
   RefreshCw,
   User,
-  X,
 } from 'lucide-react';
 import { PermissionDeniedState } from '@/components/ui/state-views';
 import { PERMISSIONS } from '@/lib/auth/rbac';
@@ -42,7 +42,6 @@ import {
   type GuardianSelfPayload,
   type SelfSdmRoleScope,
   type SelfSdmSection,
-  type ToastState,
 } from './self-sdm/types';
 
 export type { SelfSdmRoleScope, SelfSdmSection };
@@ -77,8 +76,7 @@ export function SelfSdmWorkspace({
   const [guardians, setGuardians] = useState<GuardianSelfPayload[]>([]);
   const [savingGtk, setSavingGtk] = useState(false);
   const [savingGuardianId, setSavingGuardianId] = useState<string | null>(null);
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const globalToast = useToast();
   const loadAbortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
@@ -120,15 +118,19 @@ export function SelfSdmWorkspace({
       : params.get('guardianId') || '';
   });
 
-  const showToast = useCallback((type: 'ok' | 'err', text: string) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4500);
-  }, []);
+  const showToast = useCallback(
+    (type: 'ok' | 'err', text: string) => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       loadAbortRef.current?.abort();
     };
   }, []);
@@ -578,35 +580,6 @@ export function SelfSdmWorkspace({
               </button>
             )}
           </div>
-        </div>
-      )}
-
-      {toast && (
-        <div
-          role={toast.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-2.5 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-            ) : (
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            )}
-            <span className="break-words leading-relaxed">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
       )}
 

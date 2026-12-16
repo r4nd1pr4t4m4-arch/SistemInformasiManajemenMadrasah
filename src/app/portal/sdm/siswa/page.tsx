@@ -8,9 +8,8 @@ import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-porta
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
   AkademikErrorBanner,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   buildStudentPayload,
   EMPTY_FORM,
@@ -46,7 +45,7 @@ export default function ManajemenSiswaPage() {
   const [serverCanManage, setServerCanManage] = useState<boolean | null>(null);
   const canManage = serverCanManage ?? sessionCanManage;
 
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const [items, setItems] = useState<StudentItem[]>([]);
   const [accounts, setAccounts] = useState<ActiveAccount[]>([]);
@@ -424,7 +423,6 @@ export default function ManajemenSiswaPage() {
         </div>
       </div>
 
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
 
       <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
 

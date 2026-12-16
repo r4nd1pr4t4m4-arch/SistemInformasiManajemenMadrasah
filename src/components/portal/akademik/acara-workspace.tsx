@@ -7,9 +7,8 @@ import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   AkademikErrorBanner,
   AkademikLoading,
-  AkademikToast,
-  useAkademikToast,
 } from './akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import { KegiatanSection } from './acara/kegiatan-section';
 import { KonfirmasiSection } from './acara/konfirmasi-section';
 import { UpacaraSection } from './acara/upacara-section';
@@ -37,7 +36,7 @@ export function AcaraWorkspace({ section }: { section: AcaraSection }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
   const [submitting, setSubmitting] = useState(false);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const [events, setEvents] = useState<SchoolEvent[]>([]);
   const [teachers, setTeachers] = useState<TeacherOpt[]>([]);
@@ -241,7 +240,6 @@ export function AcaraWorkspace({ section }: { section: AcaraSection }) {
 
   return (
     <div className="w-full max-w-7xl mx-auto space-y-5 sm:space-y-6 min-w-0">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       <AkademikErrorBanner error={loadError} onRetry={loadData} />
 
       <div className="glass-card rounded-3xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">

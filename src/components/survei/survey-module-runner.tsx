@@ -1,7 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   ArrowRight,
@@ -212,7 +213,14 @@ export function SurveyModuleRunner({
     Record<string, Record<string, number | string>>
   >({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const globalToast = useToast();
+  const setSubmitError = useCallback(
+    (msg: string | null) => {
+      if (!msg) return;
+      globalToast.error(msg);
+    },
+    [globalToast]
+  );
   const [submitting, setSubmitting] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
 
@@ -934,16 +942,6 @@ export function SurveyModuleRunner({
                         <strong className="text-slate-900">4</strong> = Sangat
                         Setuju
                       </div>
-                    </div>
-                  )}
-
-                  {submitError && (
-                    <div
-                      role="alert"
-                      className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-800"
-                    >
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span className="min-w-0 break-words">{submitError}</span>
                     </div>
                   )}
 

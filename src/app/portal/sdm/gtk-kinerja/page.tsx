@@ -23,9 +23,8 @@ import { isMadrasahInstitution } from '@/lib/domain/gtk-identity';
 import {
   AkademikErrorBanner,
   AkademikModal,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import { DigitalGtkCard } from '@/components/portal/cards/digital-card-viewer';
 import { parseDecimalInput } from '@/lib/validation/decimal';
 import { DecimalInput } from '@/components/ui/decimal-input';
@@ -116,7 +115,7 @@ export default function SdmGtkModernPage() {
   const [canViewAll, setCanViewAll] = useState(false);
   const [myTeacherId, setMyTeacherId] = useState<string | null>(null);
 
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
   const school = useInstitutionSettings();
   const isMadrasah = isMadrasahInstitution(school.institution_type);
 
@@ -380,7 +379,6 @@ export default function SdmGtkModernPage() {
 
   return (
     <div className="w-full min-w-0 max-w-6xl mx-auto space-y-5 sm:space-y-6 overflow-x-clip">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
 
       <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
 

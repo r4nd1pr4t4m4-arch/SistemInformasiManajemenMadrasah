@@ -7,9 +7,8 @@ import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
   AkademikErrorBanner,
   AkademikLoading,
-  AkademikToast,
-  useAkademikToast,
 } from './akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import type {
   ClassroomRow,
   EnrollmentRow,
@@ -116,7 +115,7 @@ export function KelasJadwalWorkspace({ section }: { section: KelasJadwalSection 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const [teachers, setTeachers] = useState<TeacherOpt[]>([]);
   const [homeroomTeacherCandidates, setHomeroomTeacherCandidates] = useState<TeacherOpt[]>([]);
@@ -243,7 +242,6 @@ export function KelasJadwalWorkspace({ section }: { section: KelasJadwalSection 
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 min-w-0 overflow-x-clip">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       {isUnauthorized ? (
         <div
           role="alert"

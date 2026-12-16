@@ -1,5 +1,7 @@
 'use client';
 
+import { useToast } from '@/components/providers/toast-provider';
+
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
@@ -64,7 +66,7 @@ export default function TahfidzTrackerPage() {
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
 
   const [form, setForm] = useState(() => ({
     student_id: '',
@@ -80,17 +82,20 @@ export default function TahfidzTrackerPage() {
   }));
 
   const abortRef = useRef<AbortController | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
-    setToast({ type, text });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 4500);
-  }, []);
+  const showToast = useCallback(
+    (text: string, type: 'ok' | 'err' = 'ok') => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       abortRef.current?.abort();
     };
   }, []);
@@ -236,34 +241,6 @@ export default function TahfidzTrackerPage() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-2 ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-900'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {loadError && (
         <div

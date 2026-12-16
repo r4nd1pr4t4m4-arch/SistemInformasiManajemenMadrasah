@@ -1,9 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertTriangle,
-  CheckCircle2,
   Download,
   Eye,
   FileText,
@@ -72,7 +72,14 @@ export function AlumniGraduationDocsModal({
 }: AlumniGraduationDocsModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const globalToast = useToast();
+  const setNotice = useCallback(
+    (next: string | null) => {
+      if (!next) return;
+      globalToast.success(next);
+    },
+    [globalToast]
+  );
   const [canAccess, setCanAccess] = useState(false);
   const [birthDate, setBirthDate] = useState<string | null>(null);
   const [motherName, setMotherName] = useState<string | null>(null);
@@ -185,7 +192,7 @@ export function AlumniGraduationDocsModal({
       window.clearTimeout(timer);
       loadAbortRef.current?.abort();
     };
-  }, [student, loadDocs]);
+  }, [student, loadDocs, setNotice]);
 
   useEffect(() => {
     if (!student) return;
@@ -397,13 +404,6 @@ export function AlumniGraduationDocsModal({
               <span>{error}</span>
             </div>
           )}
-          {notice && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
-              <span>{notice}</span>
-            </div>
-          )}
-
           {loading ? (
             <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />

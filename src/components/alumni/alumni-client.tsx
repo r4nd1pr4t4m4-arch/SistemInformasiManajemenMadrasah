@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Calendar,
@@ -60,7 +61,18 @@ export function AlumniClient() {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
+  const setFeedback = useCallback(
+    (next: { type: 'ok' | 'err'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   const [educationLevel, setEducationLevel] = useState<string>('MA');
   const [stats, setStats] = useState({
@@ -364,24 +376,6 @@ export function AlumniClient() {
               Bantu lembaga memperbarui data akreditasi &amp; jejaring alumni.
             </p>
           </div>
-          {feedback && (
-            <div
-              role={feedback.type === 'err' ? 'alert' : 'status'}
-              aria-live="polite"
-              className={`p-3.5 rounded-2xl border flex items-start gap-2 text-xs ${
-                feedback.type === 'ok'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                  : 'bg-rose-50 border-rose-200 text-rose-900'
-              }`}
-            >
-              {feedback.type === 'ok' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              )}
-              <span className="leading-relaxed [overflow-wrap:anywhere]">{feedback.text}</span>
-            </div>
-          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="space-y-1">
               <label htmlFor="alumni-name" className="block text-xs font-semibold text-slate-700">

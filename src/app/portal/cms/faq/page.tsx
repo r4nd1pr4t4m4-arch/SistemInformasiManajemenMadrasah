@@ -9,6 +9,7 @@ import {
   type FormEvent,
 } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
@@ -190,7 +191,7 @@ export default function CmsFaqPage() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
 
   // Import state
   const [showImportPanel, setShowImportPanel] = useState(false);
@@ -198,7 +199,6 @@ export default function CmsFaqPage() {
   const [importFileName, setImportFileName] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const singleDeleteModalRef = useRef<HTMLDivElement | null>(null);
@@ -207,15 +207,19 @@ export default function CmsFaqPage() {
   useFocusTrap(singleDeleteModalRef, Boolean(confirmDeleteFaq));
   useFocusTrap(batchDeleteModalRef, confirmBatchDeleteOpen);
 
-  const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4500);
-  }, []);
+  const showToast = useCallback(
+    (text: string, type: 'ok' | 'err' = 'ok') => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       abortRef.current?.abort();
     };
   }, []);
@@ -585,34 +589,6 @@ export default function CmsFaqPage() {
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 min-w-0 overflow-x-clip">
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-2 ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-900'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-            ) : (
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-            )}
-            <span className="[overflow-wrap:anywhere]">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {canManage && (
         <div className="glass-card rounded-3xl p-5 sm:p-6 space-y-4">

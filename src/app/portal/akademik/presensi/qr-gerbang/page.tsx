@@ -3,12 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import jsQR from 'jsqr';
+import { useToast } from '@/components/providers/toast-provider';
 import {
-  AlertCircle,
-  AlertTriangle,
   Camera,
   CameraOff,
-  CheckCircle2,
   Flashlight,
   Loader2,
   QrCode,
@@ -177,7 +175,7 @@ export default function QrGerbangPage() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [detectorMode, setDetectorMode] = useState<'native' | 'jsqr' | null>(null);
   const [scanFlash, setScanFlash] = useState<'ok' | 'warn' | 'err' | null>(null);
-  const [statusMsg, setStatusMsg] = useState<FeedbackState | null>(null);
+  const toast = useToast();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -223,7 +221,13 @@ export default function QrGerbangPage() {
 
   const triggerFeedback = useCallback(
     (feedback: FeedbackState) => {
-      setStatusMsg(feedback);
+      if (feedback.type === 'err') {
+        toast.error(feedback.text);
+      } else if (feedback.type === 'warn') {
+        toast.warning(feedback.text);
+      } else {
+        toast.success(feedback.text);
+      }
       setScanFlash(feedback.type);
       if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
       flashTimerRef.current = window.setTimeout(() => setScanFlash(null), 400);
@@ -231,7 +235,7 @@ export default function QrGerbangPage() {
         playBeepTone(ensureAudioContext(), feedback.type);
       }
     },
-    [ensureAudioContext]
+    [ensureAudioContext, toast]
   );
 
   const triggerFeedbackRef = useRef(triggerFeedback);
@@ -672,33 +676,11 @@ export default function QrGerbangPage() {
           </div>
         )}
 
-        {statusMsg && (
-          <div
-            role={statusMsg.type === 'err' ? 'alert' : 'status'}
-            aria-live="polite"
-            className={`p-3.5 sm:p-4 rounded-2xl border text-xs sm:text-sm font-semibold flex flex-wrap items-center justify-between gap-2.5 transition-colors ${
-              statusMsg.type === 'ok'
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                : statusMsg.type === 'warn'
-                  ? 'bg-amber-50 border-amber-300 text-amber-950'
-                  : 'bg-rose-50 border-rose-300 text-rose-950'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              {statusMsg.type === 'ok' ? (
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-              ) : statusMsg.type === 'warn' ? (
-                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-              ) : (
-                <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
-              )}
-              <span className="[overflow-wrap:anywhere]">{statusMsg.text}</span>
-            </div>
-            {pendingCount > 0 && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/80 text-slate-700 shrink-0">
-                <Loader2 className="w-3 h-3 animate-spin" /> {pendingCount} diproses
-              </span>
-            )}
+        {pendingCount > 0 && (
+          <div className="flex justify-end">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700">
+              <Loader2 className="w-3 h-3 animate-spin" /> {pendingCount} diproses
+            </span>
           </div>
         )}
 

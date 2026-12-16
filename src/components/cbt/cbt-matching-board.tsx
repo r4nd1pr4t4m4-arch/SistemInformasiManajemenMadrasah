@@ -9,9 +9,10 @@ import {
   useRef,
   useState,
 } from 'react';
-import { AlertCircle, Check, ChevronDown, ChevronUp, Link2, Unlink, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Link2, Unlink, X } from 'lucide-react';
 import { prepareRichTextHtmlForRender, stripHtmlToPlainText } from '@/lib/security/rich-text';
 import { resolveCbtMediaUrl } from '@/lib/cbt/media-url';
+import { useToast } from '@/components/providers/toast-provider';
 
 export interface MatchingOptionItem {
   id: string;
@@ -100,7 +101,7 @@ export function CbtMatchingBoard({
   const [activeLeftId, setActiveLeftId] = useState<string | null>(null);
   const [mobileOpenLeftId, setMobileOpenLeftId] = useState<string | null>(null);
   const [hoveredRightKey, setHoveredRightKey] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const toast = useToast();
   const [lines, setLines] = useState<LineCoords[]>([]);
   const [previewLine, setPreviewLine] = useState<{
     x1: number;
@@ -231,11 +232,9 @@ export function CbtMatchingBoard({
     const next = { ...pairs };
     delete next[leftId];
     onChange(next);
-    setNotice(null);
   }
 
   function handleLeftClick(leftId: string) {
-    setNotice(null);
     if (activeLeftId === leftId) {
       setActiveLeftId(null);
       return;
@@ -254,14 +253,13 @@ export function CbtMatchingBoard({
 
     // Aturan ketat 1-ke-1: tolak jika opsi kanan sudah dipakai item kiri lain
     if (owner && owner.leftId !== leftId) {
-      setNotice(
+      toast.warning(
         `Pilihan kanan ini sudah dipasangkan dengan nomor ${owner.leftIndex + 1}. Lepas pasangan tersebut terlebih dahulu jika ingin memindahkannya.`
       );
       return false;
     }
 
     onChange({ ...pairs, [leftId]: rightKey });
-    setNotice(null);
     return true;
   }
 
@@ -272,7 +270,7 @@ export function CbtMatchingBoard({
       if (owner) {
         unlinkLeft(owner.leftId);
       } else {
-        setNotice(
+        toast.warning(
           'Ketuk terlebih dahulu pernyataan di sebelah kiri, lalu ketuk pasangannya di sebelah kanan.'
         );
       }
@@ -320,7 +318,6 @@ export function CbtMatchingBoard({
               onChange({});
               setActiveLeftId(null);
               setMobileOpenLeftId(null);
-              setNotice(null);
             }}
             className="text-[11px] font-bold text-rose-600 hover:underline inline-flex items-center gap-1 shrink-0"
           >
@@ -329,13 +326,6 @@ export function CbtMatchingBoard({
           </button>
         )}
       </div>
-
-      {notice && (
-        <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <span className="min-w-0 flex-1 break-words">{notice}</span>
-        </div>
-      )}
 
       {/* =================================================================== */}
       {/* MODE 1: LAYAR >= 640px (Landscape Mobile / Tablet / Desktop)        */}

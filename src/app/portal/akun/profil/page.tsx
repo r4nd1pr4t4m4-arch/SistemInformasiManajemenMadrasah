@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   CheckCircle2,
@@ -48,37 +49,40 @@ export default function AkunProfilPage() {
   const [saving, setSaving] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [avatarDraft, setAvatarDraft] = useState<AvatarDraft | null>(null);
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const globalToast = useToast();
   const profileAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
   const redirectingRef = useRef(false);
   const [profile, setProfile] = useState<AccountProfile>(DEFAULT_ACCOUNT_PROFILE);
   const [savedPhone, setSavedPhone] = useState('');
 
-  const showToast = useCallback((type: 'ok' | 'err', msg: string) => {
-    if (!isMountedRef.current) return;
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, msg });
-    toastTimerRef.current = setTimeout(() => {
-      if (isMountedRef.current) setToast(null);
-    }, 4500);
-  }, []);
+  const showToast = useCallback(
+    (type: 'ok' | 'err', msg: string) => {
+      if (!isMountedRef.current) return;
+      if (type === 'err') {
+        globalToast.error(msg);
+      } else {
+        globalToast.success(msg);
+      }
+    },
+    [globalToast]
+  );
 
   const handleSessionExpired = useCallback(() => {
     if (redirectingRef.current) return;
     redirectingRef.current = true;
     clearPortalSessionCache();
-    showToast('err', 'Sesi login Anda telah berakhir. Mengalihkan ke halaman login...');
+    globalToast.error('Sesi login Anda telah berakhir. Mengalihkan ke halaman login...', {
+      persistOnNavigate: true,
+    });
     router.replace('/login?next=/portal/akun/profil');
-  }, [router, showToast]);
+  }, [router, globalToast]);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       profileAbortRef.current?.abort();
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
 
@@ -319,35 +323,6 @@ export default function AkunProfilPage() {
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
-      {toast && (
-        <div
-          role={toast.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-            ) : (
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-            )}
-            <span className="leading-relaxed break-words">{toast.msg}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Header Ringkas & Pintasan Keamanan Akun */}
       <div className="glass-card rounded-3xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="min-w-0">

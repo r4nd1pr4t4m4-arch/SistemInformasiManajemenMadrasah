@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import { Search, UserPlus } from 'lucide-react';
 import {
   DEFAULT_PATHWAY_DOCUMENTS,
@@ -55,7 +56,14 @@ export function PpdbContent() {
 
   const [submitting, setSubmitting] = useState(false);
   const [submitProgress, setSubmitProgress] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const globalToast = useToast();
+  const setErrorMsg = useCallback(
+    (msg: string | null) => {
+      if (!msg) return;
+      globalToast.error(msg);
+    },
+    [globalToast]
+  );
   const [uploadWarnings, setUploadWarnings] = useState<string[]>([]);
   const [submittedCard, setSubmittedCard] = useState<RegistrationCardData | null>(null);
 
@@ -426,7 +434,7 @@ export function PpdbContent() {
                     hasActivePeriod={hasActivePeriod}
                     submitting={submitting}
                     submitProgress={submitProgress}
-                    errorMsg={errorMsg}
+                    errorMsg={null}
                     errorBannerRef={errorBannerRef}
                     onAddressChange={handleAddressChange}
                     onFileSelect={handleFileSelect}

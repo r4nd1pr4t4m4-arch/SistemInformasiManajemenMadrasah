@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Check,
@@ -46,8 +47,17 @@ export default function ManajemenMfaPage() {
   const [verifyErrorNonce, setVerifyErrorNonce] = useState(0);
   const [busy, setBusy] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
+  const globalToast = useToast();
+  const setFeedback = useCallback(
+    (next: { type: 'success' | 'error'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'error') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
   );
 
   // Modals konfirmasi
@@ -573,35 +583,6 @@ export default function ManajemenMfaPage() {
           {verifiedCount > 0 ? 'MFA Aktif' : 'MFA Nonaktif'}
         </span>
       </div>
-
-      {feedback && (
-        <div
-          role={feedback.type === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`p-3.5 sm:p-4 rounded-2xl text-xs font-medium flex items-start sm:items-center justify-between gap-3 ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 border border-rose-200 text-rose-700'
-              : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-          }`}
-        >
-          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-            {feedback.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
-            )}
-            <span className="break-words leading-relaxed">{feedback.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label="Tutup notifikasi"
-            className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 transition shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6">
         {/* Tambah Faktor MFA */}

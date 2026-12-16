@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertTriangle,
   Ban,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -161,7 +161,18 @@ export default function CbtParticipantsPage() {
   const [configured, setConfigured] = useState(true);
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
   const [authError, setAuthError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
+  const setToast = useCallback(
+    (next: { type: 'ok' | 'err'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   const [participants, setParticipants] = useState<ParticipantRow[]>([]);
   const [classrooms, setClassrooms] = useState<ClassroomOpt[]>([]);
@@ -351,7 +362,7 @@ export default function CbtParticipantsPage() {
         }
       }
     },
-    [canManageParticipants, classroomId, examPeriodId, handleAuthFailure]
+    [canManageParticipants, classroomId, examPeriodId, handleAuthFailure, setToast]
   );
 
   useEffect(() => {
@@ -1002,35 +1013,6 @@ export default function CbtParticipantsPage() {
           </button>
         </div>
       </section>
-
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`rounded-2xl border p-3.5 text-xs flex items-center justify-between gap-3 ${
-            toast.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-rose-200 bg-rose-50 text-rose-800'
-          }`}
-        >
-          <div className="flex items-start sm:items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup pemberitahuan"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {skippedNoNisn.length > 0 && (
         <div

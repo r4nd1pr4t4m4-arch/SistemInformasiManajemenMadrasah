@@ -5,7 +5,6 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   CalendarRange,
-  CheckCircle2,
   Edit3,
   Loader2,
   LogIn,
@@ -24,6 +23,7 @@ import type {
   EvotingCommitteeRole,
   EvotingElectionStatus,
 } from '@/lib/evoting/types';
+import { useToast } from '@/components/providers/toast-provider';
 
 interface ElectionRow {
   id: string;
@@ -166,7 +166,18 @@ export default function PortalEvotingElectionsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [pageError, setPageError] = useState('');
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
-  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const toast = useToast();
+  const setNotice = useCallback(
+    (next: { type: 'success' | 'error'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'error') {
+        toast.error(next.text);
+      } else {
+        toast.success(next.text);
+      }
+    },
+    [toast]
+  );
 
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -1022,35 +1033,6 @@ export default function PortalEvotingElectionsPage() {
           )}
         </div>
       </div>
-
-      {/* Feedback Notice / Refresh Error */}
-      {notice && (
-        <div
-          role={notice.type === 'error' ? 'alert' : 'status'}
-          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium ${
-            notice.type === 'error'
-              ? 'border-red-200 bg-red-50 text-red-700'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {notice.type === 'error' ? (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            )}
-            <span className="break-words">{notice.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {pageError && elections.length > 0 && (
         <div

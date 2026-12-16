@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { CodeBoxInput } from '@/components/ui/code-box-input';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Ban,
@@ -323,8 +324,17 @@ export function TteManagementClient() {
   const [approveAllowPublic, setApproveAllowPublic] = useState(false);
   const [sendingOtp, setSendingOtp] = useState(false);
   const [tteOtpCooldown, setTteOtpCooldown] = useState(0);
-  const [otpNotice, setOtpNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
+  const globalToast = useToast();
+  const setOtpNotice = useCallback(
+    (next: { type: 'success' | 'error'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'error') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
   );
   const [approving, setApproving] = useState(false);
   const [approveModalError, setApproveModalError] = useState<string | null>(null);
@@ -2448,16 +2458,6 @@ export function TteManagementClient() {
                           : 'Kirim OTP'}
                     </button>
                   </div>
-                )}
-
-                {otpNotice && approveMethod === 'OTP' && (
-                  <p
-                    className={`text-xs font-medium ${
-                      otpNotice.type === 'success' ? 'text-emerald-700' : 'text-rose-700'
-                    }`}
-                  >
-                    {otpNotice.text}
-                  </p>
                 )}
 
                 {approveMethod === 'MFA' && !authCapabilities.hasMfa && (

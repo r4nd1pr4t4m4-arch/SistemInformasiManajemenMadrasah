@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import { BellRing, CheckCircle2, Info, Loader2, Share, ShieldAlert, X } from 'lucide-react';
 import { usePwa } from '@/components/providers/pwa-provider';
 import {
@@ -25,8 +26,17 @@ export function PushOptInBanner({
   const [visible, setVisible] = useState(false);
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('default');
   const [subscribing, setSubscribing] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
+  const globalToast = useToast();
+  const setFeedback = useCallback(
+    (next: { type: 'success' | 'error'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'error') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
   );
 
   useEffect(() => {
@@ -160,21 +170,6 @@ export function PushOptInBanner({
                 {audienceType === 'PUBLIC'
                   ? 'Dapatkan pemberitahuan langsung saat pengumuman, PPDB, atau berita terbaru diterbitkan.'
                   : 'Terima info pengumuman, presensi siswa, tagihan SPP, nilai, dan layanan akademik secara real-time.'}
-              </p>
-            )}
-
-            {feedback && (
-              <p
-                className={`mt-1.5 text-xs font-medium flex items-center gap-1.5 ${
-                  feedback.type === 'success' ? 'text-emerald-700' : 'text-rose-600'
-                }`}
-              >
-                {feedback.type === 'success' ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Info className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>{feedback.text}</span>
               </p>
             )}
           </div>

@@ -33,9 +33,8 @@ import {
   AkademikErrorBanner,
   AkademikLoading,
   AkademikModal,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 
 interface ConfirmationOpt {
   id: string;
@@ -99,7 +98,7 @@ export default function JurnalAcaraPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
   const [submitting, setSubmitting] = useState(false);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
@@ -408,7 +407,6 @@ export default function JurnalAcaraPage() {
 
   return (
     <div className="w-full max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       <AkademikErrorBanner error={loadError} onRetry={loadData} />
 
       <div className="glass-card rounded-3xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">

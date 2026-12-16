@@ -5,7 +5,6 @@ import Link from 'next/link';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
-  CheckCircle2,
   Database,
   Download,
   FileSpreadsheet,
@@ -25,6 +24,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useToast } from '@/components/providers/toast-provider';
 
 interface ElectionOption {
   id: string;
@@ -207,7 +207,18 @@ export default function PortalEvotingVotersPage() {
   const [confirmError, setConfirmError] = useState('');
 
   // Feedback banner
-  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const toast = useToast();
+  const setNotice = useCallback(
+    (next: { type: 'success' | 'error'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'error') {
+        toast.error(next.text);
+      } else {
+        toast.success(next.text);
+      }
+    },
+    [toast]
+  );
 
   const electionsAbortRef = useRef<AbortController | null>(null);
   const votersAbortRef = useRef<AbortController | null>(null);
@@ -457,7 +468,7 @@ export default function PortalEvotingVotersPage() {
         }
       }
     },
-    [selectedElectionId, page, statusFilter, debouncedSearch, selectedClasses, handleUnauthorized]
+    [selectedElectionId, page, statusFilter, debouncedSearch, selectedClasses, handleUnauthorized, setNotice]
   );
 
   useEffect(() => {
@@ -1360,35 +1371,6 @@ export default function PortalEvotingVotersPage() {
           )}
         </div>
       </div>
-
-      {/* Feedback Banner */}
-      {notice && (
-        <div
-          role={notice.type === 'error' ? 'alert' : 'status'}
-          className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
-            notice.type === 'error'
-              ? 'bg-red-50 border-red-200 text-red-700'
-              : 'bg-blue-50 border-blue-200 text-blue-800'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {notice.type === 'error' ? (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            )}
-            <span className="break-words">{notice.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {gateExpiresAt && (
         <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">

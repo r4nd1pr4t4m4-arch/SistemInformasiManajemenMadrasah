@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
+import { useToast } from '@/components/providers/toast-provider';
 import autoTable from 'jspdf-autotable';
 import {
   AlertCircle,
@@ -134,7 +135,7 @@ export default function KasRkasPage() {
   const [spjModalEntry, setSpjModalEntry] = useState<CashbookRow | null>(null);
   const [spjDraft, setSpjDraft] = useState<SpjChecklist>({ ...DEFAULT_SPJ_CHECKLIST });
   const [savingSpj, setSavingSpj] = useState(false);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
   const [bkuPage, setBkuPage] = useState(1);
   const [budgetPage, setBudgetPage] = useState(1);
 
@@ -199,7 +200,6 @@ export default function KasRkasPage() {
     notes: '',
   }));
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sarprasModalRef = useRef<HTMLDivElement>(null);
   const spjModalRef = useRef<HTMLDivElement>(null);
@@ -300,11 +300,16 @@ export default function KasRkasPage() {
     closeDeleteBudgetModal,
   ]);
 
-  const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => setToast(null), 5000);
-  }, []);
+  const showToast = useCallback(
+    (text: string, type: 'ok' | 'err' = 'ok') => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   const handleSessionExpired = useCallback(() => {
     setSessionExpired(true);
@@ -312,7 +317,6 @@ export default function KasRkasPage() {
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       abortRef.current?.abort();
     };
   }, []);
@@ -1011,34 +1015,6 @@ export default function KasRkasPage() {
         </div>
       </div>
 
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`rounded-2xl px-4 py-3 text-xs font-semibold flex items-center justify-between gap-2 ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border border-rose-200 text-rose-800'
-          }`}
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 shrink-0" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 transition shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {loadError && (
         <div

@@ -9,9 +9,8 @@ import { isMadrasahInstitution, validateGtkIdentityInput } from '@/lib/domain/gt
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
   AkademikErrorBanner,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import { GtkListSection } from '@/components/portal/sdm/gtk/gtk-list-section';
 import {
   GtkDeleteModal,
@@ -45,7 +44,7 @@ export default function ManajemenGtkPage() {
   const [serverCanManage, setServerCanManage] = useState<boolean | null>(null);
   const canManage = serverCanManage ?? sessionCanManage;
 
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const [items, setItems] = useState<GtkItem[]>([]);
   const [accounts, setAccounts] = useState<ActiveAccount[]>([]);
@@ -566,7 +565,6 @@ export default function ManajemenGtkPage() {
         </div>
       </div>
 
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
 
       <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
 

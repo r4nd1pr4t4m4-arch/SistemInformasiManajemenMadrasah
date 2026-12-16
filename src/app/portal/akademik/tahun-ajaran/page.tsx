@@ -24,9 +24,8 @@ import {
   AkademikErrorBanner,
   AkademikLoading,
   AkademikModal,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 
 interface AcademicYearRow {
   id: string;
@@ -74,7 +73,7 @@ export default function TahunAjaranPage() {
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
   const [canManage, setCanManage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   // Modal states
   const [activateTarget, setActivateTarget] = useState<AcademicYearRow | null>(null);
@@ -465,7 +464,6 @@ export default function TahunAjaranPage() {
 
   return (
     <div className="w-full max-w-6xl mx-auto space-y-5 sm:space-y-6 min-w-0">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
 
       <div

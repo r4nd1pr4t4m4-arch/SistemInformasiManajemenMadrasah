@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
-  CheckCircle2,
   FileText,
   ImagePlus,
   Loader2,
@@ -22,6 +21,7 @@ import {
   EvotingInstitutionLogo,
   resolveEvotingImageSrc,
 } from '@/components/evoting/evoting-media';
+import { useToast } from '@/components/providers/toast-provider';
 
 interface InstitutionPreviewInfo {
   name?: string;
@@ -190,11 +190,10 @@ export default function PortalEvotingSettingsPage() {
   const [initialConfig, setInitialConfig] = useState<EvotingGlobalConfig | null>(null);
   const [maxAttemptsInput, setMaxAttemptsInput] = useState('5');
   const [uploadingLogo, setUploadingLogo] = useState(false);
-  const [logoUploadError, setLogoUploadError] = useState('');
-  const [savedBanner, setSavedBanner] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [maintenanceModalOpen, setMaintenanceModalOpen] = useState(false);
+  const toast = useToast();
 
   const abortRef = useRef<AbortController | null>(null);
   const saveLockRef = useRef(false);
@@ -207,7 +206,6 @@ export default function PortalEvotingSettingsPage() {
     setLoading(true);
     setErrorMsg('');
     setErrorStatus(null);
-    setSavedBanner('');
 
     try {
       const res = await fetch('/api/evoting/admin/settings', {
@@ -267,19 +265,18 @@ export default function PortalEvotingSettingsPage() {
 
     const cleanTitle = config.APP_TITLE.trim();
     if (cleanTitle.length < 2 || cleanTitle.length > 100) {
-      setErrorMsg('Judul aplikasi eVoting harus terdiri dari 2 sampai 100 karakter.');
+      toast.error('Judul aplikasi eVoting harus terdiri dari 2 sampai 100 karakter.');
       return;
     }
 
     const parsedAttempts = Number.parseInt(maxAttemptsInput, 10);
     if (!Number.isFinite(parsedAttempts) || parsedAttempts < 3 || parsedAttempts > 20) {
-      setErrorMsg('Maksimum gagal login harus berupa angka antara 3 sampai 20.');
+      toast.error('Maksimum gagal login harus berupa angka antara 3 sampai 20.');
       return;
     }
 
     saveLockRef.current = true;
     setSaving(true);
-    setSavedBanner('');
     setErrorMsg('');
     setErrorStatus(null);
     try {
@@ -303,18 +300,19 @@ export default function PortalEvotingSettingsPage() {
         setErrorStatus(401);
         setConfig(null);
         setErrorMsg('Sesi Anda telah berakhir. Silakan login kembali ke Portal SIMMS.');
+        toast.error('Sesi Anda telah berakhir. Silakan login kembali ke Portal SIMMS.');
         return;
       }
       if (!res.ok || !d?.config) {
-        setErrorMsg(d?.error || 'Gagal menyimpan pengaturan.');
+        toast.error(d?.error || 'Gagal menyimpan pengaturan.');
         return;
       }
       setConfig(d.config);
       setInitialConfig(d.config);
       setMaxAttemptsInput(String(d.config.MAX_LOGIN_ATTEMPTS));
-      setSavedBanner('Pengaturan global eVoting berhasil disimpan.');
+      toast.success('Pengaturan global eVoting berhasil disimpan.');
     } catch {
-      setErrorMsg('Koneksi terganggu saat menyimpan pengaturan.');
+      toast.error('Koneksi terganggu saat menyimpan pengaturan.');
     } finally {
       saveLockRef.current = false;
       setSaving(false);
@@ -337,12 +335,11 @@ export default function PortalEvotingSettingsPage() {
     e.target.value = '';
     if (!rawFile || !config) return;
 
-    setLogoUploadError('');
     setUploadingLogo(true);
     try {
       const pngFile = await convertImageFileToPngFile(rawFile);
       if (pngFile.size > 2 * 1024 * 1024) {
-        setLogoUploadError('Ukuran logo hasil konversi melebihi 2 MB. Gunakan gambar beresolusi lebih kecil.');
+        toast.error('Ukuran logo hasil konversi melebihi 2 MB. Gunakan gambar beresolusi lebih kecil.');
         return;
       }
       const fd = new FormData();
@@ -353,12 +350,13 @@ export default function PortalEvotingSettingsPage() {
       });
       const d = await parseJsonSafe<{ logoUrl?: string; error?: string }>(res);
       if (!res.ok || !d?.logoUrl) {
-        setLogoUploadError(d?.error || 'Gagal mengunggah Logo Kedua.');
+        toast.error(d?.error || 'Gagal mengunggah Logo Kedua.');
         return;
       }
       setConfig((prev) => (prev ? { ...prev, PDF_SECONDARY_LOGO_URL: d.logoUrl! } : prev));
+      toast.success('Logo kedua berhasil diunggah.');
     } catch (err) {
-      setLogoUploadError(
+      toast.error(
         err instanceof Error ? err.message : 'Gagal memproses file logo kedua.'
       );
     } finally {
@@ -371,8 +369,6 @@ export default function PortalEvotingSettingsPage() {
     setConfig(initialConfig);
     setMaxAttemptsInput(String(initialConfig.MAX_LOGIN_ATTEMPTS));
     setErrorMsg('');
-    setLogoUploadError('');
-    setSavedBanner('');
   }
 
   const isDirty =
@@ -470,43 +466,6 @@ export default function PortalEvotingSettingsPage() {
           {institutionName ? ` (${institutionName})` : ''}.
         </p>
       </div>
-
-      {savedBanner && (
-        <div
-          role="status"
-          className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs sm:text-sm flex items-center justify-between gap-2"
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span className="break-words">{savedBanner}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setSavedBanner('')}
-            aria-label="Tutup pesan sukses"
-            className="p-1 rounded-lg hover:bg-emerald-100 shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div
-          role="alert"
-          className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm flex items-center justify-between gap-2"
-        >
-          <span className="break-words">{errorMsg}</span>
-          <button
-            type="button"
-            onClick={() => setErrorMsg('')}
-            aria-label="Tutup pesan error"
-            className="p-1 rounded-lg hover:bg-red-100 shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       <form onSubmit={handleSave} className="space-y-5">
         <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xs">
@@ -683,7 +642,6 @@ export default function PortalEvotingSettingsPage() {
               onChange={(e) => setConfig({ ...config, PDF_SECONDARY_LOGO_URL: e.target.value })}
               className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            {logoUploadError && <p className="text-xs text-red-600">{logoUploadError}</p>}
             <p className="text-[11px] text-slate-500">
               File yang diunggah otomatis dikonversi ke PNG transparan agar kompatibel penuh saat
               dicetak ke PDF.

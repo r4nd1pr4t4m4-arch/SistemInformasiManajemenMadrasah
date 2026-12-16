@@ -1,101 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { X } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import {
   EmptyState,
   ErrorState,
   LoadingState,
 } from '@/components/ui/state-views';
-
-export interface ToastState {
-  type: 'success' | 'error';
-  text: string;
-}
-
-/**
- * Manages toast notifications with automatic cleanup of prior timers
- * so rapid consecutive actions never dismiss a newer message early.
- */
-export function useAkademikToast(durationMs = 5000) {
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const dismissToast = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    setToast(null);
-  }, []);
-
-  const showToast = useCallback(
-    (type: 'success' | 'error', text: string) => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
-      setToast({ type, text });
-      timerRef.current = setTimeout(() => {
-        setToast(null);
-        timerRef.current = null;
-      }, durationMs);
-    },
-    [durationMs]
-  );
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  return { toast, showToast, dismissToast };
-}
-
-export function AkademikToast({
-  toast,
-  onDismiss,
-}: {
-  toast: ToastState | null;
-  onDismiss?: () => void;
-}) {
-  if (!toast) return null;
-  return (
-    <div
-      aria-live="polite"
-      className="fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] pointer-events-none"
-    >
-      <div
-        role={toast.type === 'error' ? 'alert' : 'status'}
-        className={`pointer-events-auto rounded-2xl p-3.5 sm:p-4 border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-          toast.type === 'success'
-            ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-            : 'bg-rose-50/95 border-rose-200 text-rose-950'
-        }`}
-      >
-        <div className="flex items-start gap-2.5 min-w-0">
-          {toast.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-          )}
-          <span className="leading-relaxed break-words">{toast.text}</span>
-        </div>
-        {onDismiss && (
-          <button
-            type="button"
-            onClick={onDismiss}
-            aria-label="Tutup notifikasi"
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-black/5 shrink-0 -mr-1.5 -mt-1 transition"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
 
 export function AkademikLoading({ label = 'Memuat data...' }: { label?: string }) {
   return (

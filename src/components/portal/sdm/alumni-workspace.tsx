@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   Briefcase,
   CheckCircle2,
@@ -12,7 +13,6 @@ import {
   RefreshCw,
   ShieldAlert,
   UserPlus,
-  X,
 } from 'lucide-react';
 import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
 import { PERMISSIONS } from '@/lib/auth/rbac';
@@ -68,7 +68,18 @@ export function SdmAlumniWorkspace({ section }: { section: SdmAlumniSection }) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<null | 'unauthenticated' | 'forbidden'>(null);
-  const [message, setMessage] = useState<WorkspaceMessage | null>(null);
+  const globalToast = useToast();
+  const setMessage = useCallback(
+    (next: WorkspaceMessage | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   const [graduateModalOpen, setGraduateModalOpen] = useState(false);
   const [createTracerOpen, setCreateTracerOpen] = useState(false);
@@ -76,14 +87,6 @@ export function SdmAlumniWorkspace({ section }: { section: SdmAlumniSection }) {
   const requestIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const hasLoadedOnceRef = useRef(false);
-
-  useEffect(() => {
-    if (!message) return;
-    const timer = window.setTimeout(() => {
-      setMessage(null);
-    }, 5000);
-    return () => window.clearTimeout(timer);
-  }, [message]);
 
   const loadData = useCallback(async (isManualRefresh = false) => {
     abortControllerRef.current?.abort();
@@ -291,28 +294,6 @@ export function SdmAlumniWorkspace({ section }: { section: SdmAlumniSection }) {
           )}
         </div>
       </div>
-
-      {message && (
-        <div
-          role={message.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl text-xs font-medium border flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            message.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <span className="break-words leading-relaxed">{message.text}</span>
-          <button
-            type="button"
-            onClick={() => setMessage(null)}
-            aria-label="Tutup pesan"
-            className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 transition cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
 

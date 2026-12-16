@@ -8,9 +8,8 @@ import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
   AkademikErrorBanner,
   AkademikLoading,
-  AkademikToast,
-  useAkademikToast,
 } from './akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import type {
   BapRow,
   ClassroomOpt,
@@ -191,7 +190,7 @@ export function UjianWorkspace({ section }: { section: UjianSection }) {
   const [submitting, setSubmitting] = useState(false);
   const [removeRoomMemberModal, setRemoveRoomMemberModal] =
     useState<RemoveRoomMemberModalState | null>(null);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
   const abortRef = useRef<AbortController | null>(null);
 
   const [teachers, setTeachers] = useState<TeacherOpt[]>([]);
@@ -481,7 +480,6 @@ export function UjianWorkspace({ section }: { section: UjianSection }) {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 min-w-0 overflow-x-clip">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       {isUnauthorized ? (
         <div
           role="alert"

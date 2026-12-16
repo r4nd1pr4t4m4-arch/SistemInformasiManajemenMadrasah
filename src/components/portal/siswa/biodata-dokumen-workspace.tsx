@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
-  CheckCircle2,
   FileCheck2,
   Loader2,
   LogIn,
@@ -13,7 +13,6 @@ import {
   ShieldAlert,
   Trash2,
   UserCheck,
-  X,
 } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
@@ -83,9 +82,8 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
   const [docNumbers, setDocNumbers] = useState<Record<string, string>>({});
   const [otherTitle, setOtherTitle] = useState('');
   const [docFilter, setDocFilter] = useState<DocFilter>('ALL');
-  const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const deleteModalRef = useRef<HTMLDivElement | null>(null);
@@ -96,15 +94,16 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
 
   useFocusTrap(deleteModalRef, Boolean(deleteTargetDoc));
 
-  const showToast = useCallback((type: 'ok' | 'err', text: string) => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setMessage({ type, text });
-    toastTimerRef.current = setTimeout(() => {
-      setMessage(null);
-    }, 5000);
-  }, []);
+  const showToast = useCallback(
+    (type: 'ok' | 'err', text: string) => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   const handleAuthResponseStatus = useCallback(
     (status: number, fallbackMessage?: string): boolean => {
@@ -131,9 +130,6 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-      }
       loadAbortRef.current?.abort();
     };
   }, []);
@@ -774,36 +770,6 @@ export function BiodataDokumenWorkspace({ section }: { section: BiodataDokumenSe
           </Link>
         </div>
       </div>
-
-      {/* Floating Toast Notification */}
-      {message && (
-        <div
-          role={message.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl text-xs font-medium border flex items-start justify-between gap-2.5 shadow-xl backdrop-blur-md transition-all ${
-            message.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            {message.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-            ) : (
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-            )}
-            <span className="min-w-0 break-words leading-relaxed">{message.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setMessage(null)}
-            className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 text-slate-500 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-            aria-label="Tutup notifikasi"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* Ringkasan Status Siswa */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">

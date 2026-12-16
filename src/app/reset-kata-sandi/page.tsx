@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   ArrowLeft,
@@ -50,8 +51,17 @@ export default function ResetKataSandiPage() {
   const [submitting, setSubmitting] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
   const captcha = useSmartCaptcha(true, { action: 'reset_otp' });
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null
+  const globalToast = useToast();
+  const setFeedback = useCallback(
+    (next: { type: 'success' | 'error'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'error') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
   );
 
   const isBusy = submitting || sendingOtp;
@@ -360,31 +370,21 @@ export default function ResetKataSandiPage() {
             </button>
           </div>
 
-          {feedback && (
+          {resetSuccess && (
             <div
-              role="alert"
+              role="status"
               aria-live="polite"
-              className={`p-3.5 rounded-2xl text-xs font-medium flex items-start gap-2.5 leading-relaxed [overflow-wrap:anywhere] ${
-                feedback.type === 'error'
-                  ? 'bg-rose-50 border border-rose-200 text-rose-700'
-                  : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-              }`}
+              className="p-3.5 rounded-2xl text-xs font-medium flex items-start gap-2.5 leading-relaxed bg-emerald-50 border border-emerald-200 text-emerald-800"
             >
-              {feedback.type === 'error' ? (
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
-              )}
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
               <div className="min-w-0 flex-1 space-y-1.5">
-                <p>{feedback.text}</p>
-                {resetSuccess && (
-                  <Link
-                    href="/login"
-                    className="min-h-[36px] inline-flex items-center gap-1 font-bold text-emerald-700 hover:underline"
-                  >
-                    Masuk ke Portal Sekarang →
-                  </Link>
-                )}
+                <p>Kata sandi Anda berhasil diperbarui. Silakan masuk menggunakan kata sandi baru.</p>
+                <Link
+                  href="/login"
+                  className="min-h-[36px] inline-flex items-center gap-1 font-bold text-emerald-700 hover:underline"
+                >
+                  Masuk ke Portal Sekarang →
+                </Link>
               </div>
             </div>
           )}

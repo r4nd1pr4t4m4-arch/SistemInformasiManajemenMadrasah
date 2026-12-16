@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   CheckCircle2,
@@ -87,7 +88,7 @@ export default function PersuratanTemplatePage() {
   const [submittingAction, setSubmittingAction] = useState<'CREATE' | 'MERGE' | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteTpl, setConfirmDeleteTpl] = useState<TemplateRow | null>(null);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
 
@@ -109,21 +110,24 @@ export default function PersuratanTemplatePage() {
   }));
 
   const abortRef = useRef<AbortController | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const deleteModalRef = useRef<HTMLDivElement | null>(null);
 
   const isDeleteModalOpen = Boolean(canManage && confirmDeleteTpl);
   useFocusTrap(deleteModalRef, isDeleteModalOpen);
 
-  const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
-    setToast({ type, text });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 5000);
-  }, []);
+  const showToast = useCallback(
+    (text: string, type: 'ok' | 'err' = 'ok') => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       abortRef.current?.abort();
     };
   }, []);
@@ -381,34 +385,6 @@ export default function PersuratanTemplatePage() {
         </div>
       )}
 
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-2 ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-900'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 transition"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {loadError && (
         <div

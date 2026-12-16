@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   AlertTriangle,
@@ -129,7 +130,7 @@ export default function TabunganPengayaanPage() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [unauthDismissed, setUnauthDismissed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
 
   const [perms, setPerms] = useState({
     canManageSavings: false,
@@ -171,7 +172,6 @@ export default function TabunganPengayaanPage() {
   const [confirmReason, setConfirmReason] = useState('');
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestIdRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
   const busyRef = useRef(false);
@@ -183,14 +183,16 @@ export default function TabunganPengayaanPage() {
 
   useFocusTrap(confirmModalRef, Boolean(sessionActive && confirmModal));
 
-  const showToast = useCallback((type: 'ok' | 'err', text: string) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 5000);
-  }, []);
+  const showToast = useCallback(
+    (type: 'ok' | 'err', text: string) => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   const handleUnauthorized = useCallback(() => {
     clearPortalSessionCache();
@@ -206,12 +208,6 @@ export default function TabunganPengayaanPage() {
     setConfirmReason('');
     setConfirmError(null);
   }, [busy]);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
 
   useEffect(() => {
     if (!confirmModal) return;
@@ -631,36 +627,6 @@ export default function TabunganPengayaanPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6 min-w-0">
-      {/* Floating Toast */}
-      {toast && (
-        <div
-          role={toast.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <div className="flex items-start sm:items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5 sm:mt-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5 sm:mt-0" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-md hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {(isUnauthenticated || sessionExpired) && (
         <div
           role="alert"

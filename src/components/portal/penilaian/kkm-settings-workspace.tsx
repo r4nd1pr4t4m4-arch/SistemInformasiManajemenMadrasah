@@ -22,9 +22,8 @@ import {
   AkademikErrorBanner,
   AkademikLoading,
   AkademikModal,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import { DEFAULT_KKM_SCORE, type KkmMode } from '@/lib/domain/penilaian';
 import { parseDecimalInput } from '@/lib/validation/decimal';
 import { DecimalInput } from '@/components/ui/decimal-input';
@@ -63,7 +62,7 @@ function parseKkmInput(raw: string | undefined): { valid: boolean; value: number
 }
 
 export function KkmSettingsWorkspace() {
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -496,7 +495,6 @@ export function KkmSettingsWorkspace() {
 
   return (
     <div className="w-full max-w-6xl mx-auto space-y-5 pb-6 min-w-0">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       <AkademikErrorBanner error={error} onRetry={() => void loadKkm(true)} />
 
       {/* Header Card */}

@@ -38,6 +38,7 @@ import {
 } from '@/lib/cbt/types';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-portal-session';
+import { useToast } from '@/components/providers/toast-provider';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { NoSearchResultState, PermissionDeniedState } from '@/components/ui/state-views';
 import {
@@ -196,8 +197,8 @@ export default function CbtDashboardPage() {
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedPinId, setCopiedPinId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const toast = useToast();
 
   // Filter & pagination state for Today Exams
   const [examStatusFilter, setExamStatusFilter] = useState<ExamStatusFilter>('ALL');
@@ -217,7 +218,6 @@ export default function CbtDashboardPage() {
   const copyLinkTimerRef = useRef<number | null>(null);
   const copyPinTimerRef = useRef<number | null>(null);
   const modalPinTimerRef = useRef<number | null>(null);
-  const feedbackTimerRef = useRef<number | null>(null);
 
   const examModalRef = useRef<HTMLDivElement>(null);
   const copyLinkModalRef = useRef<HTMLDivElement>(null);
@@ -231,16 +231,16 @@ export default function CbtDashboardPage() {
     setModalLinkCopied(false);
   }, []);
 
-  const showTransientFeedback = useCallback((type: 'ok' | 'err', text: string) => {
-    setFeedback({ type, text });
-    if (feedbackTimerRef.current !== null) {
-      window.clearTimeout(feedbackTimerRef.current);
-    }
-    feedbackTimerRef.current = window.setTimeout(() => {
-      setFeedback(null);
-      feedbackTimerRef.current = null;
-    }, 3200);
-  }, []);
+  const showTransientFeedback = useCallback(
+    (type: 'ok' | 'err', text: string) => {
+      if (type === 'err') {
+        toast.error(text);
+      } else {
+        toast.success(text);
+      }
+    },
+    [toast]
+  );
 
   const loadDashboard = useCallback(
     async (isManualRefresh = false) => {
@@ -354,7 +354,6 @@ export default function CbtDashboardPage() {
       if (copyLinkTimerRef.current !== null) window.clearTimeout(copyLinkTimerRef.current);
       if (copyPinTimerRef.current !== null) window.clearTimeout(copyPinTimerRef.current);
       if (modalPinTimerRef.current !== null) window.clearTimeout(modalPinTimerRef.current);
-      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     };
   }, []);
 
@@ -746,36 +745,6 @@ export default function CbtDashboardPage() {
           </button>
         </div>
       </section>
-
-      {/* Transient Feedback Banner */}
-      {feedback && (
-        <div
-          role={feedback.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`rounded-2xl border px-4 py-3 text-xs flex items-center justify-between gap-3 ${
-            feedback.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-rose-200 bg-rose-50 text-rose-900'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {feedback.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-            )}
-            <span className="font-medium break-words">{feedback.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* Banner Status Koneksi DB-3 */}
       {!initialLoading && data && !data.configured && (

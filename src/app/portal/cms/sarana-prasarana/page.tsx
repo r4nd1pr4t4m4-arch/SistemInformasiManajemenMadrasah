@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Building2,
@@ -132,18 +133,19 @@ export default function ManajemenSaranaPrasaranaPage() {
   const [search, setSearch] = useState('');
   const [filterCondition, setFilterCondition] = useState<string>('ALL');
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const globalToast = useToast();
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const deleteModalRef = useRef<HTMLDivElement | null>(null);
 
   useFocusTrap(deleteModalRef, Boolean(confirmDeleteItem));
 
   function notify(type: 'ok' | 'err', msg: string) {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, msg });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4000);
+    if (type === 'err') {
+      globalToast.error(msg);
+    } else {
+      globalToast.success(msg);
+    }
   }
 
   const loadFacilities = useCallback(async (isSilent = false) => {
@@ -194,12 +196,6 @@ export default function ManajemenSaranaPrasaranaPage() {
       });
 
     return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
   }, []);
 
   useEffect(() => {
@@ -380,34 +376,6 @@ export default function ManajemenSaranaPrasaranaPage() {
           );
         })}
       </nav>
-
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${toast.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-            }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 shrink-0" />
-            )}
-            <span className="break-words">{toast.msg}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5 -mt-1"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {/* Ringkasan Statistik */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">

@@ -13,7 +13,8 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
-import { AkademikErrorBanner, AkademikToast, useAkademikToast } from './akademik-ui';
+import { AkademikErrorBanner } from './akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   buildExportPayload,
   exportRecapToPdf,
@@ -57,7 +58,7 @@ export function RekapAbsensiWorkspace({ section }: { section: RekapAbsensiSectio
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
   const [isGlobalRecapViewer, setIsGlobalRecapViewer] = useState(true);
   const [isPicketTeacher, setIsPicketTeacher] = useState(false);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const [monthValue, setMonthValue] = useState(initialMonth);
   const [startDate, setStartDate] = useState(initialRange.start);
@@ -469,7 +470,6 @@ export function RekapAbsensiWorkspace({ section }: { section: RekapAbsensiSectio
         </div>
       </div>
 
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
 
       {/* Print Header */}

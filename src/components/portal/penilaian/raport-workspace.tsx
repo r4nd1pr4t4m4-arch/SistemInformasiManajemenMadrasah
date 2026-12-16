@@ -21,9 +21,8 @@ import {
 import {
   AkademikErrorBanner,
   AkademikLoading,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import { PenilaianConfirmModal } from '@/components/portal/penilaian/confirm-modal';
 import {
   computeRaportScore,
@@ -64,7 +63,7 @@ export function RaportWorkspace({
   onDirtyChange,
   onAuthError,
 }: RaportWorkspaceProps) {
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const sortedClassrooms = useMemo(() => sortClassroomsAsc(classrooms), [classrooms]);
 
@@ -460,7 +459,6 @@ export function RaportWorkspace({
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 pb-6">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       <AkademikErrorBanner error={error} onRetry={loadRaport} />
 
       {/* Header */}

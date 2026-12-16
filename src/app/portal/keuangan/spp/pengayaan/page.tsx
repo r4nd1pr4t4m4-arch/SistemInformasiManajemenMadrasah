@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import { usePathname } from 'next/navigation';
 import {
   AlertTriangle,
@@ -181,7 +182,7 @@ export default function SppPengayaanPage() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [unauthDismissed, setUnauthDismissed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
 
   const [perms, setPerms] = useState({
     isSppView: false,
@@ -263,7 +264,6 @@ export default function SppPengayaanPage() {
   const [reviewDispModal, setReviewDispModal] = useState<ReviewDispModalState | null>(null);
   const [reviewDispNotes, setReviewDispNotes] = useState('');
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const hasLoadedOnceRef = useRef(false);
   const busyRef = useRef(false);
@@ -277,14 +277,16 @@ export default function SppPengayaanPage() {
   const showSessionExpiredModal = sessionExpired || (isUnauthenticated && !unauthDismissed);
   const loginHref = `/login?next=${encodeURIComponent(pathname || '/portal/keuangan/spp/pengayaan')}`;
 
-  const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 5500);
-  }, []);
+  const showToast = useCallback(
+    (text: string, type: 'ok' | 'err' = 'ok') => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   const handleUnauthorized = useCallback(() => {
     clearPortalSessionCache();
@@ -296,7 +298,6 @@ export default function SppPengayaanPage() {
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       abortRef.current?.abort();
     };
   }, []);
@@ -771,35 +772,6 @@ export default function SppPengayaanPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6 min-w-0">
-      {toast && (
-        <div
-          role={toast.type === 'ok' ? 'status' : 'alert'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'ok'
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-              : 'bg-rose-50/95 border-rose-200 text-rose-950'
-          }`}
-        >
-          <div className="flex items-start sm:items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-md hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 min-w-0">
         <div className="min-w-0">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold">

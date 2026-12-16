@@ -2,6 +2,7 @@
 
 import type { FormEvent } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import { AlertCircle, CalendarCheck, RefreshCw, Search, UserPlus } from 'lucide-react';
 import type { RegistrationCardData } from '@/components/ppdb/registration-card';
 import {
@@ -43,7 +44,14 @@ export function MutasiContent() {
 
   const [docFiles, setDocFiles] = useState<Record<string, MutasiDocItem>>({});
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const globalToast = useToast();
+  const setErrorMsg = useCallback(
+    (msg: string) => {
+      if (!msg) return;
+      globalToast.error(msg);
+    },
+    [globalToast]
+  );
   const [finalGradeModalOpen, setFinalGradeModalOpen] = useState(false);
   const [submittedCard, setSubmittedCard] = useState<RegistrationCardData | null>(null);
   const [checkCode, setCheckCode] = useState('');
@@ -436,7 +444,7 @@ export function MutasiContent() {
               addressResetKey={addressResetKey}
               docFiles={docFiles}
               submitting={submitting}
-              errorMsg={errorMsg}
+              errorMsg=""
               errorBannerRef={errorBannerRef}
               submittedCard={submittedCard}
               onFieldChange={handleFieldChange}

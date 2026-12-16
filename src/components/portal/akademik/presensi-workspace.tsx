@@ -9,9 +9,8 @@ import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
   AkademikErrorBanner,
   AkademikLoading,
-  AkademikToast,
-  useAkademikToast,
 } from './akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   type ClassroomOpt,
   type DelegationRow,
@@ -171,7 +170,7 @@ export function PresensiWorkspace({ section }: { section: PresensiSection }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
   const abortRef = useRef<AbortController | null>(null);
 
   const [teachers, setTeachers] = useState<TeacherOpt[]>([]);
@@ -621,7 +620,6 @@ export function PresensiWorkspace({ section }: { section: PresensiSection }) {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 min-w-0 overflow-x-clip">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       {isUnauthorized ? (
         <div
           role="alert"

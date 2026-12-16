@@ -17,9 +17,8 @@ import {
   AkademikEmptyState,
   AkademikErrorBanner,
   AkademikModal,
-  AkademikToast,
-  useAkademikToast,
 } from './akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 
 const DAY_NAMES: Record<number, string> = {
   1: 'Senin',
@@ -125,7 +124,7 @@ export function PiketKelasWorkspace() {
   const [submitting, setSubmitting] = useState(false);
   const [picketSearch, setPicketSearch] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<PicketItem | null>(null);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
   const abortRef = useRef<AbortController | null>(null);
 
   const [form, setForm] = useState({
@@ -382,7 +381,6 @@ export function PiketKelasWorkspace() {
         </div>
       </div>
 
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       {isUnauthorized ? (
         <div
           role="alert"

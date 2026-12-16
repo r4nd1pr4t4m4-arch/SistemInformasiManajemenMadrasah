@@ -9,13 +9,13 @@ import {
   type FormEvent,
 } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import * as XLSX from 'xlsx';
 import {
   Activity,
   AlertTriangle,
   ArrowLeft,
   Bell,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
@@ -33,7 +33,6 @@ import {
   ShieldAlert,
   Square,
   Unlock,
-  X,
 } from 'lucide-react';
 import {
   generateCbtRoomAttendancePdf,
@@ -126,7 +125,18 @@ export default function CbtLiveMonitoringPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
+  const setToast = useCallback(
+    (next: { type: 'ok' | 'err'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   // Modals & Drawer
   const [logPanelStudentId, setLogPanelStudentId] = useState<string | null>(null);
@@ -742,34 +752,6 @@ export default function CbtLiveMonitoringPage() {
           </button>
         </div>
       </div>
-
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          className={`rounded-2xl border p-3.5 text-xs flex items-start justify-between gap-2.5 ${
-            toast.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-rose-200 bg-rose-50 text-rose-800'
-          }`}
-        >
-          <div className="flex items-start gap-2 min-w-0 flex-1">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {loadError && (
         <div

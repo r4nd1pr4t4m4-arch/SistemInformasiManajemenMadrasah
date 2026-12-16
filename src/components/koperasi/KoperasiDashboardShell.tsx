@@ -57,6 +57,7 @@ import {
 import type { KoperasiPermission, KoperasiSessionUser } from '@/lib/koperasi/types';
 import { loadKoperasiCart } from '@/lib/koperasi/cart-storage';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
+import { useToast, type ToastType } from '@/components/providers/toast-provider';
 
 export interface KoperasiOverviewData {
   memberStats: {
@@ -116,7 +117,7 @@ interface KoperasiDashboardContextValue {
   hasPerm: (perm: KoperasiPermission) => boolean;
   refreshCartCount: () => void;
   reloadOverview: () => Promise<void>;
-  showToast: (msg: string, type?: 'success' | 'error') => void;
+  showToast: (msg: string, type?: ToastType) => void;
 }
 
 const KoperasiDashboardContext = createContext<KoperasiDashboardContextValue | null>(null);
@@ -326,11 +327,11 @@ export function KoperasiDashboardShell({
   const [markingAllRead, setMarkingAllRead] = useState(false);
 
   const [cartCount, setCartCount] = useState(0);
-  const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
 
+  const { showToast: pushGlobalToast, setTheme: setToastTheme } = useToast();
+
   // Refs untuk stabilitas, cleanup, scroll container, dan deteksi outside-click
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const redirectingRef = useRef(false);
   const logoutInFlightRef = useRef(false);
   const lastActivityRef = useRef<number>(0);
@@ -348,24 +349,18 @@ export function KoperasiDashboardShell({
     scrollContainerRef.current?.scrollTo({ top: 0 });
   }, [pathname]);
 
-  const showToast = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setToast({ msg, type });
-    toastTimerRef.current = setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 4000);
-  }, []);
-
+  // Sinkronkan tema dark mode Koperasi ke ToastProvider global
   useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-      }
-    };
-  }, []);
+    setToastTheme(darkMode ? 'dark' : 'light');
+    return () => setToastTheme('light');
+  }, [darkMode, setToastTheme]);
+
+  const showToast = useCallback(
+    (msg: string, type: ToastType = 'success') => {
+      pushGlobalToast(type, msg);
+    },
+    [pushGlobalToast]
+  );
 
   const redirectToLogin = useCallback((expired = false) => {
     if (redirectingRef.current) return;
@@ -1700,36 +1695,6 @@ export function KoperasiDashboardShell({
             })}
           </nav>
         </div>
-
-        {/* Toast Notifikasi Global */}
-        {toast && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="fixed bottom-20 right-4 z-[70] max-w-[calc(100vw-2rem)] lg:bottom-6"
-          >
-            <div
-              className={`rounded-xl px-4 py-3 text-xs font-bold shadow-lg flex items-center gap-2.5 ${
-                toast.type === 'error' ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
-              }`}
-            >
-              {toast.type === 'error' ? (
-                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              )}
-              <span className="break-words">{toast.msg}</span>
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                aria-label="Tutup notifikasi"
-                className="ml-1 rounded-lg p-1 hover:bg-white/20 shrink-0"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Modal Konfirmasi Logout (pengganti window.confirm, anti klik ganda) */}
         {logoutModalOpen && (

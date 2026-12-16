@@ -7,9 +7,8 @@ import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
 import {
   AkademikErrorBanner,
   AkademikLoading,
-  AkademikToast,
-  useAkademikToast,
 } from './akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import { AgendaSection } from './kalender/agenda-section';
 import { LogJtmSection } from './kalender/log-jtm-section';
 import { KalenderVisualGrid } from './kalender-visual-export';
@@ -35,7 +34,7 @@ export function KalenderWorkspace({ section }: { section: KalenderSection }) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const [events, setEvents] = useState<CalendarEventRow[]>([]);
   const [logs, setLogs] = useState<PaidHolidayLogRow[]>([]);
@@ -244,7 +243,6 @@ export function KalenderWorkspace({ section }: { section: KalenderSection }) {
 
   return (
     <div className="w-full max-w-7xl mx-auto space-y-5 sm:space-y-6 min-w-0">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       <AkademikErrorBanner error={loadError} onRetry={handleRefresh} />
 
       {section === 'agenda' && (

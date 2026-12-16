@@ -2,15 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   Activity,
-  AlertTriangle,
   ArrowLeft,
   BarChart3,
   BookOpenCheck,
   CalendarRange,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -27,7 +26,6 @@ import {
   Square,
   Trash2,
   UserPlus,
-  X,
 } from 'lucide-react';
 import {
   CBT_EXAM_CATEGORY_LABELS,
@@ -276,7 +274,18 @@ export default function CbtExamsPage() {
   const [serverIsAdmin, setServerIsAdmin] = useState(false);
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
   const [authError, setAuthError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
+  const setToast = useCallback(
+    (next: { type: 'ok' | 'err'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   const canManageAdmin = canViewPage && clientCanAdmin && serverIsAdmin;
 
@@ -514,7 +523,7 @@ export default function CbtExamsPage() {
         }
       }
     },
-    [canViewPage, handleAuthFailure]
+    [canViewPage, handleAuthFailure, setToast]
   );
 
   useEffect(() => {
@@ -1377,35 +1386,6 @@ export default function CbtExamsPage() {
             dikelola oleh Admin/Kurikulum. Buka jadwal untuk mengisi <strong>Bank Soal</strong>,
             melihat <strong>Preview</strong>, <strong>Nilai</strong>, dan <strong>Analisis</strong>.
           </span>
-        </div>
-      )}
-
-      {toast && (
-        <div
-          role={toast.type === 'err' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`rounded-2xl border p-3.5 text-xs flex items-center justify-between gap-3 ${
-            toast.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-rose-200 bg-rose-50 text-rose-800'
-          }`}
-        >
-          <div className="flex items-start sm:items-center gap-2 min-w-0">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup pemberitahuan"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
       )}
 

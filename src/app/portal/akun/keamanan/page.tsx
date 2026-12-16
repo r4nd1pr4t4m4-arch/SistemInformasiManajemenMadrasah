@@ -1,5 +1,7 @@
 'use client';
 
+import { useToast } from '@/components/providers/toast-provider';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -65,7 +67,18 @@ export default function AkunKeamananPage() {
 
   const [revoking, setRevoking] = useState(false);
   const [confirmRevokeOpen, setConfirmRevokeOpen] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const globalToast = useToast();
+  const setFeedback = useCallback(
+    (next: { type: 'ok' | 'err'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
   const [knownModules, setKnownModules] = useState<string[]>(BASE_AUDIT_MODULES);
@@ -272,35 +285,6 @@ export default function AkunKeamananPage() {
             </Link>
           </div>
         </div>
-
-        {feedback && (
-          <div
-            role={feedback.type === 'err' ? 'alert' : 'status'}
-            aria-live="polite"
-            className={`p-3.5 rounded-2xl border text-xs font-medium flex items-start justify-between gap-2 ${
-              feedback.type === 'ok'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-rose-50 border-rose-200 text-rose-900'
-            }`}
-          >
-            <div className="flex items-start gap-2 min-w-0">
-              {feedback.type === 'ok' ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-              ) : (
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-              )}
-              <span className="[overflow-wrap:anywhere] leading-relaxed">{feedback.text}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setFeedback(null)}
-              aria-label="Tutup pesan status"
-              className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
 
         <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1 min-w-0">

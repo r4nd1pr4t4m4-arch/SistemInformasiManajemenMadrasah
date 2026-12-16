@@ -7,9 +7,8 @@ import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
   AkademikErrorBanner,
   AkademikLoading,
-  AkademikToast,
-  useAkademikToast,
 } from './akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import type {
   ActiveAccountRow,
   BukuIndukSection,
@@ -66,7 +65,7 @@ export function BukuIndukWorkspace({ section }: { section: BukuIndukSection }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [teachers, setTeachers] = useState<TeacherRow[]>([]);
@@ -175,7 +174,6 @@ export function BukuIndukWorkspace({ section }: { section: BukuIndukSection }) {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 min-w-0 overflow-x-clip">
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
       {isUnauthorized ? (
         <div
           role="alert"

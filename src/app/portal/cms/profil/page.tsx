@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Building2,
@@ -50,12 +51,11 @@ export default function CmsProfilPage() {
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [confirmRemoveLogo, setConfirmRemoveLogo] = useState(false);
-  const [toast, setToast] = useState<ToastState | null>(null);
+  const globalToast = useToast();
   const [settings, setSettings] = useState<InstitutionSettings | null>(null);
   const [geoLatInput, setGeoLatInput] = useState('');
   const [geoLngInput, setGeoLngInput] = useState('');
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -100,16 +100,12 @@ export default function CmsProfilPage() {
     };
   }, [retryTick]);
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
-
   function showToast(type: ToastState['type'], message: string) {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, message });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4500);
+    if (type === 'error') {
+      globalToast.error(message);
+    } else {
+      globalToast.success(message);
+    }
   }
 
   function buildSettingsPayload(override?: Partial<InstitutionSettings>) {
@@ -364,35 +360,6 @@ export default function CmsProfilPage() {
           );
         })}
       </nav>
-
-      {toast && (
-        <div
-          role={toast.type === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'error'
-              ? 'bg-rose-50/95 border-rose-200 text-rose-950'
-              : 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            )}
-            <span className="break-words">{toast.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {settings && (
         <form onSubmit={handleSaveSettings} className="glass-card rounded-3xl p-5 sm:p-7 space-y-6">

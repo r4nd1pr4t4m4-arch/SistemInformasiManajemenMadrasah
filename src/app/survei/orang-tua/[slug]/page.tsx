@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   ArrowLeft,
@@ -79,7 +80,14 @@ export default function PublicParentSurveyPage() {
   const [nisn, setNisn] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [switchingChild, setSwitchingChild] = useState(false);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const globalToast = useToast();
+  const setVerifyError = useCallback(
+    (msg: string | null) => {
+      if (!msg) return;
+      globalToast.error(msg);
+    },
+    [globalToast]
+  );
   const [sessionStarted, setSessionStarted] = useState(false);
   const [viewCompletedDetails, setViewCompletedDetails] = useState(false);
   const [startingSession, setStartingSession] = useState(false);
@@ -809,16 +817,6 @@ export default function PublicParentSurveyPage() {
                 </p>
               </div>
 
-            {verifyError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 leading-relaxed"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                <span className="min-w-0 break-words">{verifyError}</span>
-              </div>
-            )}
-
             <form onSubmit={handleVerify} noValidate className="space-y-4">
               <div>
                 <label
@@ -832,7 +830,6 @@ export default function PublicParentSurveyPage() {
                   value={classroomId}
                   onChange={(e) => {
                     setClassroomId(e.target.value);
-                    if (verifyError) setVerifyError(null);
                   }}
                   required
                   className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
@@ -862,7 +859,6 @@ export default function PublicParentSurveyPage() {
                   value={nisn}
                   onChange={(e) => {
                     setNisn(e.target.value.replace(/[^\d]/g, ''));
-                    if (verifyError) setVerifyError(null);
                   }}
                   placeholder="Contoh: 0091234567"
                   required

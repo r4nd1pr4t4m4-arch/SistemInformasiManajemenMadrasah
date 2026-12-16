@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Calendar,
@@ -237,8 +238,7 @@ export function PersuratanPublikClient() {
   const [submittedReceipt, setSubmittedReceipt] = useState<SubmittedReceiptSummary | null>(null);
   const [copiedTicket, setCopiedTicket] = useState<string | null>(null);
 
-  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const globalToast = useToast();
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileReadTokenRef = useRef(0);
@@ -277,20 +277,20 @@ export function PersuratanPublikClient() {
   const captcha = useSmartCaptcha(true, { action: 'persuratan' });
   const { executeCaptcha, forceLocalFallback } = captcha;
 
-  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setToast({ type, message });
-    toastTimerRef.current = setTimeout(() => {
-      setToast(null);
-    }, 5500);
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: 'success' | 'error' = 'success') => {
+      if (type === 'error') {
+        globalToast.error(message);
+      } else {
+        globalToast.success(message);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
       fileReadTokenRef.current += 1;
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       initAbortRef.current?.abort();
       trackAbortRef.current?.abort();
@@ -635,35 +635,6 @@ export function PersuratanPublikClient() {
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6 overflow-x-clip">
       <SmartCaptchaBadge captcha={captcha} className="pt-2" />
       <SmartCaptchaMount captcha={captcha} />
-
-      {/* Toast Notification (di atas modal z-50 agar selalu terlihat) */}
-      {toast && (
-        <div
-          role={toast.type === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${toast.type === 'error'
-            ? 'bg-rose-50/95 border-rose-200 text-rose-950'
-            : 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-            }`}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-            )}
-            <span className="min-w-0 [overflow-wrap:anywhere] leading-relaxed">{toast.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup pemberitahuan"
-            className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl hover:bg-black/5 text-slate-500 shrink-0 -mr-1.5 -mt-1.5"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {/* Header Banner & Tab Switcher */}
       <div className="glass-card rounded-3xl p-5 sm:p-8 space-y-5">

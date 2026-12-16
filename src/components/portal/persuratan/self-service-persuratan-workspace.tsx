@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   CheckCircle2,
@@ -260,8 +261,7 @@ export function SelfServicePersuratanWorkspace({
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const globalToast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dispModalRef = useRef<HTMLDivElement | null>(null);
   const detailModalRef = useRef<HTMLDivElement | null>(null);
@@ -321,15 +321,16 @@ export function SelfServicePersuratanWorkspace({
   useFocusTrap(dispModalRef, Boolean(completeDispModal));
   useFocusTrap(detailModalRef, Boolean(detailModal));
 
-  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setToast({ type, message });
-    toastTimerRef.current = setTimeout(() => {
-      setToast(null);
-    }, 5000);
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: 'success' | 'error' = 'success') => {
+      if (type === 'error') {
+        globalToast.error(message);
+      } else {
+        globalToast.success(message);
+      }
+    },
+    [globalToast]
+  );
 
   const handleAuthResponseStatus = useCallback(
     (status: number, fallbackMessage?: string): boolean => {
@@ -358,9 +359,6 @@ export function SelfServicePersuratanWorkspace({
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-      }
       loadAbortRef.current?.abort();
     };
   }, []);
@@ -979,35 +977,6 @@ export function SelfServicePersuratanWorkspace({
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6 pb-8 overflow-x-clip">
-      {toast && (
-        <div
-          role={toast.type === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'error'
-              ? 'bg-rose-50/95 border-rose-200 text-rose-950'
-              : 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-          }`}
-        >
-          <div className="flex items-start gap-2.5 min-w-0">
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-            )}
-            <span className="min-w-0 break-words leading-relaxed">{toast.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            className="p-1.5 min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-            aria-label="Tutup notifikasi"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Header & Ringkasan */}
       <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">

@@ -1,8 +1,9 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
+import { useToast } from '@/components/providers/toast-provider';
 import { ArrowLeft } from 'lucide-react';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 import { validatePasswordStrength } from '@/lib/auth/password-policy';
@@ -43,10 +44,22 @@ function LoginCardContent() {
   const [otpErrorNonce, setOtpErrorNonce] = useState(0);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [duplicateEmailModal, setDuplicateEmailModal] = useState<DuplicateEmailModalState | null>(null);
-  const [message, setMessage] = useState<StatusMessage | null>(null);
-  const [urlStatusDismissed, setUrlStatusDismissed] = useState(false);
   const [lockoutSeconds, setLockoutSeconds] = useState(0);
   const [loginWarningModal, setLoginWarningModal] = useState<LoginWarningModalState | null>(null);
+  const globalToast = useToast();
+  const shownUrlStatusRef = useRef<string | null>(null);
+
+  const setMessage = useCallback(
+    (next: StatusMessage | null) => {
+      if (!next) return;
+      if (next.type === 'error') {
+        globalToast.error(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   const captcha = useSmartCaptcha(true, {
     action: mode === 'register' ? 'register_otp' : 'login',
@@ -86,10 +99,13 @@ function LoginCardContent() {
 
   const statusParam = searchParams.get('account_status') || '';
   const urlStatusText = ACCOUNT_STATUS_MESSAGES[statusParam] || null;
-  const activeMessage: StatusMessage | null =
-    message ??
-    (!urlStatusDismissed && urlStatusText ? { type: 'error', text: urlStatusText } : null);
   const isBusy = loading || otpSending || otpVerifying;
+
+  useEffect(() => {
+    if (!urlStatusText || shownUrlStatusRef.current === urlStatusText) return;
+    shownUrlStatusRef.current = urlStatusText;
+    globalToast.error(urlStatusText);
+  }, [urlStatusText, globalToast]);
 
   const closeDuplicateEmailModal = useCallback(() => setDuplicateEmailModal(null), []);
   const closeLoginWarningModal = useCallback(() => setLoginWarningModal(null), []);
@@ -109,7 +125,6 @@ function LoginCardContent() {
     setPassword('');
     setConfirmPassword('');
     setMessage(null);
-    setUrlStatusDismissed(true);
   }
 
   function handleEmailChange(value: string) {
@@ -244,7 +259,6 @@ function LoginCardContent() {
     if (loading || otpSending || otpVerifying) return;
     if (mode === 'login' && lockoutSeconds > 0) return;
     setMessage(null);
-    setUrlStatusDismissed(true);
 
     const trimmedEmail = email.trim();
     if (!isValidEmailFormat(trimmedEmail)) {
@@ -315,6 +329,9 @@ function LoginCardContent() {
           }
           setMessage({ type: 'error', text: data.error || 'Gagal masuk. Silakan coba lagi.' });
         } else {
+          globalToast.success('Login berhasil! Mengarahkan ke Portal...', {
+            persistOnNavigate: true,
+          });
           window.location.assign(getSafeRedirectPath(searchParams.get('next')));
           return;
         }
@@ -369,7 +386,7 @@ function LoginCardContent() {
         otpErrorNonce={otpErrorNonce}
         resendCooldown={resendCooldown}
         lockoutSeconds={lockoutSeconds}
-        activeMessage={activeMessage}
+        activeMessage={null}
         onSwitchMode={switchMode}
         onFullNameChange={setFullName}
         onEmailChange={handleEmailChange}

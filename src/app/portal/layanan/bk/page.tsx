@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Archive,
@@ -84,8 +85,7 @@ export default function BkPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const globalToast = useToast();
   const refreshAbortRef = useRef<AbortController | null>(null);
   const deleteModalRef = useRef<HTMLDivElement | null>(null);
 
@@ -115,29 +115,19 @@ export default function BkPage() {
   const effectiveRecordType: BkRecordType =
     !isGuruBk && bkForm.record_type === 'KONSULTASI' ? 'PELANGGARAN' : bkForm.record_type;
 
-  const dismissToast = useCallback(() => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
-    setToast(null);
-  }, []);
-
-  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setToast({ type, message });
-    toastTimerRef.current = setTimeout(() => {
-      setToast(null);
-    }, 4500);
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: 'success' | 'error' = 'success') => {
+      if (type === 'error') {
+        globalToast.error(message);
+      } else {
+        globalToast.success(message);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-      }
       refreshAbortRef.current?.abort();
     };
   }, []);
@@ -514,33 +504,6 @@ export default function BkPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {toast && (
-        <div
-          role={toast.type === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start gap-2.5 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'error'
-              ? 'bg-rose-50/95 border-rose-200 text-rose-950'
-              : 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-          }`}
-        >
-          {toast.type === 'error' ? (
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-          )}
-          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{toast.message}</span>
-          <button
-            type="button"
-            onClick={dismissToast}
-            aria-label="Tutup notifikasi"
-            className="shrink-0 p-1 rounded-lg hover:bg-black/5 text-current opacity-70 hover:opacity-100 transition"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       <div className="glass-card rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">

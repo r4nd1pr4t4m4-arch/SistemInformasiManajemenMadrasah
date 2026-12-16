@@ -14,12 +14,10 @@ import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowRight,
-  CheckCircle2,
   Clock,
   Eye,
   EyeOff,
   HelpCircle,
-  Info,
   Laptop,
   Loader2,
   Lock,
@@ -29,6 +27,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { useToast } from '@/components/providers/toast-provider';
 import { CbtLoginHelpModal } from '@/components/cbt/cbt-login-modals';
 import { CbtQrLoginModal } from '@/components/cbt/cbt-qr-login-modal';
 import {
@@ -102,12 +101,9 @@ export default function CbtStudentLoginPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<CbtLoginFieldErrors>({});
-  const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [remainingAttempts, setRemainingAttempts] = useState<number | null>(null);
   const [lockoutSeconds, setLockoutSeconds] = useState(0);
-  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
-  const [loginSuccess, setLoginSuccess] = useState(false);
+  const toast = useToast();
 
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpTopic, setHelpTopic] = useState<CbtLoginHelpTopic>('general');
@@ -141,7 +137,6 @@ export default function CbtStudentLoginPage() {
 
   const handleQrRateLimited = useCallback((remainingLockSeconds: number) => {
     setLockoutSeconds((prev) => Math.max(prev, Math.max(1, Math.ceil(remainingLockSeconds))));
-    setRemainingAttempts(0);
   }, []);
 
   const handleQrLoginDisabled = useCallback(() => {
@@ -156,17 +151,16 @@ export default function CbtStudentLoginPage() {
       setQrModalOpen(false);
       setQrInitialToken(null);
       setFieldErrors({});
-      setError(null);
       setErrorCode(null);
-      setSessionExpiredNotice(null);
-      setRemainingAttempts(null);
       setPassword('');
       setShowPassword(false);
-      setLoginSuccess(true);
       setRedirecting(true);
+      toast.success('Login berhasil. Mengalihkan ke ruang ujian CBT...', {
+        persistOnNavigate: true,
+      });
       router.replace(safeNextPath);
     },
-    [rememberMe, router, safeNextPath]
+    [rememberMe, router, safeNextPath, toast]
   );
 
   const handleQrLegacyUsername = useCallback((legacyUsername: string) => {
@@ -175,7 +169,6 @@ export default function CbtStudentLoginPage() {
     setUsername(legacyUsername);
     setPrefilledFromQr(true);
     setFieldErrors({});
-    setError(null);
     setErrorCode(null);
     window.requestAnimationFrame(() => {
       passwordInputRef.current?.focus();
@@ -223,14 +216,14 @@ export default function CbtStudentLoginPage() {
       }
 
       if (reason === 'expired') {
-        setSessionExpiredNotice(
+        toast.warning(
           'Sesi CBT Anda telah berakhir atau direset oleh Pengawas. Silakan masuk kembali menggunakan Kartu Peserta.'
         );
       }
 
       if (hasInvalidDeepLinkQt) {
         setErrorCode('INVALID_QR_TOKEN');
-        setError(
+        toast.error(
           'QR Code yang dipindai tidak lengkap atau tidak valid. Silakan scan ulang atau masuk menggunakan username dan password.'
         );
       }
@@ -254,7 +247,7 @@ export default function CbtStudentLoginPage() {
 
         setConfigured(json.configured !== false);
         if (json.sessionExpired) {
-          setSessionExpiredNotice(
+          toast.warning(
             'Sesi CBT Anda sebelumnya sudah tidak aktif atau berakhir. Silakan login kembali.'
           );
         }
@@ -274,7 +267,7 @@ export default function CbtStudentLoginPage() {
             setQrModalOpen(true);
           } else {
             setErrorCode('QR_LOGIN_DISABLED');
-            setError(resolveCbtLoginErrorMessage(403, { code: 'QR_LOGIN_DISABLED' }));
+            toast.error(resolveCbtLoginErrorMessage(403, { code: 'QR_LOGIN_DISABLED' }));
           }
         }
       })
@@ -289,7 +282,7 @@ export default function CbtStudentLoginPage() {
       active = false;
       controller.abort();
     };
-  }, [router]);
+  }, [router, toast]);
 
   useLayoutEffect(() => {
     return () => {
@@ -307,12 +300,8 @@ export default function CbtStudentLoginPage() {
       setCapsLockOn(false);
       setSubmitting(false);
       setFieldErrors({});
-      setError(null);
       setErrorCode(null);
-      setRemainingAttempts(null);
       setLockoutSeconds(0);
-      setSessionExpiredNotice(null);
-      setLoginSuccess(false);
       setHelpOpen(false);
       setHelpTopic('general');
       setQrModalOpen(false);
@@ -365,8 +354,7 @@ export default function CbtStudentLoginPage() {
     if (fieldErrors.username) {
       setFieldErrors((prev) => ({ ...prev, username: undefined }));
     }
-    if (error) {
-      setError(null);
+    if (errorCode) {
       setErrorCode(null);
     }
   }
@@ -376,8 +364,7 @@ export default function CbtStudentLoginPage() {
     if (fieldErrors.password) {
       setFieldErrors((prev) => ({ ...prev, password: undefined }));
     }
-    if (error) {
-      setError(null);
+    if (errorCode) {
       setErrorCode(null);
     }
   }
@@ -387,19 +374,19 @@ export default function CbtStudentLoginPage() {
     if (submittingRef.current || redirecting) return;
 
     if (!configured) {
-      setError('Layanan CBT belum siap atau belum dikonfigurasi oleh Administrator.');
+      toast.error('Layanan CBT belum siap atau belum dikonfigurasi oleh Administrator.');
       setErrorCode('SERVICE_UNCONFIGURED');
       return;
     }
 
     if (!online) {
-      setError('Perangkat sedang offline. Sambungkan koneksi internet lalu coba lagi.');
+      toast.error('Perangkat sedang offline. Sambungkan koneksi internet lalu coba lagi.');
       setErrorCode('OFFLINE');
       return;
     }
 
     if (lockoutSeconds > 0) {
-      setError(
+      toast.warning(
         `Akses masuk ditahan sementara. Silakan tunggu ${formatLockoutCountdown(lockoutSeconds)} sebelum mencoba kembali.`
       );
       setErrorCode('RATE_LIMITED');
@@ -409,7 +396,9 @@ export default function CbtStudentLoginPage() {
     const validation = validateCbtLoginFormInput({ username, password });
     if (!validation.valid) {
       setFieldErrors(validation.errors);
-      setError(validation.summaryError);
+      if (validation.summaryError) {
+        toast.error(validation.summaryError);
+      }
       setErrorCode('INVALID_INPUT');
       return;
     }
@@ -417,9 +406,7 @@ export default function CbtStudentLoginPage() {
     submittingRef.current = true;
     setSubmitting(true);
     setFieldErrors({});
-    setError(null);
     setErrorCode(null);
-    setSessionExpiredNotice(null);
 
     try {
       const captchaPayload = requiresCaptcha ? await captcha.executeCaptcha() : undefined;
@@ -442,27 +429,32 @@ export default function CbtStudentLoginPage() {
       if (!res.ok) {
         if (json?.requiresCaptcha) setRequiresCaptcha(true);
         if (json?.turnstileUnavailable) captcha.forceLocalFallback();
+        let attemptHint = '';
         if (res.status === 429 && (json?.remainingLockSeconds ?? 0) > 0) {
           setLockoutSeconds(json?.remainingLockSeconds ?? 0);
-          setRemainingAttempts(0);
-        } else if (typeof json?.remainingAttempts === 'number') {
-          setRemainingAttempts(json.remainingAttempts);
+        } else if (
+          typeof json?.remainingAttempts === 'number' &&
+          json.remainingAttempts > 0 &&
+          json.remainingAttempts <= 2
+        ) {
+          attemptHint = ` (Sisa percobaan: ${json.remainingAttempts} kali)`;
         }
 
         setErrorCode(json?.code || null);
-        setError(resolveCbtLoginErrorMessage(res.status, json));
+        toast.error(`${resolveCbtLoginErrorMessage(res.status, json)}${attemptHint}`);
         return;
       }
 
       safeWriteLastCbtUsername(validation.normalizedUsername, rememberMe);
-      setRemainingAttempts(null);
       setPassword('');
       setShowPassword(false);
-      setLoginSuccess(true);
       setRedirecting(true);
+      toast.success('Login berhasil. Mengalihkan ke ruang ujian CBT...', {
+        persistOnNavigate: true,
+      });
       router.replace(safeNextPath);
     } catch {
-      setError('Tidak dapat terhubung ke server. Periksa koneksi internet Anda.');
+      toast.error('Tidak dapat terhubung ke server. Periksa koneksi internet Anda.');
       setErrorCode('NETWORK_ERROR');
     } finally {
       submittingRef.current = false;
@@ -658,18 +650,7 @@ export default function CbtStudentLoginPage() {
               </div>
             )}
 
-            {sessionExpiredNotice && !error && !loginSuccess && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-xs text-amber-900 flex items-start gap-2.5"
-              >
-                <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-                <span>{sessionExpiredNotice}</span>
-              </div>
-            )}
-
-            {prefilledFromQr && !error && !loginSuccess && (
+            {prefilledFromQr && !redirecting && (
               <div
                 role="status"
                 className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3 text-xs text-emerald-900 flex items-center gap-2"
@@ -678,17 +659,6 @@ export default function CbtStudentLoginPage() {
                 <span>
                   Username terisi otomatis dari QR Kartu Peserta. Silakan masukkan password CBT Anda.
                 </span>
-              </div>
-            )}
-
-            {loginSuccess && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-900 flex items-center gap-2.5"
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-                <span>Login berhasil. Mengalihkan ke ruang ujian CBT...</span>
               </div>
             )}
 
@@ -712,33 +682,16 @@ export default function CbtStudentLoginPage() {
               </div>
             )}
 
-            {error && !isLockedOut && (
-              <div
-                role="alert"
-                aria-live="polite"
-                className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 space-y-2"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                  <div className="space-y-1 min-w-0">
-                    <p className="leading-relaxed">{error}</p>
-                    {typeof remainingAttempts === 'number' && remainingAttempts > 0 && remainingAttempts <= 2 && (
-                      <p className="text-[11px] font-semibold text-rose-700">
-                        Sisa percobaan sebelum dikunci sementara: {remainingAttempts} kali.
-                      </p>
-                    )}
-                  </div>
-                </div>
-                {errorCode === 'SESSION_CONFLICT' && (
-                  <button
-                    type="button"
-                    onClick={() => openHelpModal('single-session')}
-                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-rose-900 underline underline-offset-2 hover:text-rose-700"
-                  >
-                    <HelpCircle className="w-3.5 h-3.5" />
-                    Lihat Panduan Reset Login
-                  </button>
-                )}
+            {errorCode === 'SESSION_CONFLICT' && !isLockedOut && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => openHelpModal('single-session')}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 underline underline-offset-2 hover:text-rose-600"
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  Lihat Panduan Reset Login
+                </button>
               </div>
             )}
 

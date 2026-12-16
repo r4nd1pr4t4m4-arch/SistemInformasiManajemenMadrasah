@@ -4,9 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormE
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
-  AlertCircle,
   ArrowLeft,
-  Clock,
   Eye,
   EyeOff,
   Loader2,
@@ -15,6 +13,7 @@ import {
   ShieldCheck,
   Store,
 } from 'lucide-react';
+import { useToast } from '@/components/providers/toast-provider';
 
 interface KoperasiBranding {
   nama_koperasi: string;
@@ -107,7 +106,8 @@ function KoperasiLoginContent() {
   const [loading, setLoading] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
-  const [submitNotice, setSubmitNotice] = useState<FeedbackNotice>(null);
+  const toast = useToast();
+  const shownQueryNoticeRef = useRef<string | null>(null);
   const [branding, setBranding] = useState<KoperasiBranding>({
     nama_koperasi: 'Koperasi Madrasah',
     tagline:
@@ -123,9 +123,21 @@ function KoperasiLoginContent() {
     setEmail('');
     setPassword('');
     setShowPw(false);
-    setSubmitNotice(null);
     formRef.current?.reset();
   }, []);
+
+  // Tampilkan notice dari query parameter (?expired=1 / ?err=...) via floating toast
+  useEffect(() => {
+    if (!queryNotice) return;
+    const key = `${queryNotice.tone}:${queryNotice.message}`;
+    if (shownQueryNoticeRef.current === key) return;
+    shownQueryNoticeRef.current = key;
+    if (queryNotice.tone === 'warning') {
+      toast.warning(queryNotice.message);
+    } else {
+      toast.error(queryNotice.message);
+    }
+  }, [queryNotice, toast]);
 
   // Reset form DOM saat halaman dimuat (termasuk setelah logout atau dipulihkan dari bfcache browser)
   useEffect(() => {
@@ -187,7 +199,6 @@ function KoperasiLoginContent() {
     };
   }, [nextPath]);
 
-  const activeNotice = submitNotice ?? queryNotice;
   const isBusy = loading || redirecting;
 
   const handleSubmit = async (e: FormEvent) => {
@@ -196,17 +207,16 @@ function KoperasiLoginContent() {
 
     const normalizedEmail = email.trim().toLowerCase();
     if (!EMAIL_PATTERN.test(normalizedEmail)) {
-      setSubmitNotice({ tone: 'error', message: 'Masukkan alamat email yang valid.' });
+      toast.error('Masukkan alamat email yang valid.');
       return;
     }
     if (!password) {
-      setSubmitNotice({ tone: 'error', message: 'Kata sandi wajib diisi.' });
+      toast.error('Kata sandi wajib diisi.');
       return;
     }
 
     submittingRef.current = true;
     setLoading(true);
-    setSubmitNotice(null);
 
     let succeeded = false;
     try {
@@ -218,22 +228,24 @@ function KoperasiLoginContent() {
 
       const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) {
-        setSubmitNotice({
-          tone: res.status === 429 ? 'warning' : 'error',
-          message: data?.error || 'Gagal masuk ke Koperasi. Periksa kembali kredensial Anda.',
-        });
+        const msg = data?.error || 'Gagal masuk ke Koperasi. Periksa kembali kredensial Anda.';
+        if (res.status === 429) {
+          toast.warning(msg);
+        } else {
+          toast.error(msg);
+        }
         return;
       }
 
       succeeded = true;
       setRedirecting(true);
+      toast.success('Login berhasil! Mengarahkan ke dashboard Koperasi...', {
+        persistOnNavigate: true,
+      });
       resetLoginForm();
       window.location.replace(nextPath);
     } catch {
-      setSubmitNotice({
-        tone: 'error',
-        message: 'Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.',
-      });
+      toast.error('Gagal terhubung ke server. Periksa koneksi internet Anda lalu coba lagi.');
     } finally {
       if (!succeeded) {
         submittingRef.current = false;
@@ -307,24 +319,6 @@ function KoperasiLoginContent() {
             >
               <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600 shrink-0" aria-hidden="true" />
               <span>Memeriksa status sesi Koperasi...</span>
-            </div>
-          )}
-
-          {activeNotice && (
-            <div
-              role="alert"
-              className={`mt-4 rounded-xl border px-4 py-3 text-xs font-medium flex items-start gap-2.5 ${
-                activeNotice.tone === 'warning'
-                  ? 'border-amber-200 bg-amber-50 text-amber-900'
-                  : 'border-rose-200 bg-rose-50 text-rose-700'
-              }`}
-            >
-              {activeNotice.tone === 'warning' ? (
-                <Clock className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-              ) : (
-                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
-              )}
-              <span className="leading-relaxed break-words">{activeNotice.message}</span>
             </div>
           )}
 

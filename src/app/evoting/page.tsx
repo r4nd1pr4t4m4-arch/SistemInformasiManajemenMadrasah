@@ -8,7 +8,6 @@ import {
   ArrowRight,
   BarChart3,
   CalendarClock,
-  CheckCircle2,
   Eye,
   EyeOff,
   Home,
@@ -24,6 +23,7 @@ import {
   useSmartCaptcha,
 } from '@/components/security/smart-captcha';
 import { EvotingInstitutionLogo } from '@/components/evoting/evoting-media';
+import { useToast } from '@/components/providers/toast-provider';
 
 interface PublicElectionBrief {
   id: string;
@@ -85,8 +85,7 @@ function EvotingLoginContent() {
 
   const [requiresCaptcha, setRequiresCaptcha] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const toast = useToast();
 
   const submittingRef = useRef(false);
   const redirectTimerRef = useRef<number | null>(null);
@@ -156,8 +155,6 @@ function EvotingLoginContent() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (submittingRef.current || isLoginDisabled) return;
-    setErrorMsg('');
-    setSuccessMsg('');
 
     const cleanId = identifier.trim().replace(/\s+/g, '').toUpperCase();
     const cleanPin = pin.trim();
@@ -165,19 +162,19 @@ function EvotingLoginContent() {
     const cleanBirthDate = birthDate.trim();
 
     if (!/^[A-Z0-9._-]{4,30}$/.test(cleanId)) {
-      setErrorMsg('Nomor identitas pemilih harus 4–30 karakter alfanumerik (NISN/NIP/ID).');
+      toast.error('Nomor identitas pemilih harus 4–30 karakter alfanumerik (NISN/NIP/ID).');
       return;
     }
     if (needBirthPlace && !cleanBirthPlace) {
-      setErrorMsg('Tempat lahir wajib diisi sesuai data pemilih.');
+      toast.error('Tempat lahir wajib diisi sesuai data pemilih.');
       return;
     }
     if (needBirthDate && !cleanBirthDate) {
-      setErrorMsg('Tanggal lahir wajib diisi sesuai data pemilih.');
+      toast.error('Tanggal lahir wajib diisi sesuai data pemilih.');
       return;
     }
     if (!/^\d{5}$/.test(cleanPin)) {
-      setErrorMsg('PIN harus berupa tepat 5 digit angka.');
+      toast.error('PIN harus berupa tepat 5 digit angka.');
       return;
     }
 
@@ -207,12 +204,14 @@ function EvotingLoginContent() {
         if (data.turnstileUnavailable) {
           captcha.forceLocalFallback();
         }
-        setErrorMsg(data.error || 'Login bilik suara gagal.');
+        toast.error(data.error || 'Login bilik suara gagal.');
         return;
       }
 
       redirected = true;
-      setSuccessMsg('Login berhasil! Mengarahkan ke bilik suara...');
+      toast.success('Login berhasil! Mengarahkan ke bilik suara...', {
+        persistOnNavigate: true,
+      });
       const targetPath =
         typeof data.redirectTo === 'string' && data.redirectTo.startsWith('/evoting')
           ? data.redirectTo
@@ -221,7 +220,7 @@ function EvotingLoginContent() {
         router.push(targetPath);
       }, 450);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Terjadi kesalahan jaringan.');
+      toast.error(err instanceof Error ? err.message : 'Terjadi kesalahan jaringan.');
     } finally {
       if (!redirected) {
         submittingRef.current = false;
@@ -396,28 +395,6 @@ function EvotingLoginContent() {
             </p>
           </div>
 
-          {errorMsg && (
-            <div
-              role="alert"
-              aria-live="polite"
-              className="mb-4 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2.5"
-            >
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span className="break-words">{errorMsg}</span>
-            </div>
-          )}
-
-          {successMsg && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="mb-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm flex items-center gap-2.5"
-            >
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{successMsg}</span>
-            </div>
-          )}
-
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             <div>
               <label htmlFor="ev-id" className="block text-sm font-semibold text-slate-700 mb-1.5">
@@ -431,7 +408,6 @@ function EvotingLoginContent() {
                 value={identifier}
                 onChange={(e) => {
                   setIdentifier(e.target.value.toUpperCase());
-                  if (errorMsg) setErrorMsg('');
                 }}
                 placeholder="Contoh: 0012345678 atau KMT-001"
                 disabled={submitting || isMaintenance || !isConfigured}
@@ -451,7 +427,6 @@ function EvotingLoginContent() {
                   value={birthPlace}
                   onChange={(e) => {
                     setBirthPlace(e.target.value);
-                    if (errorMsg) setErrorMsg('');
                   }}
                   placeholder="Sesuai data pemilih"
                   disabled={submitting || isMaintenance || !isConfigured}
@@ -472,7 +447,6 @@ function EvotingLoginContent() {
                   value={birthDate}
                   onChange={(e) => {
                     setBirthDate(e.target.value);
-                    if (errorMsg) setErrorMsg('');
                   }}
                   disabled={submitting || isMaintenance || !isConfigured}
                   required
@@ -495,7 +469,6 @@ function EvotingLoginContent() {
                   value={pin}
                   onChange={(e) => {
                     setPin(e.target.value.replace(/\D/g, '').slice(0, 5));
-                    if (errorMsg) setErrorMsg('');
                   }}
                   placeholder="•••••"
                   disabled={submitting || isMaintenance || !isConfigured}

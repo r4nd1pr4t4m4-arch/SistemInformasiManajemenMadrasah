@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -21,7 +21,6 @@ import {
   Search,
   Settings,
   Sparkles,
-  X,
 } from 'lucide-react';
 import type { CbtAdminLogRow, CbtAiProvider, CbtConfigRow } from '@/lib/cbt/types';
 import {
@@ -63,10 +62,20 @@ export default function CbtSettingsAndLogsPage() {
   const [configured, setConfigured] = useState(true);
   const [serverCanEditConfig, setServerCanEditConfig] = useState(false);
   const [cryptoStatus, setCryptoStatus] = useState<CbtCryptoStatus | null>(null);
-  const [statusMsg, setStatusMsg] = useState<{
-    type: 'ok' | 'err' | 'warn';
-    text: string;
-  } | null>(null);
+  const globalToast = useToast();
+  const setStatusMsg = useCallback(
+    (next: { type: 'ok' | 'err' | 'warn'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'err') {
+        globalToast.error(next.text);
+      } else if (next.type === 'warn') {
+        globalToast.warning(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   // Config state
   const [form, setForm] = useState<CbtConfigFormState>(DEFAULT_CBT_CONFIG_FORM);
@@ -128,7 +137,7 @@ export default function CbtSettingsAndLogsPage() {
       }
       return false;
     },
-    [setSelectedLog, setConfirmClearOpen]
+    [setSelectedLog, setConfirmClearOpen, setStatusMsg]
   );
 
   const loadConfig = useCallback(async () => {
@@ -190,7 +199,7 @@ export default function CbtSettingsAndLogsPage() {
         setLoading(false);
       }
     }
-  }, [canViewPage, handleApiAuthError]);
+  }, [canViewPage, handleApiAuthError, setStatusMsg]);
 
   const loadLogs = useCallback(async () => {
     if (!canViewPage) return;
@@ -368,7 +377,7 @@ export default function CbtSettingsAndLogsPage() {
       submittingRef.current = false;
       setSaving(false);
     }
-  }, [effectiveCanEdit, form, handleApiAuthError]);
+  }, [effectiveCanEdit, form, handleApiAuthError, setStatusMsg]);
 
   function handleSaveConfigSubmit(e: FormEvent) {
     e.preventDefault();
@@ -526,36 +535,6 @@ export default function CbtSettingsAndLogsPage() {
           </div>
         </div>
       </div>
-
-      {statusMsg && (
-        <div
-          role={statusMsg.type === 'err' ? 'alert' : 'status'}
-          className={`rounded-2xl border p-3.5 text-xs flex items-center justify-between gap-3 ${
-            statusMsg.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : statusMsg.type === 'warn'
-              ? 'border-amber-200 bg-amber-50 text-amber-800'
-              : 'border-rose-200 bg-rose-50 text-rose-800'
-          }`}
-        >
-          <div className="flex items-start gap-2 min-w-0">
-            {statusMsg.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            )}
-            <span>{statusMsg.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setStatusMsg(null)}
-            aria-label="Tutup pesan status"
-            className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {activeTab === 'CONFIG' ? (
         loading ? (

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   AlertTriangle,
@@ -301,8 +302,7 @@ export default function LaporanSurveiPage() {
   const [overrideError, setOverrideError] = useState<string | null>(null);
   const [savingOverride, setSavingOverride] = useState(false);
 
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const globalToast = useToast();
   const summaryAbortRef = useRef<AbortController | null>(null);
   const tabAbortRef = useRef<AbortController | null>(null);
   const summaryReqIdRef = useRef(0);
@@ -326,11 +326,16 @@ export default function LaporanSurveiPage() {
       ? 'SUMMARY'
       : activeTab;
 
-  const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4500);
-  }, []);
+  const showToast = useCallback(
+    (text: string, type: 'ok' | 'err' = 'ok') => {
+      if (type === 'err') {
+        globalToast.error(text);
+      } else {
+        globalToast.success(text);
+      }
+    },
+    [globalToast]
+  );
 
   const closeOverrideModal = useCallback(() => {
     setOverrideTarget(null);
@@ -440,7 +445,6 @@ export default function LaporanSurveiPage() {
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       tabAbortRef.current?.abort();
     };
   }, []);
@@ -993,36 +997,6 @@ export default function LaporanSurveiPage() {
 
   return (
     <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
-      {/* Toast Notification (z-[60] di atas modal z-50 & bottom nav mobile) */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 right-4 z-[60] flex items-center justify-between gap-2.5 rounded-2xl border px-4 py-3 text-sm font-medium shadow-lg lg:bottom-5 lg:left-auto lg:right-5 lg:max-w-md ${
-            toast.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-rose-200 bg-rose-50 text-rose-900'
-          }`}
-        >
-          <div className="flex min-w-0 items-start gap-2.5">
-            {toast.type === 'ok' ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-            ) : (
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-            )}
-            <span className="break-words">{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg opacity-75 hover:bg-black/5 hover:opacity-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
       {/* Header & Navigasi Cepat */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">

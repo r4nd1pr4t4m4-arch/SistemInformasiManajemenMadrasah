@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Archive,
@@ -275,7 +276,7 @@ export default function CmsBeritaPage() {
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
   const [brokenCoverMap, setBrokenCoverMap] = useState<Record<string, boolean>>({});
 
-  const [toast, setToast] = useState<ToastState | null>(null);
+  const globalToast = useToast();
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -284,7 +285,6 @@ export default function CmsBeritaPage() {
 
   const [newPost, setNewPost] = useState<PostFormState>(INITIAL_FORM_STATE);
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const previewModalRef = useRef<HTMLDivElement | null>(null);
   const deleteModalRef = useRef<HTMLDivElement | null>(null);
@@ -343,12 +343,6 @@ export default function CmsBeritaPage() {
     return () => clearInterval(timer);
   }, [hasPendingCoachReview]);
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
-
   const anyModalOpen = Boolean(
     previewPost || confirmDeletePost || scheduleModalPost || workflowModal
   );
@@ -391,9 +385,11 @@ export default function CmsBeritaPage() {
   }, [anyModalOpen, previewPost, confirmDeletePost, scheduleModalPost, workflowModal, deletingId, workflowBusyId]);
 
   function showToast(type: ToastState['type'], message: string) {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, message });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4500);
+    if (type === 'error') {
+      globalToast.error(message);
+    } else {
+      globalToast.success(message);
+    }
   }
 
   function resetForm() {
@@ -798,36 +794,6 @@ export default function CmsBeritaPage() {
           </button>
         </div>
       </div>
-
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          role={toast.type === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 left-3 right-3 sm:left-auto sm:right-6 z-[60] sm:max-w-md p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'error'
-              ? 'bg-rose-50/95 border-rose-200 text-rose-950'
-              : 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-          }`}
-        >
-          <div className="flex items-start gap-2 min-w-0">
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-            )}
-            <span className="break-words leading-relaxed">{toast.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0 -mr-1.5 -mt-1"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Form Publikasi / Edit Artikel */}

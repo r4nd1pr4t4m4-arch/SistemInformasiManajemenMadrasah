@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Calendar,
@@ -203,8 +204,7 @@ export default function PersuratanPage() {
   const [cardStudentSearch, setCardStudentSearch] = useState('');
 
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const globalToast = useToast();
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const formSectionRef = useRef<HTMLDivElement | null>(null);
@@ -279,21 +279,19 @@ export default function PersuratanPage() {
   useFocusTrap(deleteDispModalRef, Boolean(canReviewRequests && deleteTargetDisposition));
   useFocusTrap(reviewModalRef, Boolean(canReviewRequests && reviewModal));
 
-  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setToast({ type, message });
-    toastTimerRef.current = setTimeout(() => {
-      setToast(null);
-    }, 4500);
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: 'success' | 'error' = 'success') => {
+      if (type === 'error') {
+        globalToast.error(message);
+      } else {
+        globalToast.success(message);
+      }
+    },
+    [globalToast]
+  );
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-      }
       abortRef.current?.abort();
     };
   }, []);
@@ -1417,36 +1415,6 @@ export default function PersuratanPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6 pb-8">
-      {/* Notifikasi Toast (Floating Top-Right di bawah Navbar) */}
-      {toast && (
-        <div
-          role={toast.type === 'error' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`fixed top-20 right-4 sm:right-6 z-[60] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] p-3.5 sm:p-4 rounded-2xl border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${
-            toast.type === 'error'
-              ? 'bg-rose-50/95 border-rose-200 text-rose-950'
-              : 'bg-emerald-50/95 border-emerald-200 text-emerald-950'
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-            )}
-            <span className="min-w-0 break-words leading-relaxed">{toast.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            className="p-1.5 rounded-lg hover:bg-black/5 text-slate-500 shrink-0"
-            aria-label="Tutup notifikasi"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Header Utama, Aksi Cepat, Metrik & Navigasi Tab */}
       <div className="glass-card rounded-3xl p-4 sm:p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">

@@ -7,9 +7,8 @@ import { clearPortalSessionCache, usePortalSession } from '@/lib/hooks/use-porta
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import {
   AkademikErrorBanner,
-  AkademikToast,
-  useAkademikToast,
 } from '@/components/portal/akademik/akademik-ui';
+import { useToast } from '@/components/providers/toast-provider';
 import { OrangTuaListSection } from '@/components/portal/sdm/orang-tua/orang-tua-list-section';
 import {
   OrangTuaDeleteModal,
@@ -43,7 +42,7 @@ export default function ManajemenOrangTuaPage() {
   const [serverCanManage, setServerCanManage] = useState<boolean | null>(null);
   const canManage = serverCanManage ?? sessionCanManage;
 
-  const { toast, showToast, dismissToast } = useAkademikToast();
+  const { showToast } = useToast();
 
   const [items, setItems] = useState<GuardianItem[]>([]);
   const [students, setStudents] = useState<StudentRef[]>([]);
@@ -442,7 +441,6 @@ export default function ManajemenOrangTuaPage() {
         </div>
       </div>
 
-      <AkademikToast toast={toast} onDismiss={dismissToast} />
 
       <AkademikErrorBanner error={loadError} onRetry={() => void loadData(true)} />
 

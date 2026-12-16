@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   CheckCircle2,
@@ -43,7 +44,18 @@ export function OfflineQueuePanel({ onSessionExpired }: OfflineQueuePanelProps =
   const [clearing, setClearing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
+  const globalToast = useToast();
+  const setStatusMsg = useCallback(
+    (next: { type: 'ok' | 'warn'; text: string } | null) => {
+      if (!next) return;
+      if (next.type === 'warn') {
+        globalToast.warning(next.text);
+      } else {
+        globalToast.success(next.text);
+      }
+    },
+    [globalToast]
+  );
 
   const isMountedRef = useRef(true);
   useEffect(() => {
@@ -258,34 +270,6 @@ export function OfflineQueuePanel({ onSessionExpired }: OfflineQueuePanelProps =
         </div>
       )}
 
-      {statusMsg && (
-        <div
-          role={statusMsg.type === 'warn' ? 'alert' : 'status'}
-          aria-live="polite"
-          className={`p-3 rounded-2xl border text-xs flex items-start justify-between gap-2 ${
-            statusMsg.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-amber-50 border-amber-200 text-amber-900'
-          }`}
-        >
-          <div className="flex items-start gap-2 min-w-0">
-            {statusMsg.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-            )}
-            <span className="[overflow-wrap:anywhere]">{statusMsg.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setStatusMsg(null)}
-            aria-label="Tutup pesan status sinkronisasi"
-            className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {items.length === 0 ? (
         <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
