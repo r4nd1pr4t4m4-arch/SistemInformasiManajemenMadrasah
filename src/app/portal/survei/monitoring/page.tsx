@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useToast } from '@/components/providers/toast-provider';
 import {
-  AlertCircle,
   Award,
   Check,
   CheckCircle2,
@@ -88,10 +87,6 @@ interface MonitoringResponse {
   homeroomRestricted: boolean;
 }
 
-interface ToastState {
-  type: 'ok' | 'err';
-  text: string;
-}
 
 const GROUP_TABS: ReadonlyArray<{ value: SurveyRespondentGroup; label: string }> =
   [

@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
-  CheckCircle2,
   Clock,
   GraduationCap,
   Link2,
@@ -13,7 +12,6 @@ import {
   Save,
   Search,
   ShieldAlert,
-  X,
 } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
@@ -38,10 +36,6 @@ interface AlumniRow {
   testimonial?: string | null;
 }
 
-interface ToastState {
-  type: 'success' | 'error';
-  message: string;
-}
 
 type AlumniActivity = AlumniActivityType;
 

@@ -6,7 +6,6 @@ import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Award,
-  CheckCircle2,
   Loader2,
   Pencil,
   Plus,

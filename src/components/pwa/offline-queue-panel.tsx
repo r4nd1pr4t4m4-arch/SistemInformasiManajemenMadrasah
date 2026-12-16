@@ -3,15 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '@/components/providers/toast-provider';
 import {
-  AlertCircle,
-  CheckCircle2,
   CloudOff,
   Loader2,
   RefreshCw,
   Trash2,
   Wifi,
   WifiOff,
-  X,
 } from 'lucide-react';
 import {
   clearOfflineQueue,
@@ -78,7 +75,7 @@ export function OfflineQueuePanel({ onSessionExpired }: OfflineQueuePanelProps =
         text: 'Tidak dapat membaca antrean offline dari penyimpanan lokal browser.',
       });
     }
-  }, []);
+  }, [setStatusMsg]);
 
   useEffect(() => {
     const initTimer = window.setTimeout(() => {

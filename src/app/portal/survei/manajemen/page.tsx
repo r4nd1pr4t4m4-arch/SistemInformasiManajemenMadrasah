@@ -10,7 +10,6 @@ import {
   Award,
   Calendar,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
@@ -86,10 +85,6 @@ interface SurveyPeriodRow {
   };
 }
 
-interface ToastState {
-  type: 'ok' | 'err';
-  text: string;
-}
 
 type PeriodFieldName =
   | 'academic_year_id'

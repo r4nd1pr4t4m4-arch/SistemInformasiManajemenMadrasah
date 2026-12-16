@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useToast } from '@/components/providers/toast-provider';
-import { BellRing, CheckCircle2, Info, Loader2, Share, ShieldAlert, X } from 'lucide-react';
+import { BellRing, Loader2, Share, ShieldAlert, X } from 'lucide-react';
 import { usePwa } from '@/components/providers/pwa-provider';
 import {
   PUSH_OPT_IN_DISMISSED_KEY,

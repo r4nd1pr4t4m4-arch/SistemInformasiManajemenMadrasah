@@ -101,11 +101,6 @@ export interface GuardianFormState {
   province: string;
 }
 
-export interface ToastState {
-  type: 'ok' | 'err';
-  text: string;
-}
-
 export const INITIAL_GTK_FORM: GtkFormState = {
   id: '',
   full_name: '',

@@ -423,7 +423,7 @@ export function TteManagementClient() {
       setAuditDocTarget(null);
       auditAbortRef.current?.abort();
     },
-    [isModalBusy]
+    [isModalBusy, setOtpNotice]
   );
 
   useEffect(() => {

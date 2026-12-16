@@ -187,10 +187,6 @@ interface QualitativeItem {
   tags: string[];
 }
 
-interface ToastState {
-  type: 'ok' | 'err';
-  text: string;
-}
 
 type ReportTab =
   | 'SUMMARY'

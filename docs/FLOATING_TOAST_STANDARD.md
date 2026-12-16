@@ -16,9 +16,9 @@ Dokumen ini menetapkan standar resmi untuk seluruh notifikasi toast pada aplikas
 
 | Properti | Aturan Standar |
 | :--- | :--- |
-| **Posisi** | `fixed top-20 right-4 sm:right-6` (tepat di bawah navbar `h-16`, tidak menutupi navbar/header). |
+| **Posisi** | `fixed top-20 left-4 right-4 sm:left-auto sm:right-6` (tepat di bawah navbar `h-16`, tidak menutupi navbar/header, dan presisi di tepi viewport mobile). |
 | **Z-Index** | `z-[85]` (tampil di atas seluruh modal & lightbox `z-50`–`z-[75]`, namun tetap di bawah lockscreen keamanan kritis CBT `z-[90]`). |
-| **Responsif** | `max-w-sm sm:max-w-md w-[calc(100vw-2rem)]` agar nyaman di mobile maupun desktop tanpa meluber keluar layar. |
+| **Responsif & Anti-Overflow** | Lebar desktop `sm:w-[min(28rem,calc(100vw-3rem))]`, tinggi maksimal `max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain no-scrollbar`, dan teks `[overflow-wrap:anywhere]` agar tidak terjadi overflow horizontal maupun vertikal pada mobile (termasuk mode landscape atau teks URL/token panjang). |
 | **Interaksi Klik** | Container memakai `pointer-events-none`; setiap kartu toast memakai `pointer-events-auto` agar area kosong di sekitar toast tidak menghalangi klik pengguna. |
 | **Mode Cetak** | `print:hidden` — notifikasi toast tidak boleh ikut tercetak pada `window.print()`. |
 
@@ -62,8 +62,9 @@ Dokumen ini menetapkan standar resmi untuk seluruh notifikasi toast pada aplikas
    - Maksimal **4 kartu** tampil bersamaan (kartu tertua dibersihkan bila melebihi 4).
    - Jika `(type, text)` yang identik sudah tampil, sistem tidak membuat kartu kembar melainkan me-reset timer kartu yang sudah ada.
 4. **Auto-Clear Saat Pindah Halaman:**
+   - Pemantau `usePathname()` dipisahkan ke komponen internal `<ToastRouteChangeWatcher />` di dalam `<Suspense fallback={null}>` agar 100% kompatibel dengan Next.js 16 `cacheComponents` & static prerendering.
    - Saat `pathname` berubah, seluruh toast aktif otomatis dibersihkan.
-   - Untuk pesan yang langsung diikuti navigasi/redirect (mis. *"Login berhasil..."*, *"Logout berhasil"*), gunakan opsi `{ persistOnNavigate: true }` agar toast tetap sempat terbaca di halaman tujuan hingga timernya selesai.
+   - Untuk pesan yang langsung diikuti navigasi/redirect (mis. *"Login berhasil..."*, *"Logout berhasil"*, *"Sesi berakhir..."*), gunakan opsi `{ persistOnNavigate: true }` agar toast tetap sempat terbaca di halaman tujuan hingga timernya selesai.
 
 ---
 

@@ -8,7 +8,6 @@ import {
   Archive,
   Building2,
   Calendar,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ExternalLink,

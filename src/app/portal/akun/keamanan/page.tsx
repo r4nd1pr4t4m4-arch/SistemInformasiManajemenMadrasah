@@ -8,7 +8,6 @@ import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,

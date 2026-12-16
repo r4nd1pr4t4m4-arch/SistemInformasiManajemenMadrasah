@@ -38,11 +38,6 @@ export interface DailyHourRow {
   end_time: string;
 }
 
-export interface ToastState {
-  type: 'success' | 'error';
-  message: string;
-}
-
 export interface RateSnapshot {
   ratePerJtm: number;
   transportRatePerKm: number;

@@ -242,7 +242,7 @@ export default function PublicParentSurveyPage() {
         }
       }
     },
-    [slug, loadSurveyForm]
+    [slug, loadSurveyForm, setVerifyError]
   );
 
   const loadInitial = useCallback(

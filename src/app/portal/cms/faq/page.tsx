@@ -13,7 +13,6 @@ import { useToast } from '@/components/providers/toast-provider';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
-  CheckCircle2,
   Download,
   FileSpreadsheet,
   FileText,

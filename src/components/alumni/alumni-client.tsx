@@ -4,9 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import Link from 'next/link';
 import { useToast } from '@/components/providers/toast-provider';
 import {
-  AlertCircle,
   Calendar,
-  CheckCircle2,
   ExternalLink,
   Loader2,
   MapPin,

@@ -5,7 +5,6 @@ import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Archive,
-  CheckCircle2,
   ClipboardList,
   Loader2,
   Lock,
@@ -51,10 +50,6 @@ interface BkRecordRow {
   academic_year?: { id: string; name: string; semester: string; is_active: boolean } | null;
 }
 
-interface ToastState {
-  type: 'success' | 'error';
-  message: string;
-}
 
 type BkRecordType = 'PELANGGARAN' | 'PRESTASI' | 'KONSULTASI';
 

@@ -6,7 +6,6 @@ import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   CalendarRange,
-  CheckCircle2,
   Clock,
   FileCheck2,
   Loader2,
@@ -16,7 +15,6 @@ import {
   RotateCcw,
   Save,
   Trash2,
-  X,
 } from 'lucide-react';
 import {
   DEFAULT_PATHWAY_DOCUMENTS,
@@ -47,10 +45,6 @@ interface PpdbPeriodRow {
   is_announcement_open?: boolean;
 }
 
-interface ToastState {
-  type: 'ok' | 'err';
-  text: string;
-}
 
 const INPUT_CLASS =
   'w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 transition focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600';

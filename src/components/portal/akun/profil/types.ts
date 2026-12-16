@@ -47,11 +47,6 @@ export interface AccountProfile {
   nameRemainingDays?: number;
 }
 
-export interface ToastState {
-  type: 'ok' | 'err';
-  msg: string;
-}
-
 export type ShowToastFn = (type: 'ok' | 'err', msg: string) => void;
 
 export const DEFAULT_ACCOUNT_PROFILE: AccountProfile = {

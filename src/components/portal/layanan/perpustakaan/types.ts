@@ -57,11 +57,6 @@ export interface MemberRow {
   photo_url?: string | null;
 }
 
-export interface ToastState {
-  type: 'success' | 'error';
-  message: string;
-}
-
 export interface LoanRow {
   id: string;
   book_id: string;

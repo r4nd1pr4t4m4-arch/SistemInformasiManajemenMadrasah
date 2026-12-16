@@ -6,7 +6,6 @@ import { usePathname } from 'next/navigation';
 import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
-  CheckCircle2,
   Eye,
   History,
   Percent,
@@ -14,7 +13,6 @@ import {
   RefreshCw,
   User,
   Wallet,
-  X,
 } from 'lucide-react';
 import { formatRupiah } from '@/lib/domain/honorarium';
 import { DEFAULT_WITHDRAWAL_FEE_TIERS, type SavingsFeeTier } from '@/lib/domain/tabungan-fee';

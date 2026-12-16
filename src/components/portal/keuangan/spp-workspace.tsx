@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useToast } from '@/components/providers/toast-provider';
-import { AlertTriangle, CheckCircle2, Eye, RefreshCw, X } from 'lucide-react';
+import { Eye, RefreshCw } from 'lucide-react';
 import { formatRupiah } from '@/lib/domain/honorarium';
 import {
   clearPortalSessionCache,

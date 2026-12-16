@@ -5,12 +5,10 @@ import { useToast } from '@/components/providers/toast-provider';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  CheckCircle2,
   HeartHandshake,
   Loader2,
   RefreshCw,
   ShieldAlert,
-  X,
 } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
@@ -23,7 +21,6 @@ import type {
   HafalanItem,
   MentoringLogRow,
   Opt,
-  ToastState,
 } from '@/components/portal/layanan/guru-wali/types';
 
 class HttpStatusError extends Error {

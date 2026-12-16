@@ -18,11 +18,12 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
  * Lihat dokumentasi lengkap di `docs/FLOATING_TOAST_STANDARD.md`.
  *
  * Aturan utama:
- * - Posisi: `fixed top-20 right-4 sm:right-6 z-[85] print:hidden` (di bawah navbar, di atas modal/lightbox).
+ * - Posisi: `fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-[85] print:hidden`
+ *   (di bawah navbar, di atas modal/lightbox, bebas overflow horizontal & vertikal di mobile).
  * - Durasi default: 5000ms (success/info), 6500ms (warning/error).
  * - Pause-on-hover & pause-on-focus per kartu.
- * - Deduplikasi pesan `(type, text)` identik & tumpukan maksimal 4 kartu.
- * - Auto-clear saat `pathname` berubah, kecuali `{ persistOnNavigate: true }`.
+ * - Deduplikasi sinkron pesan `(type, text)` identik & tumpukan maksimal 4 kartu.
+ * - Auto-clear saat `pathname` berubah (di dalam `<Suspense>`), kecuali `{ persistOnNavigate: true }`.
  * - Dukungan tema `light` (default) & `dark` (disinkronkan oleh KoperasiDashboardShell).
  */
 
@@ -110,10 +111,6 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const timersRef = useRef<Map<string, TimerMeta>>(new Map());
   const toastsRef = useRef<ToastItem[]>([]);
 
-  useEffect(() => {
-    toastsRef.current = toasts;
-  }, [toasts]);
-
   const clearTimer = useCallback((id: string) => {
     const meta = timersRef.current.get(id);
     if (meta?.timeoutId) {
@@ -125,17 +122,26 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const dismissToast = useCallback(
     (id: string) => {
       clearTimer(id);
-      setToasts((prev) => prev.filter((t) => t.id !== id));
+      const next = toastsRef.current.filter((t) => t.id !== id);
+      toastsRef.current = next;
+      setToasts(next);
     },
     [clearTimer]
   );
 
   const startTimer = useCallback(
-    (id: string, durationMs: number) => {
+    (id: string, durationMs: number, preservePaused = false) => {
+      const existingMeta = timersRef.current.get(id);
+      if (preservePaused && existingMeta?.paused) {
+        existingMeta.remainingMs = durationMs;
+        return;
+      }
       clearTimer(id);
       const timeoutId = setTimeout(() => {
         timersRef.current.delete(id);
-        setToasts((prev) => prev.filter((t) => t.id !== id));
+        const next = toastsRef.current.filter((t) => t.id !== id);
+        toastsRef.current = next;
+        setToasts(next);
       }, durationMs);
       timersRef.current.set(id, {
         timeoutId,
@@ -159,25 +165,25 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     meta.paused = true;
   }, []);
 
-  const resumeToast = useCallback(
-    (id: string) => {
-      const meta = timersRef.current.get(id);
-      if (!meta || !meta.paused) return;
-      meta.paused = false;
-      meta.startedAt = Date.now();
-      meta.timeoutId = setTimeout(() => {
-        timersRef.current.delete(id);
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, meta.remainingMs);
-    },
-    []
-  );
+  const resumeToast = useCallback((id: string) => {
+    const meta = timersRef.current.get(id);
+    if (!meta || !meta.paused) return;
+    meta.paused = false;
+    meta.startedAt = Date.now();
+    meta.timeoutId = setTimeout(() => {
+      timersRef.current.delete(id);
+      const next = toastsRef.current.filter((t) => t.id !== id);
+      toastsRef.current = next;
+      setToasts(next);
+    }, meta.remainingMs);
+  }, []);
 
   const clearToasts = useCallback(() => {
     timersRef.current.forEach((meta) => {
       if (meta.timeoutId) clearTimeout(meta.timeoutId);
     });
     timersRef.current.clear();
+    toastsRef.current = [];
     setToasts([]);
   }, []);
 
@@ -188,20 +194,21 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
       const { durationMs, persistOnNavigate } = resolveOptions(type, options);
 
-      // Deduplikasi pesan (type, text) yang identik: reset timer tanpa membuat kartu kembar.
+      // Deduplikasi sinkron pesan (type, text) yang identik:
+      // reset timer (tetap menghormati state paused) tanpa membuat kartu kembar.
       const existing = toastsRef.current.find(
         (item) => item.type === type && item.text === text
       );
       if (existing) {
-        startTimer(existing.id, durationMs);
+        startTimer(existing.id, durationMs, true);
         if (persistOnNavigate && !existing.persistOnNavigate) {
-          setToasts((prev) =>
-            prev.map((item) =>
-              item.id === existing.id
-                ? { ...item, persistOnNavigate: true }
-                : item
-            )
+          const updated = toastsRef.current.map((item) =>
+            item.id === existing.id
+              ? { ...item, persistOnNavigate: true }
+              : item
           );
+          toastsRef.current = updated;
+          setToasts(updated);
         }
         return;
       }
@@ -209,15 +216,15 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const nextItem: ToastItem = { id, type, text, persistOnNavigate };
 
-      setToasts((prev) => {
-        const combined = [...prev, nextItem];
-        if (combined.length > MAX_TOASTS) {
-          const evicted = combined.slice(0, combined.length - MAX_TOASTS);
-          evicted.forEach((item) => clearTimer(item.id));
-          return combined.slice(-MAX_TOASTS);
-        }
-        return combined;
-      });
+      const combined = [...toastsRef.current, nextItem];
+      let nextList = combined;
+      if (combined.length > MAX_TOASTS) {
+        const evicted = combined.slice(0, combined.length - MAX_TOASTS);
+        evicted.forEach((item) => clearTimer(item.id));
+        nextList = combined.slice(-MAX_TOASTS);
+      }
+      toastsRef.current = nextList;
+      setToasts(nextList);
 
       startTimer(id, durationMs);
     },
@@ -226,19 +233,19 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   // Auto-clear saat pathname berubah, kecuali toast yang diberi persistOnNavigate: true.
   const handleRouteChange = useCallback(() => {
-    setToasts((prev) => {
-      if (prev.length === 0) return prev;
-      const kept: ToastItem[] = [];
-      for (const item of prev) {
-        if (item.persistOnNavigate) {
-          // Pertahankan sekali lintas navigasi, lalu bersihkan pada navigasi berikutnya.
-          kept.push({ ...item, persistOnNavigate: false });
-        } else {
-          clearTimer(item.id);
-        }
+    const prev = toastsRef.current;
+    if (prev.length === 0) return;
+    const kept: ToastItem[] = [];
+    for (const item of prev) {
+      if (item.persistOnNavigate) {
+        // Pertahankan sekali lintas navigasi, lalu bersihkan pada navigasi berikutnya.
+        kept.push({ ...item, persistOnNavigate: false });
+      } else {
+        clearTimer(item.id);
       }
-      return kept;
-    });
+    }
+    toastsRef.current = kept;
+    setToasts(kept);
   }, [clearTimer]);
 
   // Bersihkan seluruh timer saat unmount.
@@ -253,7 +260,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setTheme = useCallback((nextTheme: ToastTheme) => {
-    setThemeState(nextTheme);
+    setThemeState((prev) => (prev === nextTheme ? prev : nextTheme));
   }, []);
 
   const value = useMemo<ToastContextValue>(
@@ -339,7 +346,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed top-20 right-4 sm:right-6 z-[85] print:hidden flex flex-col items-end gap-2.5 max-w-sm sm:max-w-md w-[calc(100vw-2rem)] pointer-events-none"
+          className="fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-[85] print:hidden flex flex-col items-end gap-2.5 sm:w-[min(28rem,calc(100vw-3rem))] max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain no-scrollbar pointer-events-none"
         >
           {toasts.map((item) => (
             <div
@@ -348,14 +355,20 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               onMouseEnter={() => pauseToast(item.id)}
               onMouseLeave={() => resumeToast(item.id)}
               onFocus={() => pauseToast(item.id)}
-              onBlur={() => resumeToast(item.id)}
-              className={`pointer-events-auto animate-toast-in motion-reduce:animate-none w-full rounded-2xl p-3.5 sm:p-4 border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${getCardStyle(
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  resumeToast(item.id);
+                }
+              }}
+              className={`pointer-events-auto animate-toast-in motion-reduce:animate-none w-full min-w-0 rounded-2xl p-3.5 sm:p-4 border text-xs font-medium flex items-start justify-between gap-3 shadow-xl backdrop-blur-md transition-all ${getCardStyle(
                 item.type
               )}`}
             >
-              <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
                 {renderIcon(item.type)}
-                <span className="leading-relaxed break-words">{item.text}</span>
+                <span className="min-w-0 flex-1 leading-relaxed [overflow-wrap:anywhere]">
+                  {item.text}
+                </span>
               </div>
               <button
                 type="button"

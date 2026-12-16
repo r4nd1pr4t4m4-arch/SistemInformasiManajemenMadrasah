@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ExternalLink,

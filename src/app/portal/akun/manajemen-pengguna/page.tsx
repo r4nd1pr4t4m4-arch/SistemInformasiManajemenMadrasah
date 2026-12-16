@@ -125,7 +125,9 @@ export default function ManajemenPenggunaPage() {
     if (redirectingRef.current) return;
     redirectingRef.current = true;
     clearPortalSessionCache();
-    toast.error('Sesi login Anda telah berakhir. Mengalihkan ke halaman login...');
+    toast.error('Sesi login Anda telah berakhir. Mengalihkan ke halaman login...', {
+      persistOnNavigate: true,
+    });
     router.replace('/login?next=/portal/akun/manajemen-pengguna');
   }, [router, toast]);
 

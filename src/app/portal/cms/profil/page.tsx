@@ -6,7 +6,6 @@ import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
   Building2,
-  CheckCircle2,
   ImageUp,
   Loader2,
   Newspaper,
@@ -16,7 +15,6 @@ import {
   Trash2,
   UserPlus,
   Wrench,
-  X,
 } from 'lucide-react';
 import type { EducationLevel, InstitutionSettings, InstitutionType } from '@/types/database';
 import { notifyInstitutionSettingsUpdated } from '@/lib/hooks/use-institution-settings';

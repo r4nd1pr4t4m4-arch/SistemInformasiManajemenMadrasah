@@ -6,13 +6,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   AlertCircle,
   BookOpenCheck,
-  CheckCircle2,
   Download,
   Loader2,
   Plus,
   RefreshCw,
   ShieldAlert,
-  X,
 } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';

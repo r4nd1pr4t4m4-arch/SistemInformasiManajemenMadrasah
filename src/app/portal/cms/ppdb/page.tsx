@@ -7,7 +7,6 @@ import * as XLSX from 'xlsx';
 import {
   AlertCircle,
   Building2,
-  CheckCircle2,
   ExternalLink,
   Eye,
   FileText,

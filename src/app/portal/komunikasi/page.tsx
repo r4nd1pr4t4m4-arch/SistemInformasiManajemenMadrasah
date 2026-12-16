@@ -10,7 +10,6 @@ import {
   Calendar,
   CalendarOff,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ChevronUp,

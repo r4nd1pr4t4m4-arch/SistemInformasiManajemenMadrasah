@@ -6,14 +6,12 @@ import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/providers/toast-provider';
 import {
   AlertCircle,
-  CheckCircle2,
   KeyRound,
   Loader2,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Upload,
-  X,
 } from 'lucide-react';
 import { Modal } from '@/components/ui/primitives';
 import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
@@ -23,7 +21,6 @@ import {
   normalizeAccountProfile,
   validateAvatarFile,
   type AccountProfile,
-  type ToastState,
 } from '@/components/portal/akun/profil/types';
 import {
   BasicContactFormCard,

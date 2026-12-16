@@ -109,10 +109,6 @@ interface TeacherOpt {
   major?: string | null;
 }
 
-interface ToastState {
-  type: 'success' | 'error';
-  message: string;
-}
 
 type DatePreset = 'ALL' | 'THIS_MONTH' | 'THIS_YEAR' | 'CUSTOM';
 type LinkFilter = 'ALL' | 'WITH_STUDENT' | 'WITH_TEACHER' | 'WITH_FILE';

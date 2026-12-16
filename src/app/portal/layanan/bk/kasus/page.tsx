@@ -15,7 +15,6 @@ import {
   Archive,
   BookOpen,
   Calendar,
-  CheckCircle2,
   FileCheck2,
   FileWarning,
   Home,

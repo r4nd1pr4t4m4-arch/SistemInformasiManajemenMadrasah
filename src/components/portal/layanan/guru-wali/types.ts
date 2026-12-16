@@ -33,11 +33,6 @@ export interface HafalanItem {
   category?: string | null;
 }
 
-export interface ToastState {
-  type: 'success' | 'error';
-  message: string;
-}
-
 export type MentoringAspect =
   | 'AKADEMIK'
   | 'IBADAH_KARAKTER'

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { PERMISSIONS } from '@/lib/auth/rbac';
 import { useToast } from '@/components/providers/toast-provider';
 import { usePortalSession } from '@/lib/hooks/use-portal-session';
@@ -15,7 +15,6 @@ import type {
   LoanRow,
   MemberRow,
   PerpustakaanSection,
-  ToastState,
   UserOption,
 } from './perpustakaan/types';
 import { KatalogSection } from './perpustakaan/katalog-section';

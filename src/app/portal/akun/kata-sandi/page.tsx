@@ -12,7 +12,6 @@ import {
   Mail,
   Send,
   ShieldCheck,
-  X,
 } from 'lucide-react';
 import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
@@ -67,13 +66,12 @@ export default function GantiKataSandiPage() {
     redirectingRef.current = true;
     clearPortalSessionCache();
     if (isMountedRef.current) {
-      setFeedback({
-        type: 'error',
-        text: 'Sesi login Anda telah berakhir. Mengalihkan ke halaman login...',
+      globalToast.error('Sesi login Anda telah berakhir. Mengalihkan ke halaman login...', {
+        persistOnNavigate: true,
       });
     }
     router.replace('/login?next=/portal/akun/kata-sandi');
-  }, [router]);
+  }, [router, globalToast]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -145,7 +143,7 @@ export default function GantiKataSandiPage() {
       active = false;
       controller.abort();
     };
-  }, [handleSessionExpired]);
+  }, [handleSessionExpired, setFeedback]);
 
   async function handleSendOtp() {
     if (!email || sendingOtp || resendCooldown > 0) return;

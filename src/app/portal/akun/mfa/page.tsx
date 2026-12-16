@@ -4,9 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/providers/toast-provider';
 import {
-  AlertCircle,
   Check,
-  CheckCircle2,
   Copy,
   KeyRound,
   Loader2,
@@ -17,7 +15,6 @@ import {
   ShieldCheck,
   Smartphone,
   Trash2,
-  X,
 } from 'lucide-react';
 import { createSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { clearPortalSessionCache } from '@/lib/hooks/use-portal-session';
@@ -92,13 +89,12 @@ export default function ManajemenMfaPage() {
     redirectingRef.current = true;
     clearPortalSessionCache();
     if (isMountedRef.current) {
-      setFeedback({
-        type: 'error',
-        text: 'Sesi login Anda telah berakhir. Mengalihkan ke halaman login...',
+      globalToast.error('Sesi login Anda telah berakhir. Mengalihkan ke halaman login...', {
+        persistOnNavigate: true,
       });
     }
     router.replace('/login?next=/portal/akun/mfa');
-  }, [router]);
+  }, [router, globalToast]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -216,7 +212,7 @@ export default function ManajemenMfaPage() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [setFeedback]);
 
   useEffect(() => {
     const id = setTimeout(() => {

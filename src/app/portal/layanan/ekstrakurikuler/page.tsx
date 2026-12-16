@@ -6,7 +6,6 @@ import {
   AlertCircle,
   Award,
   Calendar,
-  CheckCircle2,
   ExternalLink,
   Layers,
   Loader2,
@@ -17,7 +16,6 @@ import {
   Trash2,
   Trophy,
   Users,
-  X,
 } from 'lucide-react';
 import { useFocusTrap } from '@/lib/hooks/use-focus-trap';
 import { PermissionDeniedState, SessionExpiredModal } from '@/components/ui/state-views';

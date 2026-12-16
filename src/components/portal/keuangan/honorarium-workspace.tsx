@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useToast } from '@/components/providers/toast-provider';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import type { AdditionalDutyType } from '@/types/database';
 import {
   clearPortalSessionCache,
@@ -27,7 +27,6 @@ import type {
   RateSnapshot,
   TeacherDutyAssignment,
   TeacherOption,
-  ToastState,
 } from './honorarium/types';
 import { JarakGuruSection, TarifJamSection } from './honorarium/tarif-and-jarak-sections';
 import { TugasTambahanSection } from './honorarium/tugas-tambahan-section';
