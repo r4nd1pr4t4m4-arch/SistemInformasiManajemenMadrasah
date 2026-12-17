@@ -11,6 +11,8 @@ export type CaptchaAction =
   | 'persuratan'
   | 'alumni'
   | 'alumni_doc_verify'
+  | 'buku_tamu'
+  | 'kelulusan'
   | 'general';
 
 export const VALID_CAPTCHA_ACTIONS: readonly CaptchaAction[] = [
@@ -26,6 +28,8 @@ export const VALID_CAPTCHA_ACTIONS: readonly CaptchaAction[] = [
   'persuratan',
   'alumni',
   'alumni_doc_verify',
+  'buku_tamu',
+  'kelulusan',
   'general',
 ] as const;
 

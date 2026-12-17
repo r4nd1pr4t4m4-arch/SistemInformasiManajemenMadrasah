@@ -4,6 +4,10 @@ import {
   createKoperasiSupabaseAdminClient,
   isKoperasiSupabaseConfigured,
 } from '@/lib/supabase/koperasi-admin';
+import {
+  createLayananSupabaseAdminClient,
+  isLayananSupabaseConfigured,
+} from '@/lib/supabase/layanan-admin';
 import { getKoperasiConfig } from '@/lib/koperasi/config';
 import { formatRupiah } from '@/lib/domain/honorarium';
 import { extractVerificationParams } from '@/lib/verification/document-verify';
@@ -78,6 +82,68 @@ export async function GET(request: NextRequest) {
   }
 
   const supabase = createSupabaseAdminClient();
+
+  // 0. PENGUMUMAN KELULUSAN (KLS-YYYY-XXXXXXXX di DB-6 Layanan Publik)
+  if (
+    (!docType || docType === 'PENGUMUMAN_KELULUSAN' || ref.toUpperCase().startsWith('KLS-')) &&
+    isLayananSupabaseConfigured()
+  ) {
+    try {
+      const layananDb = createLayananSupabaseAdminClient();
+      const { data: grad } = await layananDb
+        .from('kelulusan_students')
+        .select(
+          'id, verification_code, nisn, nis, exam_number, full_name, class_name, status, average_score, predicate, updated_at, period:kelulusan_periods(title, academic_year_label, is_active, is_archived, open_at)'
+        )
+        .ilike('verification_code', ref.toUpperCase())
+        .maybeSingle();
+
+      if (grad && (grad.status === 'LULUS' || grad.status === 'TIDAK_LULUS')) {
+        const periodRaw = (grad as { period?: unknown }).period;
+        const period = (Array.isArray(periodRaw) ? periodRaw[0] : periodRaw) as {
+          title?: string;
+          academic_year_label?: string;
+          is_active?: boolean;
+          is_archived?: boolean;
+          open_at?: string;
+        } | null;
+
+        const statusText = grad.status === 'LULUS' ? 'LULUS' : 'TIDAK LULUS';
+        const periodState = period?.is_archived
+          ? 'Diarsipkan'
+          : period?.is_active
+            ? 'Aktif'
+            : 'Nonaktif';
+
+        return NextResponse.json({
+          valid: true,
+          documentType: 'PENGUMUMAN_KELULUSAN',
+          reference: grad.verification_code,
+          title: period?.title || 'Kartu Pengumuman Kelulusan Resmi',
+          statusLabel: `TERVERIFIKASI SAH (${statusText})`,
+          issuedAt: formatSafeDateTime(period?.open_at || grad.updated_at),
+          details: [
+            { label: 'Nama Peserta Didik', value: grad.full_name },
+            { label: 'NISN', value: grad.nisn },
+            ...(grad.nis ? [{ label: 'NIS', value: grad.nis }] : []),
+            ...(grad.exam_number ? [{ label: 'Nomor Peserta', value: grad.exam_number }] : []),
+            { label: 'Kelas', value: grad.class_name },
+            {
+              label: 'Tahun Pelajaran',
+              value: `${period?.academic_year_label || '-'} (${periodState})`,
+            },
+            { label: 'Status Kelulusan', value: statusText },
+            ...(grad.average_score !== null && grad.average_score !== undefined
+              ? [{ label: 'Nilai Rata-Rata Ujian', value: String(grad.average_score) }]
+              : []),
+            ...(grad.predicate ? [{ label: 'Predikat', value: grad.predicate }] : []),
+          ],
+        });
+      }
+    } catch {
+      // Lanjut ke pengecekan jenis dokumen lainnya
+    }
+  }
 
   // 1. TABUNGAN (TRX-...)
   if (!docType || docType === 'TABUNGAN' || ref.toUpperCase().startsWith('TRX-')) {

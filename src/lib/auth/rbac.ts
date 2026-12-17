@@ -1066,6 +1066,10 @@ const EXACT_DUTY_ROUTE_RULES: Record<string, DutyRouteRule> = {
     allowedRoles: ADMIN_OPS_ROLES,
     requireDuty: 'PICKET',
   },
+  '/portal/akademik/presensi/buku-tamu': {
+    allowedRoles: ADMIN_OPS_ROLES,
+    requireDuty: 'PICKET',
+  },
   '/portal/akademik/presensi/jam-manual': {
     allowedRoles: ADMIN_OPS_ROLES,
     requireDuty: 'PICKET_OR_COMMITTEE',
@@ -1165,6 +1169,21 @@ const EXACT_ROUTE_RULES: Record<string, AppRole[]> = {
   '/portal/layanan/persuratan/tte': PERMISSIONS.TTE_VIEW,
   '/portal/layanan/perpustakaan/anggota': PERMISSIONS.PERPUSTAKAAN_VIEW,
   '/portal/layanan/ekstrakurikuler': PERMISSIONS.EKSTRAKURIKULER_VIEW,
+  '/portal/layanan/buku-tamu': [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_TU',
+    'STAF_TU',
+    'KEPALA_LEMBAGA',
+  ] as AppRole[],
+  '/portal/layanan/kelulusan': [
+    'SUPERADMIN',
+    'OPERATOR',
+    'KEPALA_TU',
+    'STAF_TU',
+    'KEPALA_LEMBAGA',
+    'WALI_KELAS',
+  ] as AppRole[],
   '/portal/akun/monitoring-pwa': PERMISSIONS.PWA_MONITORING_VIEW,
   '/portal/cms/berita': PERMISSIONS.CMS_BERITA_PORTAL_ACCESS,
   '/portal/cms/ppdb': PERMISSIONS.CMS_PPDB_VIEW,

@@ -525,6 +525,14 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         requireTeacherDuty: 'PICKET',
       },
       {
+        href: '/portal/akademik/presensi/buku-tamu',
+        path: '/portal/akademik/presensi/buku-tamu',
+        label: 'Buku Tamu Hari Ini',
+        icon: <BookOpenCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ADMIN_OPS_ROLES,
+        requireTeacherDuty: 'PICKET',
+      },
+      {
         href: '/portal/akademik/rekap-absensi/siswa-harian',
         path: '/portal/akademik/rekap-absensi/siswa-harian',
         label: 'Rekap Siswa Harian',
@@ -1606,6 +1614,30 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
       },
     ],
   },
+  {
+    id: 'layanan-publik',
+    section: 'manajemen',
+    label: 'Layanan Publik',
+    badge: 'Publik',
+    icon: <BookOpenCheck className="w-4 h-4" />,
+    allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_TU', 'STAF_TU', 'KEPALA_LEMBAGA', 'WALI_KELAS'],
+    items: [
+      {
+        href: '/portal/layanan/buku-tamu',
+        path: '/portal/layanan/buku-tamu',
+        label: 'Buku Tamu Digital',
+        icon: <BookOpenCheck className="w-3.5 h-3.5" />,
+        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_TU', 'STAF_TU', 'KEPALA_LEMBAGA'],
+      },
+      {
+        href: '/portal/layanan/kelulusan',
+        path: '/portal/layanan/kelulusan',
+        label: 'Pengumuman Kelulusan',
+        icon: <GraduationCap className="w-3.5 h-3.5" />,
+        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_TU', 'STAF_TU', 'KEPALA_LEMBAGA', 'WALI_KELAS'],
+      },
+    ],
+  },
 ];
 
 export const PAGE_TITLES: Record<string, string> = {
@@ -1634,6 +1666,9 @@ export const PAGE_TITLES: Record<string, string> = {
   '/portal/akademik/presensi/pengganti': 'Penunjukkan Guru Pengganti',
   '/portal/akademik/presensi/absensi-siswa': 'Absensi Siswa Reguler (Guru Piket)',
   '/portal/akademik/presensi/laporan-piket': 'Laporan Harian Guru Piket',
+  '/portal/akademik/presensi/buku-tamu': 'Buku Tamu Hari Ini (Operasional Piket)',
+  '/portal/layanan/buku-tamu': 'Manajemen Buku Tamu Digital',
+  '/portal/layanan/kelulusan': 'Pengumuman Kelulusan Peserta Didik',
   '/portal/akademik/presensi/jam-manual': 'Input Manual Jam Masuk & Pulang',
   '/portal/akademik/presensi/izin-keluar': 'Izin Keluar Sebentar',
   '/portal/akademik/presensi/qr-gerbang': 'Presensi QR Gerbang (Scan Kartu Pelajar)',

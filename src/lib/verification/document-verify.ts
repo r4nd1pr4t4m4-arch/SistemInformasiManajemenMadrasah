@@ -14,7 +14,8 @@ export type VerifiableDocType =
   | 'SURAT_BEBAS_TUNGGAKAN'
   | 'KOPERASI_ANGGOTA'
   | 'KOPERASI_PERJANJIAN'
-  | 'KOPERASI_LAPORAN';
+  | 'KOPERASI_LAPORAN'
+  | 'PENGUMUMAN_KELULUSAN';
 
 function normalizeOriginUrl(raw?: string | null): string {
   const trimmed = raw?.trim();

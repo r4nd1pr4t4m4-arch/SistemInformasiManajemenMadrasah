@@ -7,13 +7,14 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --import ./scripts/ts-test-loader.mjs --test src/lib/domain/__tests__/domain-and-rbac.test.ts src/lib/domain/__tests__/survei.test.ts src/lib/domain/__tests__/tte.test.ts src/lib/domain/__tests__/cbt.test.ts src/lib/domain/__tests__/cbt-arabic-pdf.test.ts src/lib/domain/__tests__/finance-terminology.test.ts src/lib/domain/__tests__/cbt-avatar-and-alumni-docs.test.ts src/lib/domain/__tests__/qr-gate-and-lms.test.ts src/lib/navigation/__tests__/public-nav.test.ts src/lib/domain/__tests__/evoting.test.ts src/lib/security/__tests__/captcha-server.test.ts src/lib/koperasi/__tests__/rbac-and-session.test.ts src/lib/koperasi/__tests__/payment-calc.test.ts src/lib/koperasi/__tests__/savings-and-vouchers.test.ts src/lib/koperasi/__tests__/cron-and-bonus.test.ts src/lib/koperasi/__tests__/media-and-documents.test.ts",
+    "test": "node --import ./scripts/ts-test-loader.mjs --test src/lib/domain/__tests__/domain-and-rbac.test.ts src/lib/domain/__tests__/survei.test.ts src/lib/domain/__tests__/tte.test.ts src/lib/domain/__tests__/cbt.test.ts src/lib/domain/__tests__/cbt-arabic-pdf.test.ts src/lib/domain/__tests__/finance-terminology.test.ts src/lib/domain/__tests__/cbt-avatar-and-alumni-docs.test.ts src/lib/domain/__tests__/qr-gate-and-lms.test.ts src/lib/navigation/__tests__/public-nav.test.ts src/lib/domain/__tests__/evoting.test.ts src/lib/security/__tests__/captcha-server.test.ts src/lib/koperasi/__tests__/rbac-and-session.test.ts src/lib/koperasi/__tests__/payment-calc.test.ts src/lib/koperasi/__tests__/savings-and-vouchers.test.ts src/lib/koperasi/__tests__/cron-and-bonus.test.ts src/lib/koperasi/__tests__/media-and-documents.test.ts src/lib/layanan/__tests__/layanan.test.ts",
     "r2:cors": "node scripts/configure-r2-cors.mjs",
     "push:vapid": "node scripts/generate-vapid.mjs",
     "survei:secrets": "node scripts/generate-survey-secrets.mjs",
     "cbt:secrets": "node scripts/generate-cbt-secrets.mjs",
     "evoting:secrets": "node scripts/generate-evoting-secrets.mjs",
     "koperasi:secrets": "node scripts/generate-koperasi-secrets.mjs",
+    "layanan:secrets": "node scripts/generate-layanan-secrets.mjs",
     "captcha:secret": "node scripts/generate-captcha-secret.mjs"
   },
   "dependencies": {

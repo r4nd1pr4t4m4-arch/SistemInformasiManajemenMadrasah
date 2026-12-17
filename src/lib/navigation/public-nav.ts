@@ -35,6 +35,16 @@ export const PUBLIC_NAV_LINKS: readonly PublicNavItem[] = [
     label: 'Drop-Box Surat',
     desc: 'Kirim surat masuk eksternal, lacak disposisi & surat edaran',
   },
+  {
+    href: '/buku-tamu',
+    label: 'Buku Tamu',
+    desc: 'Pendaftaran tamu digital, cek status verifikasi & ulasan layanan',
+  },
+  {
+    href: '/kelulusan',
+    label: 'Pengumuman Kelulusan',
+    desc: 'Cek hasil kelulusan peserta didik & bagikan kartu ber-QR validasi',
+  },
   { href: '/verifikasi', label: 'Verifikasi', desc: 'Validasi dokumen & scan QR Code' },
   { href: '/transparansi', label: 'Transparansi', desc: 'Papan transparansi keuangan & RKAM/RKAS publik' },
   { href: '/ppdb', label: 'PPDB Online', desc: 'Pendaftaran peserta didik baru' },
