@@ -11,6 +11,15 @@ import { encryptCbtSecret, isCbtCryptoConfigured } from '@/lib/cbt/crypto';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { parseOptionalIsoDate } from '@/lib/cbt/pengaturan-helpers';
+import { deleteR2Object, isR2Configured } from '@/lib/storage/r2';
+import {
+  CBT_EXAM_APP_DEFAULT_MIN_VERSION,
+  isMissingExamAppColumnError,
+  isSafeExamAppDownloadUrl,
+  isValidExamAppVersion,
+  normalizeExamAppDownloadUrl,
+  normalizeExamAppMinVersion,
+} from '@/lib/cbt/exam-app-guard';
 
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store, private',
@@ -44,6 +53,10 @@ const UpdateConfigSchema = z.object({
   clear_ai_api_key: z.boolean().optional(),
   allow_student_exam_card: z.boolean().optional(),
   allow_qr_login: z.boolean().optional(),
+  require_exam_app: z.boolean().optional(),
+  exam_app_min_version: z.string().trim().max(32).optional(),
+  exam_app_download_url: z.string().trim().max(1000).nullable().optional(),
+  exam_app_mirror_url: z.string().trim().max(1000).nullable().optional(),
 });
 
 export async function GET() {
@@ -108,6 +121,21 @@ export async function GET() {
           ...data,
           allow_student_exam_card: effectiveCardAllowed,
           allow_qr_login: Boolean((data as { allow_qr_login?: boolean | null }).allow_qr_login),
+          require_exam_app: Boolean(
+            (data as { require_exam_app?: boolean | null }).require_exam_app
+          ),
+          exam_app_min_version: normalizeExamAppMinVersion(
+            (data as { exam_app_min_version?: string | null }).exam_app_min_version
+          ),
+          exam_app_download_url: normalizeExamAppDownloadUrl(
+            (data as { exam_app_download_url?: string | null }).exam_app_download_url
+          ),
+          exam_app_download_object_key:
+            (data as { exam_app_download_object_key?: string | null })
+              .exam_app_download_object_key || null,
+          exam_app_mirror_url: normalizeExamAppDownloadUrl(
+            (data as { exam_app_mirror_url?: string | null }).exam_app_mirror_url
+          ),
           has_ai_api_key: Boolean(data.ai_api_key_encrypted),
           ai_api_key_encrypted: undefined,
         }
@@ -117,6 +145,7 @@ export async function GET() {
       ok: true,
       configured: true,
       canEditConfig,
+      r2Configured: canEditConfig ? isR2Configured() : undefined,
       crypto: canEditConfig ? isCbtCryptoConfigured() : undefined,
       config: safeConfig,
     });
@@ -242,7 +271,74 @@ export async function PUT(request: NextRequest) {
       updatePayload.allow_qr_login = v.allow_qr_login;
     }
 
+    if (v.exam_app_min_version !== undefined) {
+      if (!isValidExamAppVersion(v.exam_app_min_version)) {
+        return jsonNoStore(
+          {
+            error:
+              'Format Versi Minimal Aplikasi tidak valid. Gunakan format versi seperti 1.0 atau 1.2.1.',
+          },
+          400
+        );
+      }
+      updatePayload.exam_app_min_version = v.exam_app_min_version.trim();
+    }
+
+    if (v.exam_app_download_url !== undefined) {
+      if (!isSafeExamAppDownloadUrl(v.exam_app_download_url)) {
+        return jsonNoStore(
+          {
+            error:
+              'URL Unduh Utama tidak valid. Gunakan tautan HTTPS (https://...) atau path internal (/...).',
+          },
+          400
+        );
+      }
+      updatePayload.exam_app_download_url = normalizeExamAppDownloadUrl(v.exam_app_download_url);
+    }
+
+    if (v.exam_app_mirror_url !== undefined) {
+      if (!isSafeExamAppDownloadUrl(v.exam_app_mirror_url)) {
+        return jsonNoStore(
+          {
+            error:
+              'URL Alternatif/Mirror tidak valid. Gunakan tautan HTTPS (https://...) atau path internal (/...).',
+          },
+          400
+        );
+      }
+      updatePayload.exam_app_mirror_url = normalizeExamAppDownloadUrl(v.exam_app_mirror_url);
+    }
+
+    if (v.require_exam_app !== undefined) {
+      updatePayload.require_exam_app = v.require_exam_app;
+    }
+
     const cbtDb = createCbtSupabaseAdminClient();
+
+    // Cek objek APK R2 sebelumnya jika admin mengubah/mengosongkan URL unduh utama secara manual
+    let staleApkObjectKeyToDelete: string | null = null;
+    if (v.exam_app_download_url !== undefined) {
+      const { data: existingApkRow } = await cbtDb
+        .from('cbt_config')
+        .select('exam_app_download_url, exam_app_download_object_key')
+        .eq('id', 'default')
+        .maybeSingle();
+      const prevUrl =
+        (existingApkRow as { exam_app_download_url?: string | null } | null)
+          ?.exam_app_download_url || null;
+      const prevKey =
+        (existingApkRow as { exam_app_download_object_key?: string | null } | null)
+          ?.exam_app_download_object_key || null;
+      const nextUrl = normalizeExamAppDownloadUrl(v.exam_app_download_url);
+      if (prevKey && prevUrl !== nextUrl) {
+        updatePayload.exam_app_download_object_key = null;
+        if (prevKey.startsWith('cbt-apk/')) {
+          staleApkObjectKeyToDelete = prevKey;
+        }
+      }
+    }
+
     let { data, error } = await cbtDb
       .from('cbt_config')
       .upsert(updatePayload, { onConflict: 'id' })
@@ -270,6 +366,34 @@ export async function PUT(request: NextRequest) {
           .single();
         data = retryRes.data;
         error = retryRes.error;
+      } else if (isMissingExamAppColumnError(error)) {
+        const tryingToUseExamApp =
+          v.require_exam_app === true ||
+          Boolean(normalizeExamAppDownloadUrl(v.exam_app_download_url)) ||
+          Boolean(normalizeExamAppDownloadUrl(v.exam_app_mirror_url)) ||
+          (v.exam_app_min_version !== undefined &&
+            v.exam_app_min_version.trim() !== CBT_EXAM_APP_DEFAULT_MIN_VERSION);
+        if (tryingToUseExamApp) {
+          return jsonNoStore(
+            {
+              error:
+                'Kolom konfigurasi aplikasi UjianGuard belum tersedia di database CBT. Jalankan migrasi supabase-cbt/migrations/0006_cbt_exam_app_guard.sql terlebih dahulu.',
+            },
+            400
+          );
+        }
+        delete updatePayload.require_exam_app;
+        delete updatePayload.exam_app_min_version;
+        delete updatePayload.exam_app_download_url;
+        delete updatePayload.exam_app_download_object_key;
+        delete updatePayload.exam_app_mirror_url;
+        const retryRes = await cbtDb
+          .from('cbt_config')
+          .upsert(updatePayload, { onConflict: 'id' })
+          .select('*')
+          .single();
+        data = retryRes.data;
+        error = retryRes.error;
       }
     }
 
@@ -279,18 +403,30 @@ export async function PUT(request: NextRequest) {
       );
     }
 
+    if (staleApkObjectKeyToDelete && isR2Configured()) {
+      try {
+        await deleteR2Object(staleApkObjectKeyToDelete);
+      } catch (cleanupErr) {
+        console.warn('[CBT Config] Gagal menghapus APK R2 lama:', cleanupErr);
+      }
+    }
+
     await logCbtAdminActivity(cbtDb, {
       session,
       action: 'UPDATE_CONFIG',
       targetType: 'cbt_config',
       targetId: 'default',
-      summary: `Memperbarui konfigurasi sistem CBT (AI: ${v.ai_provider}, batas pelanggaran: ${v.max_violations})`,
+      summary: `Memperbarui konfigurasi sistem CBT (AI: ${v.ai_provider}, batas pelanggaran: ${v.max_violations}, wajib UjianGuard: ${Boolean((data as { require_exam_app?: boolean | null }).require_exam_app) ? 'Aktif' : 'Nonaktif'})`,
       metadata: {
         ai_provider: v.ai_provider,
         max_violations: v.max_violations,
         show_exam_result: v.show_exam_result,
         enable_portrait_lock: v.enable_portrait_lock,
         allow_qr_login: Boolean((data as { allow_qr_login?: boolean | null }).allow_qr_login),
+        require_exam_app: Boolean((data as { require_exam_app?: boolean | null }).require_exam_app),
+        exam_app_min_version: normalizeExamAppMinVersion(
+          (data as { exam_app_min_version?: string | null }).exam_app_min_version
+        ),
       },
     });
 
@@ -305,6 +441,21 @@ export async function PUT(request: NextRequest) {
       config: {
         ...data,
         allow_qr_login: Boolean((data as { allow_qr_login?: boolean | null }).allow_qr_login),
+        require_exam_app: Boolean(
+          (data as { require_exam_app?: boolean | null }).require_exam_app
+        ),
+        exam_app_min_version: normalizeExamAppMinVersion(
+          (data as { exam_app_min_version?: string | null }).exam_app_min_version
+        ),
+        exam_app_download_url: normalizeExamAppDownloadUrl(
+          (data as { exam_app_download_url?: string | null }).exam_app_download_url
+        ),
+        exam_app_download_object_key:
+          (data as { exam_app_download_object_key?: string | null })
+            .exam_app_download_object_key || null,
+        exam_app_mirror_url: normalizeExamAppDownloadUrl(
+          (data as { exam_app_mirror_url?: string | null }).exam_app_mirror_url
+        ),
         has_ai_api_key: Boolean(data.ai_api_key_encrypted),
         ai_api_key_encrypted: undefined,
       },

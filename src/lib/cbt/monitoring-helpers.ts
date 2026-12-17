@@ -37,6 +37,8 @@ export interface MonitorRow {
   unlocked_at?: string | null;
   resumed_at?: string | null;
   final_score: number | null;
+  client_app_name?: string | null;
+  client_app_version?: string | null;
   logs: MonitorLogItem[];
 }
 
@@ -54,6 +56,7 @@ export interface MonitorInstitutionMeta {
 }
 
 export type MonitorStatusFilter = 'ALL' | MonitorRow['monitor_status'];
+export type MonitorClientAppFilter = 'ALL' | 'UJIANGUARD' | 'BROWSER';
 
 export interface PendingConfirmAction {
   type: 'RESET_ATTEMPT' | 'FORCE_SUBMIT';
@@ -85,18 +88,22 @@ export function canBroadcastToAllExams(
 export function filterMonitorRows(
   rows: readonly MonitorRow[],
   statusTab: MonitorStatusFilter,
-  search: string
+  search: string,
+  appFilter: MonitorClientAppFilter = 'ALL'
 ): MonitorRow[] {
   const q = search.trim().toLowerCase();
   return rows.filter((r) => {
     if (statusTab !== 'ALL' && r.monitor_status !== statusTab) return false;
+    if (appFilter === 'UJIANGUARD' && r.client_app_name !== 'UjianGuard') return false;
+    if (appFilter === 'BROWSER' && r.client_app_name !== 'Browser') return false;
     if (!q) return true;
     return (
       r.full_name.toLowerCase().includes(q) ||
       r.classroom_name.toLowerCase().includes(q) ||
       (r.username || '').toLowerCase().includes(q) ||
       (r.nis || '').toLowerCase().includes(q) ||
-      (r.exam_room_name || '').toLowerCase().includes(q)
+      (r.exam_room_name || '').toLowerCase().includes(q) ||
+      (r.client_app_name || '').toLowerCase().includes(q)
     );
   });
 }

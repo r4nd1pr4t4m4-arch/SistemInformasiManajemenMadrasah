@@ -1,4 +1,10 @@
 import type { CbtAiProvider, CbtConfigRow } from '@/lib/cbt/types';
+import {
+  CBT_EXAM_APP_DEFAULT_MIN_VERSION,
+  isSafeExamAppDownloadUrl,
+  isValidExamAppVersion,
+  normalizeExamAppMinVersion,
+} from '@/lib/cbt/exam-app-guard';
 
 export interface CbtCryptoStatus {
   sessionSecretOk: boolean;
@@ -20,6 +26,11 @@ export interface CbtConfigFormState {
   autoTimeoutAttempts: boolean;
   allowStudentExamCard: boolean;
   allowQrLogin: boolean;
+  requireExamApp: boolean;
+  examAppMinVersion: string;
+  examAppDownloadUrl: string;
+  examAppDownloadObjectKey: string | null;
+  examAppMirrorUrl: string;
   aiProvider: CbtAiProvider;
   aiModel: string;
   aiApiKey: string;
@@ -41,6 +52,11 @@ export const DEFAULT_CBT_CONFIG_FORM: CbtConfigFormState = {
   autoTimeoutAttempts: true,
   allowStudentExamCard: false,
   allowQrLogin: false,
+  requireExamApp: false,
+  examAppMinVersion: CBT_EXAM_APP_DEFAULT_MIN_VERSION,
+  examAppDownloadUrl: '',
+  examAppDownloadObjectKey: null,
+  examAppMirrorUrl: '',
   aiProvider: 'NONE',
   aiModel: '',
   aiApiKey: '',
@@ -66,6 +82,8 @@ export const CBT_AUDIT_ACTION_OPTIONS: readonly AuditActionOption[] = [
   { value: 'DELETE_QUESTIONS', label: 'DELETE_QUESTIONS — Hapus Butir Soal' },
   { value: 'UPLOAD_MEDIA', label: 'UPLOAD_MEDIA — Unggah Media R2' },
   { value: 'DELETE_MEDIA', label: 'DELETE_MEDIA — Hapus Media R2' },
+  { value: 'UPLOAD_EXAM_APP_APK', label: 'UPLOAD_EXAM_APP_APK — Unggah APK UjianGuard' },
+  { value: 'DELETE_EXAM_APP_APK', label: 'DELETE_EXAM_APP_APK — Hapus APK UjianGuard' },
   { value: 'GENERATE_ACCOUNTS', label: 'GENERATE_ACCOUNTS — Generate Akun Peserta' },
   { value: 'UPSERT_ACCOUNT', label: 'UPSERT_ACCOUNT — Tambah/Ubah Akun Peserta' },
   { value: 'RESET_PASSWORD', label: 'RESET_PASSWORD — Reset Password Peserta' },
@@ -117,6 +135,11 @@ export function mapConfigRowToFormState(config: CbtConfigRow): CbtConfigFormStat
     autoTimeoutAttempts: config.auto_timeout_attempts,
     allowStudentExamCard: Boolean(config.allow_student_exam_card),
     allowQrLogin: Boolean(config.allow_qr_login),
+    requireExamApp: Boolean(config.require_exam_app),
+    examAppMinVersion: normalizeExamAppMinVersion(config.exam_app_min_version),
+    examAppDownloadUrl: config.exam_app_download_url || '',
+    examAppDownloadObjectKey: config.exam_app_download_object_key || null,
+    examAppMirrorUrl: config.exam_app_mirror_url || '',
     aiProvider: config.ai_provider,
     aiModel: config.ai_model || '',
     aiApiKey: '',
@@ -199,6 +222,29 @@ export function validateCbtConfigFormInput(
     return {
       ok: false,
       error: 'Tidak dapat mengisi API Key baru sekaligus mencentang hapus API Key.',
+    };
+  }
+
+  if (!isValidExamAppVersion(input.examAppMinVersion)) {
+    return {
+      ok: false,
+      error: 'Format Versi Minimal Aplikasi UjianGuard tidak valid (contoh: 1.0 atau 1.2.1).',
+    };
+  }
+
+  if (!isSafeExamAppDownloadUrl(input.examAppDownloadUrl)) {
+    return {
+      ok: false,
+      error:
+        'URL Unduh Utama APK tidak valid. Gunakan tautan HTTPS (https://...) atau path internal (/...).',
+    };
+  }
+
+  if (!isSafeExamAppDownloadUrl(input.examAppMirrorUrl)) {
+    return {
+      ok: false,
+      error:
+        'URL Alternatif/Mirror APK tidak valid. Gunakan tautan HTTPS (https://...) atau path internal (/...).',
     };
   }
 

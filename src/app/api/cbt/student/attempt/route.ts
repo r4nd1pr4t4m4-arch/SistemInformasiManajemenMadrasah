@@ -31,6 +31,16 @@ import {
   syncSectionStateWithWallClock,
 } from '@/lib/domain/cbt';
 import { finalizeAndGradeAttempt } from '@/lib/cbt/grading';
+import {
+  buildExamAppBlockedPayload,
+  CBT_EXAM_APP_GATE_COOKIE,
+  evaluateExamAppAccess,
+  isMissingExamAppColumnError,
+  normalizeExamAppDownloadUrl,
+  normalizeExamAppMinVersion,
+  normalizeExamAppPolicy,
+  type CbtExamAppEvaluation,
+} from '@/lib/cbt/exam-app-guard';
 import type {
   CbtAttemptSectionState,
   CbtQuestionType,
@@ -99,6 +109,53 @@ const PatchSchema = z.discriminatedUnion('action', [
 const SubmitSchema = z.object({
   attempt_id: z.string().uuid(),
 });
+
+async function checkAttemptExamAppGuard(
+  request: NextRequest,
+  configRow: Record<string, unknown> | null | undefined,
+  examRow: Record<string, unknown> | null | undefined
+): Promise<{ evalResult: CbtExamAppEvaluation; blockedResponse: NextResponse | null }> {
+  const evalResult = await evaluateExamAppAccess({
+    headers: request.headers,
+    gateCookieValue: request.cookies.get(CBT_EXAM_APP_GATE_COOKIE)?.value ?? null,
+    config: {
+      requireExamApp: Boolean(configRow?.require_exam_app),
+      minVersion: normalizeExamAppMinVersion(configRow?.exam_app_min_version),
+      downloadUrl: normalizeExamAppDownloadUrl(configRow?.exam_app_download_url),
+      mirrorUrl: normalizeExamAppDownloadUrl(configRow?.exam_app_mirror_url),
+    },
+    examPolicy: normalizeExamAppPolicy(examRow?.exam_app_policy),
+  });
+
+  if (!evalResult.allowed) {
+    return {
+      evalResult,
+      blockedResponse: NextResponse.json(buildExamAppBlockedPayload(evalResult), {
+        status: 403,
+        headers: { 'Cache-Control': 'no-store, private', Pragma: 'no-cache' },
+      }),
+    };
+  }
+
+  return { evalResult, blockedResponse: null };
+}
+
+async function persistAttemptClientApp(
+  cbtDb: SupabaseClient,
+  attemptId: string,
+  evalResult: CbtExamAppEvaluation
+): Promise<void> {
+  const { error } = await cbtDb
+    .from('cbt_attempts')
+    .update({
+      client_app_name: evalResult.clientAppName,
+      client_app_version: evalResult.clientAppVersion,
+    })
+    .eq('id', attemptId);
+  if (error && !isMissingExamAppColumnError(error)) {
+    console.warn('[CBT Attempt] Gagal memperbarui metadata perangkat siswa:', error.message);
+  }
+}
 
 async function applyPendingUnlockResumeIfNeeded(
   cbtDb: SupabaseClient,
@@ -346,6 +403,16 @@ export async function POST(request: NextRequest) {
 
     if (!exam) {
       return jsonNoStore({ error: 'Ujian tidak ditemukan.' }, { status: 404 });
+    }
+
+    const { evalResult: postAppEval, blockedResponse: postAppBlocked } =
+      await checkAttemptExamAppGuard(
+        request,
+        config as Record<string, unknown> | null,
+        exam as Record<string, unknown>
+      );
+    if (postAppBlocked) {
+      return clearCbtExamGateCookie(postAppBlocked);
     }
 
     const clsIds = Array.isArray(exam.classroom_ids) ? (exam.classroom_ids as string[]) : [];
@@ -633,6 +700,8 @@ export async function POST(request: NextRequest) {
       return jsonNoStore({ error: 'Gagal memuat sesi ujian.' }, { status: 500 });
     }
 
+    await persistAttemptClientApp(cbtDb, attempt.id as string, postAppEval);
+
     const { data: savedAnswers } = await cbtDb
       .from('cbt_attempt_answers')
       .select('question_id, answer_json, is_flagged, essay_canvas_url, audio_play_count')
@@ -803,11 +872,24 @@ export async function PATCH(request: NextRequest) {
       });
     }
 
-    const { data: exam } = await cbtDb
-      .from('cbt_exams')
-      .select('timing_mode, duration_minutes, anti_cheat_config')
-      .eq('id', attemptRaw.exam_id)
-      .maybeSingle();
+    const [{ data: exam }, { data: patchConfig }] = await Promise.all([
+      cbtDb
+        .from('cbt_exams')
+        .select('*')
+        .eq('id', attemptRaw.exam_id)
+        .maybeSingle(),
+      cbtDb.from('cbt_config').select('*').eq('id', 'default').maybeSingle(),
+    ]);
+
+    const { evalResult: patchAppEval, blockedResponse: patchAppBlocked } =
+      await checkAttemptExamAppGuard(
+        request,
+        patchConfig as Record<string, unknown> | null,
+        exam as Record<string, unknown> | null
+      );
+    if (patchAppBlocked) {
+      return patchAppBlocked;
+    }
 
     const attempt = await applyPendingUnlockResumeIfNeeded(cbtDb, attemptRaw, nowMs);
     const endsMs = new Date(attempt.ends_at as string).getTime();
@@ -1073,6 +1155,8 @@ export async function PATCH(request: NextRequest) {
         .eq('id', attempt.id as string);
     }
 
+    await persistAttemptClientApp(cbtDb, attempt.id as string, patchAppEval);
+
     const { data: notifs } = await cbtDb
       .from('cbt_notifications')
       .select('id, message, sender_name, target_scope, target_student_ids, created_at')
@@ -1179,11 +1263,26 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const { data: exam } = await cbtDb
-      .from('cbt_exams')
-      .select('timing_mode, duration_minutes')
-      .eq('id', attemptRaw.exam_id)
-      .maybeSingle();
+    const [{ data: exam }, { data: putConfig }] = await Promise.all([
+      cbtDb
+        .from('cbt_exams')
+        .select('*')
+        .eq('id', attemptRaw.exam_id)
+        .maybeSingle(),
+      cbtDb.from('cbt_config').select('*').eq('id', 'default').maybeSingle(),
+    ]);
+
+    const { evalResult: putAppEval, blockedResponse: putAppBlocked } =
+      await checkAttemptExamAppGuard(
+        request,
+        putConfig as Record<string, unknown> | null,
+        exam as Record<string, unknown> | null
+      );
+    if (putAppBlocked) {
+      return putAppBlocked;
+    }
+
+    await persistAttemptClientApp(cbtDb, attemptRaw.id as string, putAppEval);
 
     const nowMs = Date.now();
     const attempt =

@@ -9,16 +9,44 @@ import {
 } from '@/lib/auth/role-cache';
 import { createSupabaseAdminClient, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
 import { hasActiveEvotingAssignment } from '@/lib/evoting/access';
+import {
+  CBT_EXAM_APP_GATE_COOKIE,
+  CBT_EXAM_APP_GATE_TTL_SECONDS,
+  detectInitialExamAppHeaders,
+  signExamAppGateCookie,
+} from '@/lib/cbt/exam-app-guard';
 import type { AppRole } from '@/types/database';
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
 
+  const attachExamAppGateCookie = async (res: NextResponse) => {
+    if (
+      request.nextUrl.pathname === '/cbt' ||
+      request.nextUrl.pathname.startsWith('/cbt/')
+    ) {
+      const detectedExamApp = detectInitialExamAppHeaders(request.headers);
+      if (detectedExamApp) {
+        const signedGate = await signExamAppGateCookie(detectedExamApp.version);
+        if (signedGate) {
+          res.cookies.set(CBT_EXAM_APP_GATE_COOKIE, signedGate, {
+            httpOnly: true,
+            sameSite: 'lax',
+            secure: process.env.NODE_ENV === 'production',
+            path: '/',
+            maxAge: CBT_EXAM_APP_GATE_TTL_SECONDS,
+          });
+        }
+      }
+    }
+    return res;
+  };
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (!url || !anonKey) {
-    return response;
+    return attachExamAppGateCookie(response);
   }
 
   const supabase = createServerClient(url, anonKey, {
@@ -281,7 +309,7 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  return response;
+  return attachExamAppGateCookie(response);
 }
 
 export const config = {

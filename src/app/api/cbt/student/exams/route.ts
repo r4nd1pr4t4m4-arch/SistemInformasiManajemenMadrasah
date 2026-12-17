@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { apiErrorResponse } from '@/lib/security/api-error';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { createCbtSupabaseAdminClient } from '@/lib/supabase/cbt-admin';
@@ -9,6 +9,15 @@ import {
   toPublicCbtStudent,
 } from '@/lib/cbt/session';
 import { loadCbtKkmContext, resolveKkmFromContext } from '@/lib/cbt/kkm';
+import {
+  CBT_EXAM_APP_GATE_COOKIE,
+  evaluateExamAppAccess,
+  isMissingExamAppColumnError,
+  normalizeExamAppDownloadUrl,
+  normalizeExamAppMinVersion,
+  normalizeExamAppPolicy,
+  resolveEffectiveExamAppRequired,
+} from '@/lib/cbt/exam-app-guard';
 import {
   CBT_QUESTION_TYPE_LABELS,
   CBT_QUESTION_TYPE_ORDER,
@@ -42,7 +51,7 @@ function clearCbtSessionCookie(res: NextResponse): void {
   clearCbtExamGateCookie(res);
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   const student = await getCurrentCbtStudent();
   if (!student) {
     const res = jsonNoStore(
@@ -57,18 +66,20 @@ export async function GET() {
     const cbtDb = createCbtSupabaseAdminClient();
     const mainDb = createSupabaseAdminClient();
 
-    const [{ data: config }, { data: exams, error: examErr }, { data: attempts }, { data: subjects }, kkmCtx] =
+    const [configRes, examsRes, { data: attempts }, { data: subjects }, kkmCtx] =
       await Promise.all([
         cbtDb
           .from('cbt_config')
-          .select('show_exam_result, enable_portrait_lock')
+          .select(
+            'show_exam_result, enable_portrait_lock, require_exam_app, exam_app_min_version, exam_app_download_url, exam_app_mirror_url'
+          )
           .eq('id', 'default')
           .maybeSingle(),
         student.classroomId
           ? cbtDb
               .from('cbt_exams')
               .select(
-                'id, title, category, status, subject_id, start_at, end_at, duration_minutes, timing_mode, grade_level, schedule_id, type_quotas, passing_grade, require_pin, show_result_to_student, anti_cheat_config, target_student_ids'
+                'id, title, category, status, subject_id, start_at, end_at, duration_minutes, timing_mode, grade_level, schedule_id, type_quotas, passing_grade, require_pin, show_result_to_student, anti_cheat_config, target_student_ids, exam_app_policy'
               )
               .contains('classroom_ids', [student.classroomId])
               .in('status', ['ACTIVE', 'CLOSED'])
@@ -82,6 +93,31 @@ export async function GET() {
         loadCbtKkmContext(mainDb),
       ]);
 
+    let config = configRes.data as Record<string, unknown> | null;
+    if (configRes.error && isMissingExamAppColumnError(configRes.error)) {
+      const fallbackCfg = await cbtDb
+        .from('cbt_config')
+        .select('show_exam_result, enable_portrait_lock')
+        .eq('id', 'default')
+        .maybeSingle();
+      config = fallbackCfg.data as Record<string, unknown> | null;
+    }
+
+    let exams = examsRes.data as Record<string, unknown>[] | null;
+    let examErr = examsRes.error;
+    if (examErr && isMissingExamAppColumnError(examErr) && student.classroomId) {
+      const fallbackExams = await cbtDb
+        .from('cbt_exams')
+        .select(
+          'id, title, category, status, subject_id, start_at, end_at, duration_minutes, timing_mode, grade_level, schedule_id, type_quotas, passing_grade, require_pin, show_result_to_student, anti_cheat_config, target_student_ids'
+        )
+        .contains('classroom_ids', [student.classroomId])
+        .in('status', ['ACTIVE', 'CLOSED'])
+        .order('start_at', { ascending: false });
+      exams = fallbackExams.data as Record<string, unknown>[] | null;
+      examErr = fallbackExams.error;
+    }
+
     if (examErr) {
       return withNoStore(
         apiErrorResponse(examErr, 'Gagal memuat daftar ujian siswa.', 500, 'GET /api/cbt/student/exams')
@@ -90,8 +126,21 @@ export async function GET() {
 
     const subjectMap = new Map((subjects || []).map((s) => [s.id as string, s.name as string]));
     const attemptByExam = new Map((attempts || []).map((a) => [a.exam_id as string, a]));
-    const globalShowResult = config?.show_exam_result ?? true;
+    const globalShowResult = (config?.show_exam_result as boolean | undefined) ?? true;
     const globalPortraitLock = Boolean(config?.enable_portrait_lock);
+    const globalRequireExamApp = Boolean(config?.require_exam_app);
+    const examAppConfig = {
+      requireExamApp: globalRequireExamApp,
+      minVersion: normalizeExamAppMinVersion(config?.exam_app_min_version),
+      downloadUrl: normalizeExamAppDownloadUrl(config?.exam_app_download_url),
+      mirrorUrl: normalizeExamAppDownloadUrl(config?.exam_app_mirror_url),
+    };
+    const clientAppEval = await evaluateExamAppAccess({
+      headers: request.headers,
+      gateCookieValue: request.cookies.get(CBT_EXAM_APP_GATE_COOKIE)?.value ?? null,
+      config: examAppConfig,
+      examPolicy: 'REQUIRED',
+    });
     const nowMs = Date.now();
 
     const eligibleExams = (exams || []).filter((ex) => {
@@ -182,6 +231,8 @@ export async function GET() {
           ? (ex.anti_cheat_config as { enablePortraitLock?: boolean })
           : null;
       const requireLandscape = Boolean(antiCheat?.enablePortraitLock) || globalPortraitLock;
+      const examAppPolicy = normalizeExamAppPolicy(ex.exam_app_policy);
+      const requireExamApp = resolveEffectiveExamAppRequired(globalRequireExamApp, examAppPolicy);
 
       return {
         id: ex.id as string,
@@ -201,6 +252,8 @@ export async function GET() {
         passing_grade: effectiveKkm,
         require_pin: Boolean(ex.require_pin),
         require_landscape: requireLandscape,
+        exam_app_policy: examAppPolicy,
+        require_exam_app: requireExamApp,
         show_result_to_student: Boolean(ex.show_result_to_student),
         student_status: studentStatus,
         can_view_result: canViewScore,
@@ -225,6 +278,15 @@ export async function GET() {
       serverNow: new Date(nowMs).toISOString(),
       student: toPublicCbtStudent(student),
       globalShowResult,
+      examApp: {
+        isVerified: clientAppEval.isVerifiedExamApp,
+        appName: clientAppEval.clientAppName,
+        appVersion: clientAppEval.clientAppVersion,
+        minVersion: clientAppEval.minVersion,
+        isOutdated: clientAppEval.isOutdated,
+        downloadUrl: clientAppEval.downloadUrl,
+        mirrorUrl: clientAppEval.mirrorUrl,
+      },
       exams: enriched,
     });
     clearCbtExamGateCookie(res);

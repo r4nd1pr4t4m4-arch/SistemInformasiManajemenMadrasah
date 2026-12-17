@@ -20,8 +20,12 @@ import {
   Save,
   Search,
   Settings,
+  Smartphone,
   Sparkles,
+  Trash2,
+  Upload,
 } from 'lucide-react';
+import { CBT_EXAM_APP_MAX_APK_BYTES } from '@/lib/cbt/exam-app-guard';
 import type { CbtAdminLogRow, CbtAiProvider, CbtConfigRow } from '@/lib/cbt/types';
 import {
   clearPortalSessionCache,
@@ -61,7 +65,12 @@ export default function CbtSettingsAndLogsPage() {
   const [saving, setSaving] = useState(false);
   const [configured, setConfigured] = useState(true);
   const [serverCanEditConfig, setServerCanEditConfig] = useState(false);
+  const [r2Configured, setR2Configured] = useState(false);
   const [cryptoStatus, setCryptoStatus] = useState<CbtCryptoStatus | null>(null);
+  const [apkUploading, setApkUploading] = useState(false);
+  const [apkUploadProgress, setApkUploadProgress] = useState(0);
+  const [apkDeleting, setApkDeleting] = useState(false);
+  const apkInputRef = useRef<HTMLInputElement | null>(null);
   const globalToast = useToast();
   const setStatusMsg = useCallback(
     (next: { type: 'ok' | 'err' | 'warn'; text: string } | null) => {
@@ -159,6 +168,7 @@ export default function CbtSettingsAndLogsPage() {
         ok?: boolean;
         configured?: boolean;
         canEditConfig?: boolean;
+        r2Configured?: boolean;
         crypto?: CbtCryptoStatus;
         message?: string;
         error?: string;
@@ -175,6 +185,7 @@ export default function CbtSettingsAndLogsPage() {
       }
 
       setServerCanEditConfig(Boolean(json.canEditConfig));
+      setR2Configured(Boolean(json.r2Configured));
       setCryptoStatus(json.crypto ?? null);
 
       if (json.configured === false) {
@@ -305,6 +316,152 @@ export default function CbtSettingsAndLogsPage() {
     setStatusMsg(null);
   }
 
+  async function handleApkFileSelected(file: File | null) {
+    if (!file || !effectiveCanEdit || apkUploading) return;
+    if (!file.name.toLowerCase().endsWith('.apk')) {
+      setStatusMsg({ type: 'err', text: 'File yang dipilih harus berformat .apk.' });
+      return;
+    }
+    if (file.size <= 0 || file.size > CBT_EXAM_APP_MAX_APK_BYTES) {
+      setStatusMsg({
+        type: 'err',
+        text: 'Ukuran file APK melebihi batas maksimal 100 MB.',
+      });
+      return;
+    }
+
+    setApkUploading(true);
+    setApkUploadProgress(0);
+    setStatusMsg(null);
+
+    try {
+      const presignRes = await fetch('/api/cbt/config/apk-upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: file.name, fileSize: file.size }),
+      });
+      if (handleApiAuthError(presignRes.status, 'WRITE')) return;
+      const presignJson = (await presignRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        uploadUrl?: string;
+        objectKey?: string;
+        publicUrl?: string;
+        contentType?: string;
+      };
+      if (!presignRes.ok || !presignJson.uploadUrl || !presignJson.objectKey || !presignJson.publicUrl) {
+        setStatusMsg({
+          type: 'err',
+          text: presignJson.error || 'Gagal menyiapkan URL unggah APK ke Cloudflare R2.',
+        });
+        return;
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', presignJson.uploadUrl as string);
+        xhr.setRequestHeader(
+          'Content-Type',
+          presignJson.contentType || 'application/vnd.android.package-archive'
+        );
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            setApkUploadProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            setApkUploadProgress(100);
+            resolve();
+          } else {
+            reject(new Error(`Upload R2 gagal (HTTP ${xhr.status}).`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Koneksi gagal saat mengunggah APK ke Cloudflare R2.'));
+        xhr.send(file);
+      });
+
+      const confirmRes = await fetch('/api/cbt/config/apk-upload', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          objectKey: presignJson.objectKey,
+          fileName: file.name,
+          fileSize: file.size,
+        }),
+      });
+      if (handleApiAuthError(confirmRes.status, 'WRITE')) return;
+      const confirmJson = (await confirmRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        exam_app_download_url?: string;
+        exam_app_download_object_key?: string;
+      };
+      if (!confirmRes.ok) {
+        setStatusMsg({
+          type: 'err',
+          text: confirmJson.error || 'APK terunggah ke R2, tetapi gagal menyimpan ke konfigurasi CBT.',
+        });
+        return;
+      }
+
+      const nextUrl = confirmJson.exam_app_download_url || presignJson.publicUrl;
+      const nextKey = confirmJson.exam_app_download_object_key || presignJson.objectKey;
+      setForm((prev) => ({
+        ...prev,
+        examAppDownloadUrl: nextUrl,
+        examAppDownloadObjectKey: nextKey,
+      }));
+      setSavedForm((prev) => ({
+        ...prev,
+        examAppDownloadUrl: nextUrl,
+        examAppDownloadObjectKey: nextKey,
+      }));
+      setStatusMsg({
+        type: 'ok',
+        text: `File ${file.name} berhasil diunggah ke Cloudflare R2 dan ditetapkan sebagai URL Unduh Utama.`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengunggah file APK.',
+      });
+    } finally {
+      setApkUploading(false);
+      if (apkInputRef.current) apkInputRef.current.value = '';
+    }
+  }
+
+  async function handleDeleteUploadedApk() {
+    if (!effectiveCanEdit || apkDeleting) return;
+    setApkDeleting(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch('/api/cbt/config/apk-upload', { method: 'DELETE' });
+      if (handleApiAuthError(res.status, 'WRITE')) return;
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok) {
+        setStatusMsg({ type: 'err', text: json.error || 'Gagal menghapus file APK.' });
+        return;
+      }
+      setForm((prev) => ({
+        ...prev,
+        examAppDownloadUrl: '',
+        examAppDownloadObjectKey: null,
+      }));
+      setSavedForm((prev) => ({
+        ...prev,
+        examAppDownloadUrl: '',
+        examAppDownloadObjectKey: null,
+      }));
+      setStatusMsg({ type: 'ok', text: 'File APK UjianGuard berhasil dihapus dari Cloudflare R2.' });
+    } catch {
+      setStatusMsg({ type: 'err', text: 'Terjadi kesalahan jaringan saat menghapus APK.' });
+    } finally {
+      setApkDeleting(false);
+    }
+  }
+
   const executeSaveConfig = useCallback(async () => {
     if (!effectiveCanEdit || submittingRef.current) return;
     const validation = validateCbtConfigFormInput(form);
@@ -335,6 +492,10 @@ export default function CbtSettingsAndLogsPage() {
           auto_timeout_attempts: form.autoTimeoutAttempts,
           allow_student_exam_card: form.allowStudentExamCard,
           allow_qr_login: form.allowQrLogin,
+          require_exam_app: form.requireExamApp,
+          exam_app_min_version: form.examAppMinVersion.trim(),
+          exam_app_download_url: form.examAppDownloadUrl.trim() || null,
+          exam_app_mirror_url: form.examAppMirrorUrl.trim() || null,
           ai_provider: form.aiProvider,
           ai_model: form.aiModel.trim() || null,
           ai_api_key: form.aiApiKey.trim() || undefined,
@@ -809,12 +970,179 @@ export default function CbtSettingsAndLogsPage() {
               </div>
             </div>
 
-            {/* Seksi 3: Integrasi AI Opsional */}
+            {/* Seksi 3: Akses Aplikasi Android (UjianGuard) */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <Smartphone className="w-4 h-4 text-emerald-600" />
+                  3. Akses Aplikasi Android (UjianGuard)
+                </h2>
+                <span
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                    form.requireExamApp
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {form.requireExamApp ? 'Global: Wajib UjianGuard' : 'Global: Boleh Browser Biasa'}
+                </span>
+              </div>
+
+              <label className="flex items-start gap-3 min-h-[44px] p-3.5 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50/70 has-[:disabled]:opacity-75 has-[:disabled]:cursor-not-allowed">
+                <input
+                  type="checkbox"
+                  checked={form.requireExamApp}
+                  disabled={formInputsDisabled}
+                  onChange={(e) => updateForm({ requireExamApp: e.target.checked })}
+                  className="mt-0.5 w-4 h-4 rounded text-emerald-600 shrink-0"
+                />
+                <span className="min-w-0 flex-1 text-xs text-slate-700 space-y-1">
+                  <strong className="block text-slate-900">
+                    Wajibkan Pengerjaan Ujian CBT Melalui Aplikasi Android UjianGuard (Global)
+                  </strong>
+                  <span className="block leading-relaxed">
+                    Jika aktif, siswa hanya dapat mengerjakan soal ujian melalui aplikasi Android
+                    UjianGuard (header <code className="text-[11px] bg-slate-100 px-1 rounded">X-Exam-App</code> &amp;{' '}
+                    <code className="text-[11px] bg-slate-100 px-1 rounded">User-Agent</code>). Halaman login,
+                    dashboard, nilai, dan kartu ujian tetap bisa dibuka di browser biasa. Pengaturan
+                    per ujian tetap dapat di-override oleh Superadmin/Operator.
+                  </span>
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label
+                    htmlFor="cbt-cfg-exam-app-min-ver"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
+                    Versi Minimal Aplikasi
+                  </label>
+                  <input
+                    id="cbt-cfg-exam-app-min-ver"
+                    type="text"
+                    value={form.examAppMinVersion}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ examAppMinVersion: e.target.value })}
+                    placeholder="1.0"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Contoh: <code>1.0</code>, <code>1.2</code>, atau <code>1.2.1</code>. Versi di bawah ini
+                    akan diminta pembaruan.
+                  </p>
+                </div>
+
+                <div className="sm:col-span-2 min-w-0">
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Unggah File .APK ke Cloudflare R2 (Maks. 100 MB)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 min-w-0">
+                    <input
+                      ref={apkInputRef}
+                      type="file"
+                      accept=".apk,application/vnd.android.package-archive"
+                      disabled={formInputsDisabled || apkUploading || !r2Configured}
+                      onChange={(e) => void handleApkFileSelected(e.target.files?.[0] ?? null)}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={formInputsDisabled || apkUploading || !r2Configured}
+                      onClick={() => apkInputRef.current?.click()}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition shrink-0"
+                    >
+                      {apkUploading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      {apkUploading ? `Mengunggah ${apkUploadProgress}%` : 'Pilih & Unggah .APK'}
+                    </button>
+                    {form.examAppDownloadObjectKey && effectiveCanEdit && (
+                      <button
+                        type="button"
+                        disabled={apkDeleting || apkUploading}
+                        onClick={() => void handleDeleteUploadedApk()}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50 transition shrink-0"
+                      >
+                        {apkDeleting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        Hapus APK di R2
+                      </button>
+                    )}
+                    <span className="text-[11px] text-slate-500 min-w-0 break-all">
+                      {!r2Configured
+                        ? 'Cloudflare R2 belum dikonfigurasi — isi URL manual di bawah.'
+                        : form.examAppDownloadObjectKey
+                          ? `Tersimpan di R2: ${form.examAppDownloadObjectKey.split('/').pop()}`
+                          : 'File APK lama otomatis dihapus saat mengganti dengan unggahan baru.'}
+                    </span>
+                  </div>
+                  {apkUploading && (
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-150"
+                        style={{ width: `${apkUploadProgress}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="cbt-cfg-exam-app-download"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
+                    URL Unduh Utama (Website SiM-M / R2) — Opsional
+                  </label>
+                  <input
+                    id="cbt-cfg-exam-app-download"
+                    type="text"
+                    value={form.examAppDownloadUrl}
+                    disabled={formInputsDisabled || apkUploading}
+                    onChange={(e) => updateForm({ examAppDownloadUrl: e.target.value })}
+                    placeholder="https://cdn.example.com/cbt-apk/UjianGuard.apk"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Otomatis terisi setelah unggah .APK di atas, atau isi manual (<code>https://...</code> / <code>/...</code>).
+                  </p>
+                </div>
+                <div>
+                  <label
+                    htmlFor="cbt-cfg-exam-app-mirror"
+                    className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  >
+                    URL Alternatif / Mirror (Google Drive) — Opsional
+                  </label>
+                  <input
+                    id="cbt-cfg-exam-app-mirror"
+                    type="text"
+                    value={form.examAppMirrorUrl}
+                    disabled={formInputsDisabled}
+                    onChange={(e) => updateForm({ examAppMirrorUrl: e.target.value })}
+                    placeholder="https://drive.google.com/file/d/..."
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Ditampilkan sebagai tombol unduh cadangan di layar peringatan siswa.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Seksi 4: Integrasi AI Opsional */}
             <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <Sparkles className="w-4 h-4 text-violet-600" />
-                  3. Integrasi AI Opsional (Koreksi Esai &amp; Kanvas ke LaTeX)
+                  4. Integrasi AI Opsional (Koreksi Esai &amp; Kanvas ke LaTeX)
                 </h2>
                 {effectiveCanEdit && cryptoStatus && (
                   <span

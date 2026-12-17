@@ -55,6 +55,7 @@ import {
   groupRowsIntoSeatMap,
   pruneSelectedMonitorIds,
   validateBroadcastPayload,
+  type MonitorClientAppFilter,
   type MonitorExamMeta,
   type MonitorExamOption,
   type MonitorInstitutionMeta,
@@ -84,6 +85,22 @@ const QUICK_MESSAGES = [
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
+}
+
+function renderClientAppBadge(row: Pick<MonitorRow, 'client_app_name' | 'client_app_version'>) {
+  if (!row.client_app_name) return null;
+  if (row.client_app_name === 'UjianGuard') {
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+        UjianGuard{row.client_app_version ? ` v${row.client_app_version}` : ''}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+      Browser
+    </span>
+  );
 }
 
 function getStatusBadgeClass(status: MonitorRow['monitor_status']): string {
@@ -121,6 +138,7 @@ export default function CbtLiveMonitoringPage() {
   const [busy, setBusy] = useState(false);
   const [liveMode, setLiveMode] = useState(true);
   const [statusTab, setStatusTab] = useState<MonitorStatusFilter>('ALL');
+  const [appFilter, setAppFilter] = useState<MonitorClientAppFilter>('ALL');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
@@ -400,8 +418,8 @@ export default function CbtLiveMonitoringPage() {
   }
 
   const filtered = useMemo(
-    () => filterMonitorRows(rows, statusTab, search),
-    [rows, statusTab, search]
+    () => filterMonitorRows(rows, statusTab, search, appFilter),
+    [rows, statusTab, search, appFilter]
   );
 
   const counts = useMemo(() => computeMonitorCounts(rows), [rows]);
@@ -867,7 +885,7 @@ export default function CbtLiveMonitoringPage() {
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
-            <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
@@ -879,6 +897,32 @@ export default function CbtLiveMonitoringPage() {
                 placeholder="Cari nama, kelas, ruang, NIS, atau username..."
                 className="w-full min-h-[38px] rounded-xl border border-slate-300 pl-9 pr-3 py-1 text-xs"
               />
+            </div>
+            {/* Filter cepat perangkat (Semua / UjianGuard / Browser) */}
+            <div className="inline-flex max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs shrink-0">
+              {(
+                [
+                  { id: 'ALL', label: 'Semua' },
+                  { id: 'UJIANGUARD', label: 'UjianGuard' },
+                  { id: 'BROWSER', label: 'Browser' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setAppFilter(opt.id);
+                    setPage(1);
+                  }}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg font-semibold transition ${
+                    appFilter === opt.id
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
             {/* Toggle Tampilan Tabel vs Denah Kursi Ruang */}
             <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs shrink-0">
@@ -1022,6 +1066,9 @@ export default function CbtLiveMonitoringPage() {
                             {r.full_name}
                           </p>
                           <p className="text-[10px] text-slate-500 truncate">{r.classroom_name}</p>
+                          {r.client_app_name && (
+                            <div className="pt-0.5">{renderClientAppBadge(r)}</div>
+                          )}
                         </div>
 
                         <div className="space-y-1.5">
@@ -1188,18 +1235,21 @@ export default function CbtLiveMonitoringPage() {
                         </div>
                       </td>
                       <td className="px-3 py-2.5">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${getStatusBadgeClass(
-                            r.monitor_status
-                          )}`}
-                        >
-                          {r.monitor_status}
-                        </span>
-                        {r.monitor_status === 'MENGERJAKAN' && r.unlocked_at && !r.resumed_at && (
-                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
-                            Jeda Pasca-Unlock
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${getStatusBadgeClass(
+                              r.monitor_status
+                            )}`}
+                          >
+                            {r.monitor_status}
                           </span>
-                        )}
+                          {renderClientAppBadge(r)}
+                          {r.monitor_status === 'MENGERJAKAN' && r.unlocked_at && !r.resumed_at && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
+                              Jeda Pasca-Unlock
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-700">
                         {r.answered_count}/{r.total_questions}
@@ -1371,6 +1421,7 @@ export default function CbtLiveMonitoringPage() {
                     <span className="font-mono font-semibold">
                       Progres: {r.answered_count}/{r.total_questions}
                     </span>
+                    {renderClientAppBadge(r)}
                     {r.violation_count > 0 && (
                       <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold">
                         Pelanggaran: {r.violation_count}x

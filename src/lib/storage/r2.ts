@@ -16,6 +16,7 @@ export type StorageFolder =
   | 'bk-evidence'
   | 'cbt-images'
   | 'cbt-audio'
+  | 'cbt-apk'
   | 'evoting-candidates'
   | 'evoting-logos'
   | 'buku-tamu-ttd';

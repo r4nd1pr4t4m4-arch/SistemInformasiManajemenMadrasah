@@ -92,6 +92,11 @@ export interface CbtConfigRow {
   has_ai_api_key?: boolean;
   allow_student_exam_card?: boolean;
   allow_qr_login?: boolean;
+  require_exam_app?: boolean;
+  exam_app_min_version?: string;
+  exam_app_download_url?: string | null;
+  exam_app_download_object_key?: string | null;
+  exam_app_mirror_url?: string | null;
   exam_card_academic_year_id?: string | null;
   exam_card_semester?: CbtSemester | null;
   updated_by: string | null;

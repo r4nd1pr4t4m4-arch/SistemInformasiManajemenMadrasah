@@ -42,6 +42,11 @@ import { CbtClozeRenderer } from '@/components/cbt/cbt-cloze-renderer';
 import { CbtTrueFalseTable } from '@/components/cbt/cbt-true-false-table';
 import { CbtMatchingBoard } from '@/components/cbt/cbt-matching-board';
 import { CbtStudentAvatar } from '@/components/cbt/cbt-student-avatar';
+import {
+  CbtExamAppBlockedScreen,
+  extractExamAppBlockInfo,
+  type ExamAppBlockInfo,
+} from '@/components/cbt/cbt-exam-app-blocked-view';
 import { validateExamPinInput } from '@/lib/cbt/student-dashboard-helpers';
 import {
   CbtExamCanvasModal,
@@ -100,6 +105,7 @@ export function CbtExamRunnerClient({
     isValidExamId ? null : 'ID ujian tidak valid.'
   );
   const [retryableFatalError, setRetryableFatalError] = useState(false);
+  const [examAppBlocked, setExamAppBlocked] = useState<ExamAppBlockInfo | null>(null);
 
   // Gerbang verifikasi ulang PIN saat akses langsung /cbt/ujian/[examId] tanpa cookie gate
   const [resumePinGate, setResumePinGate] = useState<{
@@ -347,7 +353,12 @@ export function CbtExamRunnerClient({
     (
       status: number,
       payload?: {
+        code?: string;
         error?: string;
+        detectedVersion?: string | null;
+        minVersion?: string;
+        downloadUrl?: string | null;
+        mirrorUrl?: string | null;
         locked?: boolean;
         disqualified?: boolean;
         submitted?: boolean;
@@ -355,6 +366,13 @@ export function CbtExamRunnerClient({
         status?: string;
       } | null
     ): boolean => {
+      const appBlock = extractExamAppBlockInfo(status, payload, { midExam: true });
+      if (appBlock) {
+        closeAllTransientOverlays();
+        setExamAppBlocked(appBlock);
+        lockedOutRef.current = true;
+        return true;
+      }
       const resolution = resolveAttemptApiError(status, payload);
       if (resolution.kind === 'UNAUTHORIZED') {
         redirectToExpiredLogin();
@@ -613,6 +631,12 @@ export function CbtExamRunnerClient({
           redirectToExpiredLogin();
           return;
         }
+        const initialAppBlock = extractExamAppBlockInfo(res.status, json, { midExam: false });
+        if (initialAppBlock) {
+          setExamAppBlocked(initialAppBlock);
+          lockedOutRef.current = true;
+          return;
+        }
         if (json?.submitted && json?.attemptId) {
           router.replace(`/cbt/hasil/${json.attemptId}`);
           return;
@@ -700,6 +724,13 @@ export function CbtExamRunnerClient({
 
         if (res.status === 401) {
           redirectToExpiredLogin();
+          return;
+        }
+        const resumeAppBlock = extractExamAppBlockInfo(res.status, json, { midExam: false });
+        if (resumeAppBlock) {
+          setResumePinGate(null);
+          setExamAppBlocked(resumeAppBlock);
+          lockedOutRef.current = true;
           return;
         }
         if (json?.submitted && json?.attemptId) {
@@ -1887,6 +1918,10 @@ export function CbtExamRunnerClient({
         <p className="text-xs font-semibold">Menyiapkan lembar ujian CBT...</p>
       </div>
     );
+  }
+
+  if (examAppBlocked) {
+    return <CbtExamAppBlockedScreen info={examAppBlocked} />;
   }
 
   if (lockedOut || fatalError) {

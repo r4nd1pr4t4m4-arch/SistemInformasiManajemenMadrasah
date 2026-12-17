@@ -110,6 +110,7 @@ interface ExamRow {
   };
   show_result_to_student: boolean;
   show_review_after_closed?: boolean;
+  exam_app_policy?: 'INHERIT' | 'REQUIRED' | 'OPTIONAL';
   status: CbtExamStatus;
   question_count?: number;
   quota_completeness?: ExamQuotaCompletenessResult;
@@ -272,6 +273,8 @@ export default function CbtExamsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [serverIsAdmin, setServerIsAdmin] = useState(false);
+  const [canManageExamAppPolicy, setCanManageExamAppPolicy] = useState(false);
+  const [globalRequireExamApp, setGlobalRequireExamApp] = useState(false);
   const [authStatus, setAuthStatus] = useState<'ok' | 'unauthenticated' | 'forbidden'>('ok');
   const [authError, setAuthError] = useState<string | null>(null);
   const globalToast = useToast();
@@ -346,6 +349,7 @@ export default function CbtExamsPage() {
   const [typeQuotas, setTypeQuotas] = useState<CbtTypeQuotas>(DEFAULT_CBT_TYPE_QUOTAS);
   const [showResult, setShowResult] = useState(true);
   const [showReviewAfterClosed, setShowReviewAfterClosed] = useState(false);
+  const [examAppPolicy, setExamAppPolicy] = useState<'INHERIT' | 'REQUIRED' | 'OPTIONAL'>('INHERIT');
   const [status, setStatus] = useState<CbtExamStatus>('DRAFT');
   const [examModalError, setExamModalError] = useState<string | null>(null);
 
@@ -468,6 +472,8 @@ export default function CbtExamsPage() {
           message?: string;
           error?: string;
           isAdmin?: boolean;
+          canManageExamAppPolicy?: boolean;
+          globalRequireExamApp?: boolean;
           activeYear?: ActiveYearMeta | null;
           schedules?: ScheduleRow[];
         };
@@ -476,6 +482,8 @@ export default function CbtExamsPage() {
           message?: string;
           error?: string;
           isAdmin?: boolean;
+          canManageExamAppPolicy?: boolean;
+          globalRequireExamApp?: boolean;
           activeYear?: ActiveYearMeta | null;
           exams?: ExamRow[];
           subjects?: SubjectOpt[];
@@ -502,6 +510,8 @@ export default function CbtExamsPage() {
         setAuthStatus('ok');
         setAuthError(null);
         setServerIsAdmin(Boolean(examJson.isAdmin ?? schedJson.isAdmin));
+        setCanManageExamAppPolicy(Boolean(examJson.canManageExamAppPolicy));
+        setGlobalRequireExamApp(Boolean(examJson.globalRequireExamApp));
         setActiveYear(examJson.activeYear ?? schedJson.activeYear ?? null);
         setSchedules(schedJson.schedules || []);
         setExams(examJson.exams || []);
@@ -814,6 +824,7 @@ export default function CbtExamsPage() {
     setTypeQuotas(normalizeCbtTypeQuotas(DEFAULT_CBT_TYPE_QUOTAS));
     setShowResult(true);
     setShowReviewAfterClosed(false);
+    setExamAppPolicy('INHERIT');
     setStatus('DRAFT');
     setExamModalError(null);
     setModalOpen(true);
@@ -847,6 +858,11 @@ export default function CbtExamsPage() {
     setTypeQuotas(normalizeCbtTypeQuotas(exam.type_quotas));
     setShowResult(Boolean(exam.show_result_to_student));
     setShowReviewAfterClosed(Boolean(exam.show_review_after_closed));
+    setExamAppPolicy(
+      exam.exam_app_policy === 'REQUIRED' || exam.exam_app_policy === 'OPTIONAL'
+        ? exam.exam_app_policy
+        : 'INHERIT'
+    );
     setStatus(exam.status);
     setExamModalError(null);
     setModalOpen(true);
@@ -944,6 +960,7 @@ export default function CbtExamsPage() {
           },
           show_result_to_student: showResult,
           show_review_after_closed: showReviewAfterClosed,
+          ...(canManageExamAppPolicy ? { exam_app_policy: examAppPolicy } : {}),
           status,
         }),
       });
@@ -2346,6 +2363,10 @@ export default function CbtExamsPage() {
         onChangeShowResult={setShowResult}
         showReviewAfterClosed={showReviewAfterClosed}
         onChangeShowReviewAfterClosed={setShowReviewAfterClosed}
+        examAppPolicy={examAppPolicy}
+        onChangeExamAppPolicy={setExamAppPolicy}
+        canManageExamAppPolicy={canManageExamAppPolicy}
+        globalRequireExamApp={globalRequireExamApp}
         typeQuotas={typeQuotas}
         onUpdateQuotaRule={updateQuotaRule}
         error={examModalError}

@@ -367,6 +367,10 @@ export async function GET(request: NextRequest) {
         section_state_json: att?.section_state_json ?? null,
         final_score: att?.final_score ?? null,
         ends_at: att?.ends_at ?? null,
+        client_app_name:
+          ((att as Record<string, unknown> | null)?.client_app_name as string | null) ?? null,
+        client_app_version:
+          ((att as Record<string, unknown> | null)?.client_app_version as string | null) ?? null,
         logs: (logsByStudent.get(st.id as string) || []).slice(0, 20),
       });
     }

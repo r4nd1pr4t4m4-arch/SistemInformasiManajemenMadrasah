@@ -26,9 +26,16 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  Smartphone,
   WifiOff,
   X,
 } from 'lucide-react';
+import { CBT_EXAM_APP_BADGE_LABEL } from '@/lib/cbt/exam-app-guard';
+import {
+  CbtExamAppWarningModal,
+  extractExamAppBlockInfo,
+  type ExamAppBlockInfo,
+} from '@/components/cbt/cbt-exam-app-blocked-view';
 import { CBT_EXAM_CATEGORY_LABELS } from '@/lib/cbt/types';
 import type { PublicCbtStudentProfile } from '@/lib/cbt/crypto';
 import type { ResolveStudentExamCardResult } from '@/lib/cbt/exam-card-access';
@@ -91,6 +98,16 @@ export function CbtStudentDashboardClient({
 
   const [student, setStudent] = useState<PublicCbtStudentProfile>(initialStudent);
   const [exams, setExams] = useState<CbtStudentExamItem[]>([]);
+  const [examAppStatus, setExamAppStatus] = useState<{
+    isVerified: boolean;
+    appName: 'UjianGuard' | 'Browser';
+    appVersion: string | null;
+    minVersion: string;
+    isOutdated: boolean;
+    downloadUrl: string | null;
+    mirrorUrl: string | null;
+  } | null>(null);
+  const [examAppWarning, setExamAppWarning] = useState<ExamAppBlockInfo | null>(null);
   const [filterStatus, setFilterStatus] = useState<CbtStudentExamFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
@@ -148,6 +165,7 @@ export function CbtStudentDashboardClient({
     setCardLoading(false);
     setCardFetchError(null);
     setLogoutModalOpen(false);
+    setExamAppWarning(null);
   }, []);
 
   const redirectToLogin = useCallback(
@@ -187,6 +205,15 @@ export function CbtStudentDashboardClient({
           error?: string;
           serverNow?: string;
           student?: PublicCbtStudentProfile;
+          examApp?: {
+            isVerified: boolean;
+            appName: 'UjianGuard' | 'Browser';
+            appVersion: string | null;
+            minVersion: string;
+            isOutdated: boolean;
+            downloadUrl: string | null;
+            mirrorUrl: string | null;
+          };
           exams?: CbtStudentExamItem[];
         } | null;
 
@@ -214,6 +241,9 @@ export function CbtStudentDashboardClient({
         }
         if (json.student) {
           setStudent(json.student);
+        }
+        if (json.examApp) {
+          setExamAppStatus(json.examApp);
         }
         setExams(Array.isArray(json.exams) ? json.exams : []);
       } catch (err) {
@@ -414,7 +444,12 @@ export function CbtStudentDashboardClient({
 
         const json = (await res.json().catch(() => null)) as {
           ok?: boolean;
+          code?: string;
           error?: string;
+          detectedVersion?: string | null;
+          minVersion?: string;
+          downloadUrl?: string | null;
+          mirrorUrl?: string | null;
           submitted?: boolean;
           attemptId?: string;
         } | null;
@@ -422,6 +457,17 @@ export function CbtStudentDashboardClient({
         if (res.status === 409 && json?.submitted && json?.attemptId) {
           closeAllModals();
           router.replace(`/cbt/hasil/${json.attemptId}`);
+          return;
+        }
+
+        const appBlock = extractExamAppBlockInfo(res.status, json, {
+          midExam: false,
+          examTitle: exam.title,
+        });
+        if (appBlock) {
+          closeAllModals();
+          setExamAppWarning(appBlock);
+          void loadData({ silent: true });
           return;
         }
 
@@ -514,6 +560,27 @@ export function CbtStudentDashboardClient({
       Boolean(exam.attempt?.id)
     );
     if (action === 'NONE') return;
+
+    if (
+      (action === 'START' || action === 'RESUME') &&
+      exam.require_exam_app &&
+      examAppStatus &&
+      (!examAppStatus.isVerified || examAppStatus.isOutdated)
+    ) {
+      const isOutdated = examAppStatus.isVerified && examAppStatus.isOutdated;
+      setExamAppWarning({
+        code: isOutdated ? 'EXAM_APP_OUTDATED' : 'EXAM_APP_REQUIRED',
+        message: isOutdated
+          ? `Versi aplikasi UjianGuard Anda (v${examAppStatus.appVersion}) sudah usang. Silakan perbarui ke minimal versi ${examAppStatus.minVersion}.`
+          : 'Ujian ini wajib dikerjakan menggunakan aplikasi Android UjianGuard.',
+        detectedVersion: examAppStatus.appVersion,
+        minVersion: examAppStatus.minVersion,
+        downloadUrl: examAppStatus.downloadUrl,
+        mirrorUrl: examAppStatus.mirrorUrl,
+        examTitle: exam.title,
+      });
+      return;
+    }
 
     if (action === 'RESUME') {
       if (exam.require_pin) {
@@ -938,6 +1005,12 @@ export function CbtStudentDashboardClient({
                                   <KeyRound className="w-2.5 h-2.5" /> PIN
                                 </span>
                               )}
+                              {ex.require_exam_app && (
+                                <span className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 whitespace-normal leading-tight text-left">
+                                  <Smartphone className="w-2.5 h-2.5 shrink-0" />
+                                  <span>{CBT_EXAM_APP_BADGE_LABEL}</span>
+                                </span>
+                              )}
                             </div>
                             <span
                               className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold shrink-0 ${badge.cls}`}
@@ -1126,6 +1199,11 @@ export function CbtStudentDashboardClient({
             setPreStartExam(prev.exam);
           }
         }}
+      />
+
+      <CbtExamAppWarningModal
+        info={examAppWarning}
+        onClose={() => setExamAppWarning(null)}
       />
 
       <CbtDialogModal

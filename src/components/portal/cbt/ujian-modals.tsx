@@ -294,6 +294,10 @@ export interface ExamItemFormModalProps {
   onChangeShowResult: (v: boolean) => void;
   showReviewAfterClosed: boolean;
   onChangeShowReviewAfterClosed: (v: boolean) => void;
+  examAppPolicy: 'INHERIT' | 'REQUIRED' | 'OPTIONAL';
+  onChangeExamAppPolicy: (v: 'INHERIT' | 'REQUIRED' | 'OPTIONAL') => void;
+  canManageExamAppPolicy: boolean;
+  globalRequireExamApp: boolean;
   typeQuotas: CbtTypeQuotas;
   onUpdateQuotaRule: (qType: CbtQuestionType, patch: Partial<CbtTypeQuotas[CbtQuestionType]>) => void;
   error: string | null;
@@ -354,6 +358,10 @@ export function ExamItemFormModal({
   onChangeShowResult,
   showReviewAfterClosed,
   onChangeShowReviewAfterClosed,
+  examAppPolicy,
+  onChangeExamAppPolicy,
+  canManageExamAppPolicy,
+  globalRequireExamApp,
   typeQuotas,
   onUpdateQuotaRule,
   error,
@@ -803,6 +811,44 @@ export function ExamItemFormModal({
                 />
                 <span>Pembahasan Pasca-Tutup</span>
               </label>
+            </div>
+
+            {/* Kebijakan Aplikasi Android (UjianGuard) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="cbt-exam-app-policy"
+                  className="text-xs font-bold text-slate-800"
+                >
+                  Kebijakan Aplikasi Android (UjianGuard)
+                </label>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  Global saat ini:{' '}
+                  <strong className={globalRequireExamApp ? 'text-emerald-700' : 'text-slate-700'}>
+                    {globalRequireExamApp ? 'Wajib UjianGuard' : 'Boleh Browser Biasa'}
+                  </strong>
+                </span>
+              </div>
+              <select
+                id="cbt-exam-app-policy"
+                value={examAppPolicy}
+                disabled={!canManageExamAppPolicy}
+                onChange={(e) =>
+                  onChangeExamAppPolicy(e.target.value as 'INHERIT' | 'REQUIRED' | 'OPTIONAL')
+                }
+                className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              >
+                <option value="INHERIT">
+                  Ikuti Pengaturan Global ({globalRequireExamApp ? 'Wajib UjianGuard' : 'Boleh Browser'})
+                </option>
+                <option value="REQUIRED">Wajib Aplikasi Android (UjianGuard)</option>
+                <option value="OPTIONAL">Boleh Browser Biasa (Kecualikan Global)</option>
+              </select>
+              {!canManageExamAppPolicy && (
+                <p className="text-[11px] text-slate-500">
+                  Pengaturan override aplikasi Android hanya dapat diubah oleh Superadmin atau Operator.
+                </p>
+              )}
             </div>
 
             {/* Aturan Kuota, Bobot, & Durasi Per Tipe */}

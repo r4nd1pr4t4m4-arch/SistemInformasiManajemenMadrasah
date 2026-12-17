@@ -56,6 +56,8 @@ export interface CbtStudentExamItem {
   duration_minutes: number;
   timing_mode?: CbtTimingMode;
   require_landscape?: boolean;
+  require_exam_app?: boolean;
+  exam_app_policy?: 'INHERIT' | 'REQUIRED' | 'OPTIONAL';
   schedule?: CbtStudentExamScheduleInfo | null;
   section_durations?: CbtStudentExamSectionDuration[];
   passing_grade: number;

@@ -30,6 +30,10 @@ import {
 } from '@/lib/cbt/types';
 import { canExposeCbtExamPin, isValidUuid } from '@/lib/cbt/dashboard-helpers';
 import { toWibDateString } from '@/lib/cbt/exams-helpers';
+import {
+  isMissingExamAppColumnError,
+  normalizeExamAppPolicy,
+} from '@/lib/cbt/exam-app-guard';
 
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store, private',
@@ -74,6 +78,7 @@ const ExamPayloadSchema = z.object({
   anti_cheat_config: z.record(z.string(), z.unknown()).optional(),
   show_result_to_student: z.boolean().default(true),
   show_review_after_closed: z.boolean().optional(),
+  exam_app_policy: z.enum(['INHERIT', 'REQUIRED', 'OPTIONAL']).optional(),
   status: z.enum(['DRAFT', 'ACTIVE', 'CLOSED', 'ARCHIVED']).default('DRAFT'),
 });
 
@@ -148,6 +153,7 @@ export async function GET() {
       { data: schedules },
       { data: exams, error: examErr },
       { data: questions },
+      { data: cbtConfigRow },
       kkmCtx,
     ] = await Promise.all([
       mainDb.from('subjects').select('id, code, name').order('name'),
@@ -164,6 +170,7 @@ export async function GET() {
         .order('created_at', { ascending: false }),
       cbtDb.from('cbt_exams').select('*').order('start_at', { ascending: false }),
       cbtDb.from('cbt_questions').select('exam_id, question_type'),
+      cbtDb.from('cbt_config').select('require_exam_app').eq('id', 'default').maybeSingle(),
       loadCbtKkmContext(mainDb, activeYear?.id ?? null),
     ]);
 
@@ -277,6 +284,9 @@ export async function GET() {
           question_count: qInfo.total,
           question_counts_by_type: qInfo.byType,
           quota_completeness: quotaCompleteness,
+          exam_app_policy: normalizeExamAppPolicy(
+            (e as { exam_app_policy?: string | null }).exam_app_policy
+          ),
         };
       });
 
@@ -305,6 +315,10 @@ export async function GET() {
       ok: true,
       configured: true,
       isAdmin,
+      canManageExamAppPolicy: canManageConfig,
+      globalRequireExamApp: Boolean(
+        (cbtConfigRow as { require_exam_app?: boolean | null } | null)?.require_exam_app
+      ),
       activeYear: activeYear ?? null,
       exams: scopedExams,
       schedules: scopedSchedules,
@@ -490,6 +504,11 @@ export async function POST(request: NextRequest) {
         ...(v.show_review_after_closed !== undefined
           ? { show_review_after_closed: v.show_review_after_closed }
           : {}),
+        ...(hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE) &&
+        v.exam_app_policy !== undefined &&
+        v.exam_app_policy !== 'INHERIT'
+          ? { exam_app_policy: v.exam_app_policy }
+          : {}),
         status: v.status,
         created_by: session.userId,
         created_by_name: session.fullName || session.email || 'Admin',
@@ -498,6 +517,15 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (error) {
+      if (isMissingExamAppColumnError(error)) {
+        return jsonNoStore(
+          {
+            error:
+              'Kolom exam_app_policy belum tersedia di database CBT. Jalankan migrasi supabase-cbt/migrations/0006_cbt_exam_app_guard.sql terlebih dahulu.',
+          },
+          400
+        );
+      }
       return apiErrorResponse(error, 'Gagal membuat jadwal ujian CBT.', 500, 'POST /api/cbt/exams');
     }
 
@@ -864,6 +892,9 @@ export async function PUT(request: NextRequest) {
             anti_cheat_config: parent.anti_cheat_config,
             show_result_to_student: parent.show_result_to_student,
             show_review_after_closed: Boolean(parent.show_review_after_closed),
+            ...(parent.exam_app_policy
+              ? { exam_app_policy: normalizeExamAppPolicy(parent.exam_app_policy) }
+              : {}),
             parent_exam_id: parent.id,
             target_student_ids: targetIds,
             status: 'DRAFT',
@@ -1093,38 +1124,66 @@ export async function PUT(request: NextRequest) {
       classroomIds: finalClassroomIds,
     });
 
-    const { data, error } = await cbtDb
+    const updateExamPayload: Record<string, unknown> = {
+      schedule_id: schedule.id,
+      grade_level: v.grade_level,
+      title: v.title,
+      category: schedule.category,
+      academic_year_id: schedule.academic_year_id,
+      exam_period_id: schedule.exam_period_id || null,
+      subject_id: v.subject_id,
+      classroom_ids: finalClassroomIds,
+      theme_color: v.theme_color,
+      start_at: v.start_at,
+      end_at: v.end_at,
+      timing_mode: v.timing_mode,
+      duration_minutes: effectiveDuration,
+      passing_grade: effectiveKkm,
+      require_pin: v.require_pin,
+      exam_pin: pin,
+      ...(pinChanged ? { pin_updated_at: pin ? new Date().toISOString() : null } : {}),
+      shuffle_config: v.shuffle_config,
+      type_quotas: normalizedQuotas,
+      anti_cheat_config: v.anti_cheat_config,
+      show_result_to_student: v.show_result_to_student,
+      ...(v.show_review_after_closed !== undefined
+        ? { show_review_after_closed: v.show_review_after_closed }
+        : {}),
+      ...(hasAnyRole(session, PERMISSIONS.CBT_CONFIG_MANAGE) &&
+      v.exam_app_policy !== undefined
+        ? { exam_app_policy: v.exam_app_policy }
+        : {}),
+      status: v.status,
+    };
+
+    let { data, error } = await cbtDb
       .from('cbt_exams')
-      .update({
-        schedule_id: schedule.id,
-        grade_level: v.grade_level,
-        title: v.title,
-        category: schedule.category,
-        academic_year_id: schedule.academic_year_id,
-        exam_period_id: schedule.exam_period_id || null,
-        subject_id: v.subject_id,
-        classroom_ids: finalClassroomIds,
-        theme_color: v.theme_color,
-        start_at: v.start_at,
-        end_at: v.end_at,
-        timing_mode: v.timing_mode,
-        duration_minutes: effectiveDuration,
-        passing_grade: effectiveKkm,
-        require_pin: v.require_pin,
-        exam_pin: pin,
-        ...(pinChanged ? { pin_updated_at: pin ? new Date().toISOString() : null } : {}),
-        shuffle_config: v.shuffle_config,
-        type_quotas: normalizedQuotas,
-        anti_cheat_config: v.anti_cheat_config,
-        show_result_to_student: v.show_result_to_student,
-        ...(v.show_review_after_closed !== undefined
-          ? { show_review_after_closed: v.show_review_after_closed }
-          : {}),
-        status: v.status,
-      })
+      .update(updateExamPayload)
       .eq('id', examId)
       .select('*')
       .single();
+
+    if (error && isMissingExamAppColumnError(error)) {
+      if (v.exam_app_policy === 'INHERIT' || v.exam_app_policy === undefined) {
+        delete updateExamPayload.exam_app_policy;
+        const retry = await cbtDb
+          .from('cbt_exams')
+          .update(updateExamPayload)
+          .eq('id', examId)
+          .select('*')
+          .single();
+        data = retry.data;
+        error = retry.error;
+      } else {
+        return jsonNoStore(
+          {
+            error:
+              'Kolom exam_app_policy belum tersedia di database CBT. Jalankan migrasi supabase-cbt/migrations/0006_cbt_exam_app_guard.sql terlebih dahulu.',
+          },
+          400
+        );
+      }
+    }
 
     if (error) {
       return apiErrorResponse(error, 'Gagal memperbarui jadwal ujian CBT.', 500, 'PUT /api/cbt/exams');
