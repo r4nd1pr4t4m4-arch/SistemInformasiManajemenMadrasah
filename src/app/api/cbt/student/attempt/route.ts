@@ -39,6 +39,7 @@ import {
   normalizeExamAppDownloadUrl,
   normalizeExamAppMinVersion,
   normalizeExamAppPolicy,
+  resolveExamAppDownloadHref,
   type CbtExamAppEvaluation,
 } from '@/lib/cbt/exam-app-guard';
 import type {
@@ -121,7 +122,10 @@ async function checkAttemptExamAppGuard(
     config: {
       requireExamApp: Boolean(configRow?.require_exam_app),
       minVersion: normalizeExamAppMinVersion(configRow?.exam_app_min_version),
-      downloadUrl: normalizeExamAppDownloadUrl(configRow?.exam_app_download_url),
+      downloadUrl: resolveExamAppDownloadHref(
+        configRow?.exam_app_download_url,
+        configRow?.exam_app_download_object_key
+      ),
       mirrorUrl: normalizeExamAppDownloadUrl(configRow?.exam_app_mirror_url),
     },
     examPolicy: normalizeExamAppPolicy(examRow?.exam_app_policy),

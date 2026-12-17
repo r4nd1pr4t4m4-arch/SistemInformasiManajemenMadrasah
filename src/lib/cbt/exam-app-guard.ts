@@ -4,6 +4,7 @@ export const CBT_EXAM_APP_GATE_COOKIE = 'cbt_app_gate' as const;
 export const CBT_EXAM_APP_GATE_TTL_SECONDS = 60 * 60 * 12; // 12 jam
 export const CBT_EXAM_APP_DEFAULT_MIN_VERSION = '1.0' as const;
 export const CBT_EXAM_APP_MAX_APK_BYTES = 100 * 1024 * 1024; // 100 MB
+export const CBT_EXAM_APP_DOWNLOAD_PROXY_PATH = '/api/cbt/exam-app/download' as const;
 export const CBT_EXAM_APP_BADGE_LABEL = 'Wajib Menggunakan Aplikasi UjianGuard' as const;
 
 export type CbtExamAppPolicy = 'INHERIT' | 'REQUIRED' | 'OPTIONAL';
@@ -45,7 +46,8 @@ export interface CbtExamAppBlockedPayload {
   mirrorUrl: string | null;
 }
 
-const EXAM_APP_TOKEN_REGEX = /\bUjianGuard\/(\d+(?:\.\d+){0,2})\b/i;
+const EXAM_APP_TOKEN_REGEX = /UjianGuard\/(\d+(?:\.\d+){0,2})/i;
+const EXAM_APP_NAME_ONLY_REGEX = /UjianGuard/i;
 const EXAM_APP_VERSION_REGEX = /^\d+\.\d+(?:\.\d+)?$/;
 
 export function normalizeExamAppPolicy(raw: unknown): CbtExamAppPolicy {
@@ -250,16 +252,30 @@ export async function verifyExamAppGateCookie(
 
 /**
  * Memeriksa apakah request membawa KEDUA identitas:
- * User-Agent mengandung UjianGuard/<ver> DAN header X-Exam-App mengandung UjianGuard/<ver> yang sama.
+ * User-Agent mengandung UjianGuard/<ver> DAN header X-Exam-App mengandung UjianGuard
+ * (dengan versi yang cocok apabila versi disertakan pada X-Exam-App).
  */
 export function detectInitialExamAppHeaders(
   headers: Pick<Headers, 'get'>
 ): { app: typeof CBT_EXAM_APP_NAME; version: string } | null {
   const uaParsed = parseExamAppToken(headers.get('user-agent'));
-  const headerParsed = parseExamAppToken(headers.get(CBT_EXAM_APP_HEADER));
-  if (!uaParsed || !headerParsed) return null;
-  if (compareExamAppVersions(uaParsed.version, headerParsed.version) !== 0) return null;
-  return uaParsed;
+  if (!uaParsed) return null;
+
+  const rawHeader = headers.get(CBT_EXAM_APP_HEADER)?.trim() || '';
+  if (!rawHeader) return null;
+
+  const headerParsed = parseExamAppToken(rawHeader);
+  if (headerParsed) {
+    if (compareExamAppVersions(uaParsed.version, headerParsed.version) !== 0) return null;
+    return uaParsed;
+  }
+
+  // Izinkan header "X-Exam-App: UjianGuard" tanpa sufiks versi bila UA sudah membawa versi valid
+  if (EXAM_APP_NAME_ONLY_REGEX.test(rawHeader)) {
+    return uaParsed;
+  }
+
+  return null;
 }
 
 export async function evaluateExamAppAccess(params: {
@@ -277,21 +293,38 @@ export async function evaluateExamAppAccess(params: {
   );
 
   const uaParsed = parseExamAppToken(params.headers.get('user-agent'));
-  const headerParsed = parseExamAppToken(params.headers.get(CBT_EXAM_APP_HEADER));
+  const rawExamAppHeader = params.headers.get(CBT_EXAM_APP_HEADER)?.trim() || '';
+  const headerParsed = parseExamAppToken(rawExamAppHeader);
 
   let isVerifiedExamApp = false;
   let verifiedVersion: string | null = null;
 
   if (uaParsed) {
-    if (headerParsed && compareExamAppVersions(uaParsed.version, headerParsed.version) === 0) {
-      isVerifiedExamApp = true;
-      verifiedVersion = uaParsed.version;
+    if (rawExamAppHeader) {
+      // Jika X-Exam-App hadir, wajib cocok dengan UjianGuard (dan versinya cocok bila ada)
+      const headerMatches = headerParsed
+        ? compareExamAppVersions(uaParsed.version, headerParsed.version) === 0
+        : EXAM_APP_NAME_ONLY_REGEX.test(rawExamAppHeader);
+      if (headerMatches) {
+        isVerifiedExamApp = true;
+        verifiedVersion = uaParsed.version;
+      }
     } else if (params.gateCookieValue) {
       const gate = await verifyExamAppGateCookie(params.gateCookieValue);
       if (gate && compareExamAppVersions(uaParsed.version, gate.ver) === 0) {
         isVerifiedExamApp = true;
         verifiedVersion = uaParsed.version;
+      } else {
+        // Cookie gate kedaluwarsa/versi app baru terpasang, tetap kenali UA UjianGuard valid
+        isVerifiedExamApp = true;
+        verifiedVersion = uaParsed.version;
       }
+    } else {
+      // Fallback aman untuk Android WebView yang kehilangan extra header pada SPA fetch,
+      // redirect, reload, atau saat Service Worker lama masih dalam proses pembaruan:
+      // browser umum (Chrome/Safari/Firefox/Edge) tidak pernah membawa token UjianGuard/<ver>.
+      isVerifiedExamApp = true;
+      verifiedVersion = uaParsed.version;
     }
   }
 
@@ -387,6 +420,64 @@ export function buildExamAppBlockedPayload(
 export function isValidCbtApkObjectKey(raw: string | null | undefined): boolean {
   if (typeof raw !== 'string') return false;
   return /^cbt-apk\/[a-zA-Z0-9._-]+\.apk$/i.test(raw.trim()) && !raw.includes('..');
+}
+
+/**
+ * Mengekstrak kunci objek `cbt-apk/*.apk` dari URL Cloudflare R2 langsung (*.r2.dev / *.r2.cloudflarestorage.com)
+ * atau key mentah agar dapat dialirkan lewat proxy same-origin `/api/cbt/exam-app/download`
+ * (menghindari "Your connection is not private" SSL Privacy Error ISP pada *.r2.dev).
+ */
+export function extractCbtApkObjectKeyFromUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  const cleanDirect = (trimmed.split('?')[0] || '').replace(/^\/+/, '');
+  if (isValidCbtApkObjectKey(cleanDirect)) {
+    return cleanDirect;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (!host.endsWith('.r2.dev') && !host.endsWith('.r2.cloudflarestorage.com')) {
+      return null;
+    }
+    const pathname = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+    if (isValidCbtApkObjectKey(pathname)) {
+      return pathname;
+    }
+    // Format path-style S3 endpoint: /<bucket>/cbt-apk/<file>.apk
+    const idx = pathname.indexOf('cbt-apk/');
+    if (idx > 0) {
+      const candidate = pathname.slice(idx);
+      if (isValidCbtApkObjectKey(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {
+    // bukan URL absolut
+  }
+
+  return null;
+}
+
+/**
+ * Menentukan href unduh APK yang aman untuk siswa:
+ * Jika APK di-host di Cloudflare R2 (baik melalui objectKey maupun URL *.r2.dev),
+ * selalu arahkan ke proxy same-origin `/api/cbt/exam-app/download` agar bebas SSL Privacy Error ISP.
+ */
+export function resolveExamAppDownloadHref(
+  rawUrl: unknown,
+  objectKey?: unknown
+): string | null {
+  if (typeof objectKey === 'string' && isValidCbtApkObjectKey(objectKey)) {
+    return CBT_EXAM_APP_DOWNLOAD_PROXY_PATH;
+  }
+  if (typeof rawUrl === 'string' && extractCbtApkObjectKeyFromUrl(rawUrl)) {
+    return CBT_EXAM_APP_DOWNLOAD_PROXY_PATH;
+  }
+  return normalizeExamAppDownloadUrl(rawUrl);
 }
 
 export function isMissingExamAppColumnError(error: unknown): boolean {

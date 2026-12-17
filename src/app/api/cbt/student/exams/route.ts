@@ -17,6 +17,7 @@ import {
   normalizeExamAppMinVersion,
   normalizeExamAppPolicy,
   resolveEffectiveExamAppRequired,
+  resolveExamAppDownloadHref,
 } from '@/lib/cbt/exam-app-guard';
 import {
   CBT_QUESTION_TYPE_LABELS,
@@ -71,7 +72,7 @@ export async function GET(request: NextRequest) {
         cbtDb
           .from('cbt_config')
           .select(
-            'show_exam_result, enable_portrait_lock, require_exam_app, exam_app_min_version, exam_app_download_url, exam_app_mirror_url'
+            'show_exam_result, enable_portrait_lock, require_exam_app, exam_app_min_version, exam_app_download_url, exam_app_download_object_key, exam_app_mirror_url'
           )
           .eq('id', 'default')
           .maybeSingle(),
@@ -132,7 +133,10 @@ export async function GET(request: NextRequest) {
     const examAppConfig = {
       requireExamApp: globalRequireExamApp,
       minVersion: normalizeExamAppMinVersion(config?.exam_app_min_version),
-      downloadUrl: normalizeExamAppDownloadUrl(config?.exam_app_download_url),
+      downloadUrl: resolveExamAppDownloadHref(
+        config?.exam_app_download_url,
+        config?.exam_app_download_object_key
+      ),
       mirrorUrl: normalizeExamAppDownloadUrl(config?.exam_app_mirror_url),
     };
     const clientAppEval = await evaluateExamAppAccess({

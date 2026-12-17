@@ -2,14 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildExamAppBlockedPayload,
+  CBT_EXAM_APP_DOWNLOAD_PROXY_PATH,
   compareExamAppVersions,
   detectInitialExamAppHeaders,
   evaluateExamAppAccess,
+  extractCbtApkObjectKeyFromUrl,
   isSafeExamAppDownloadUrl,
   isValidCbtApkObjectKey,
   isValidExamAppVersion,
   parseExamAppToken,
   resolveEffectiveExamAppRequired,
+  resolveExamAppDownloadHref,
   signExamAppGateCookie,
   verifyExamAppGateCookie,
 } from '@/lib/cbt/exam-app-guard';
@@ -18,6 +21,10 @@ import { filterMonitorRows, type MonitorRow } from '@/lib/cbt/monitoring-helpers
 test('parseExamAppToken extracts UjianGuard version from UA and header', () => {
   assert.deepEqual(
     parseExamAppToken('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 UjianGuard/1.0'),
+    { app: 'UjianGuard', version: '1.0' }
+  );
+  assert.deepEqual(
+    parseExamAppToken('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36UjianGuard/1.0'),
     { app: 'UjianGuard', version: '1.0' }
   );
   assert.deepEqual(parseExamAppToken('UjianGuard/1.2.3'), {
@@ -63,6 +70,31 @@ test('isValidCbtApkObjectKey validates strict R2 cbt-apk object keys', () => {
   assert.equal(isValidCbtApkObjectKey('cbt-apk/../secret.apk'), false);
   assert.equal(isValidCbtApkObjectKey('other-folder/app.apk'), false);
   assert.equal(isValidCbtApkObjectKey('cbt-apk/app.exe'), false);
+});
+
+test('resolveExamAppDownloadHref rewrites R2 URLs to same-origin proxy path', () => {
+  assert.equal(
+    extractCbtApkObjectKeyFromUrl('https://pub-12345.r2.dev/cbt-apk/1765987200000-UjianGuard.apk'),
+    'cbt-apk/1765987200000-UjianGuard.apk'
+  );
+  assert.equal(
+    resolveExamAppDownloadHref(
+      'https://pub-12345.r2.dev/cbt-apk/1765987200000-UjianGuard.apk',
+      null
+    ),
+    CBT_EXAM_APP_DOWNLOAD_PROXY_PATH
+  );
+  assert.equal(
+    resolveExamAppDownloadHref(
+      'https://cdn.example.com/cbt-apk/1765987200000-UjianGuard.apk',
+      'cbt-apk/1765987200000-UjianGuard.apk'
+    ),
+    CBT_EXAM_APP_DOWNLOAD_PROXY_PATH
+  );
+  assert.equal(
+    resolveExamAppDownloadHref('https://drive.google.com/file/d/abc123/view', null),
+    'https://drive.google.com/file/d/abc123/view'
+  );
 });
 
 test('resolveEffectiveExamAppRequired honors Global + Override per exam', () => {
@@ -113,14 +145,27 @@ test('evaluateExamAppAccess enforces required, outdated, cookie gate, and option
   assert.equal(browserEval.clientAppName, 'Browser');
   assert.equal(buildExamAppBlockedPayload(browserEval).code, 'EXAM_APP_REQUIRED');
 
-  // 2. UA-only without X-Exam-App or gate cookie is rejected
-  const uaOnlyEval = await evaluateExamAppAccess({
+  // 2. Conflicting X-Exam-App header with UjianGuard UA is rejected
+  const conflictingHeaderEval = await evaluateExamAppAccess({
+    headers: new Headers({
+      'user-agent': 'Mozilla/5.0 UjianGuard/1.2',
+      'x-exam-app': 'UjianGuard/1.0',
+    }),
+    config,
+    examPolicy: 'INHERIT',
+  });
+  assert.equal(conflictingHeaderEval.allowed, false);
+  assert.equal(conflictingHeaderEval.reason, 'EXAM_APP_REQUIRED');
+
+  // 2b. UjianGuard UA fallback without X-Exam-App (e.g. WebView SPA/SW transition) passes version check
+  const uaFallbackEval = await evaluateExamAppAccess({
     headers: new Headers({ 'user-agent': 'Mozilla/5.0 UjianGuard/1.2' }),
     config,
     examPolicy: 'INHERIT',
   });
-  assert.equal(uaOnlyEval.allowed, false);
-  assert.equal(uaOnlyEval.reason, 'EXAM_APP_REQUIRED');
+  assert.equal(uaFallbackEval.allowed, true);
+  assert.equal(uaFallbackEval.clientAppName, 'UjianGuard');
+  assert.equal(uaFallbackEval.clientAppVersion, '1.2');
 
   // 3. Valid signed cookie gate + matching UA passes (SPA fetch flow)
   const gateCookie = await signExamAppGateCookie('1.2');

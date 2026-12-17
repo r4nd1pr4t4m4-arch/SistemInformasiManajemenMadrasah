@@ -21,22 +21,17 @@ export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
 
   const attachExamAppGateCookie = async (res: NextResponse) => {
-    if (
-      request.nextUrl.pathname === '/cbt' ||
-      request.nextUrl.pathname.startsWith('/cbt/')
-    ) {
-      const detectedExamApp = detectInitialExamAppHeaders(request.headers);
-      if (detectedExamApp) {
-        const signedGate = await signExamAppGateCookie(detectedExamApp.version);
-        if (signedGate) {
-          res.cookies.set(CBT_EXAM_APP_GATE_COOKIE, signedGate, {
-            httpOnly: true,
-            sameSite: 'lax',
-            secure: process.env.NODE_ENV === 'production',
-            path: '/',
-            maxAge: CBT_EXAM_APP_GATE_TTL_SECONDS,
-          });
-        }
+    const detectedExamApp = detectInitialExamAppHeaders(request.headers);
+    if (detectedExamApp) {
+      const signedGate = await signExamAppGateCookie(detectedExamApp.version);
+      if (signedGate) {
+        res.cookies.set(CBT_EXAM_APP_GATE_COOKIE, signedGate, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: process.env.NODE_ENV === 'production',
+          path: '/',
+          maxAge: CBT_EXAM_APP_GATE_TTL_SECONDS,
+        });
       }
     }
     return res;

@@ -59,14 +59,16 @@ function DownloadActionButtons({
   isOutdated: boolean;
 }) {
   if (!downloadUrl && !mirrorUrl) return null;
+  const isInternalDownload = Boolean(downloadUrl && downloadUrl.startsWith('/'));
 
   return (
     <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 w-full min-w-0">
       {downloadUrl && (
         <a
           href={downloadUrl}
-          target="_blank"
-          rel="noopener noreferrer"
+          {...(isInternalDownload
+            ? { download: '' }
+            : { target: '_blank', rel: 'noopener noreferrer' })}
           className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition text-center"
         >
           <Download className="w-4 h-4 shrink-0" />

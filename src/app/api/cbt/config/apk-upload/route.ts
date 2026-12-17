@@ -13,9 +13,9 @@ import {
 } from '@/lib/storage/r2';
 import { logCbtAdminActivity } from '@/lib/cbt/audit';
 import {
+  CBT_EXAM_APP_DOWNLOAD_PROXY_PATH,
   CBT_EXAM_APP_MAX_APK_BYTES,
   isMissingExamAppColumnError,
-  isSafeExamAppDownloadUrl,
   isValidCbtApkObjectKey,
 } from '@/lib/cbt/exam-app-guard';
 
@@ -66,13 +66,6 @@ const ConfirmApkSchema = z.object({
   fileSize: z.number().int().min(1).max(CBT_EXAM_APP_MAX_APK_BYTES).optional(),
 });
 
-function buildServerApkPublicUrl(objectKey: string): string | null {
-  const publicBase = process.env.R2_PUBLIC_URL?.replace(/\/$/, '') || '';
-  if (!publicBase) return null;
-  const candidate = `${publicBase}/${objectKey}`;
-  return isSafeExamAppDownloadUrl(candidate) ? candidate : null;
-}
-
 /**
  * POST /api/cbt/config/apk-upload
  * Menerbitkan presigned URL Cloudflare R2 untuk unggah langsung file .apk (maks. 100 MB).
@@ -121,21 +114,11 @@ export async function POST(request: NextRequest) {
       expiresInSeconds: 600,
     });
 
-    if (!isSafeExamAppDownloadUrl(presigned.publicUrl)) {
-      return jsonNoStore(
-        {
-          error:
-            'R2_PUBLIC_URL belum dikonfigurasi dengan URL HTTPS yang valid sehingga link unduh publik belum dapat dibuat.',
-        },
-        503
-      );
-    }
-
     return jsonNoStore({
       ok: true,
       uploadUrl: presigned.uploadUrl,
       objectKey: presigned.objectKey,
-      publicUrl: presigned.publicUrl,
+      publicUrl: CBT_EXAM_APP_DOWNLOAD_PROXY_PATH,
       contentType: APK_CONTENT_TYPE,
     });
   } catch (err) {
@@ -181,16 +164,7 @@ export async function PUT(request: NextRequest) {
     );
   }
 
-  const derivedPublicUrl = buildServerApkPublicUrl(parsed.data.objectKey);
-  if (!derivedPublicUrl) {
-    return jsonNoStore(
-      {
-        error:
-          'R2_PUBLIC_URL belum dikonfigurasi dengan URL HTTPS yang valid sehingga tautan APK tidak dapat dikonfirmasi.',
-      },
-      503
-    );
-  }
+  const derivedPublicUrl = CBT_EXAM_APP_DOWNLOAD_PROXY_PATH;
 
   try {
     const cbtDb = createCbtSupabaseAdminClient();

@@ -14,11 +14,13 @@ import { parseOptionalIsoDate } from '@/lib/cbt/pengaturan-helpers';
 import { deleteR2Object, isR2Configured } from '@/lib/storage/r2';
 import {
   CBT_EXAM_APP_DEFAULT_MIN_VERSION,
+  CBT_EXAM_APP_DOWNLOAD_PROXY_PATH,
   isMissingExamAppColumnError,
   isSafeExamAppDownloadUrl,
   isValidExamAppVersion,
   normalizeExamAppDownloadUrl,
   normalizeExamAppMinVersion,
+  resolveExamAppDownloadHref,
 } from '@/lib/cbt/exam-app-guard';
 
 const NO_STORE_HEADERS = {
@@ -127,8 +129,9 @@ export async function GET() {
           exam_app_min_version: normalizeExamAppMinVersion(
             (data as { exam_app_min_version?: string | null }).exam_app_min_version
           ),
-          exam_app_download_url: normalizeExamAppDownloadUrl(
-            (data as { exam_app_download_url?: string | null }).exam_app_download_url
+          exam_app_download_url: resolveExamAppDownloadHref(
+            (data as { exam_app_download_url?: string | null }).exam_app_download_url,
+            (data as { exam_app_download_object_key?: string | null }).exam_app_download_object_key
           ),
           exam_app_download_object_key:
             (data as { exam_app_download_object_key?: string | null })
@@ -330,8 +333,14 @@ export async function PUT(request: NextRequest) {
       const prevKey =
         (existingApkRow as { exam_app_download_object_key?: string | null } | null)
           ?.exam_app_download_object_key || null;
+      const prevEffectiveUrl = resolveExamAppDownloadHref(prevUrl, prevKey);
       const nextUrl = normalizeExamAppDownloadUrl(v.exam_app_download_url);
-      if (prevKey && prevUrl !== nextUrl) {
+      if (
+        prevKey &&
+        nextUrl !== CBT_EXAM_APP_DOWNLOAD_PROXY_PATH &&
+        prevUrl !== nextUrl &&
+        prevEffectiveUrl !== nextUrl
+      ) {
         updatePayload.exam_app_download_object_key = null;
         if (prevKey.startsWith('cbt-apk/')) {
           staleApkObjectKeyToDelete = prevKey;
