@@ -7,9 +7,6 @@ import {
   isValidCbtApkObjectKey,
 } from '@/lib/cbt/exam-app-guard';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 function buildSafeApkAttachmentFilename(objectKey: string): string {
   const rawName = objectKey.split('/').pop() || 'UjianGuard.apk';
   // Hapus prefix timestamp "1765987200000-" agar nama file unduhan siswa bersih
