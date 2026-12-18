@@ -11,7 +11,9 @@ import {
   getPublicActiveGtkNames,
 } from '@/lib/layanan/buku-tamu-helpers';
 import { getInstitutionHeaderInfo } from '@/lib/layanan/institution';
-import type { ServiceHoursMap } from '@/lib/layanan/types';
+import { isValidLayananUuid } from '@/lib/layanan/kelulusan-helpers';
+import { parseTimeToMinutes } from '@/lib/layanan/wib';
+import { DAY_LABELS_ID, type ServiceHoursMap } from '@/lib/layanan/types';
 
 export async function GET() {
   const access = await getLayananAccessProfile();
@@ -104,11 +106,42 @@ export async function PUT(request: NextRequest) {
 
   if (action === 'update_general') {
     const current = await getBukuTamuSettingsRow();
+    const rawHours = (body.serviceHours as ServiceHoursMap | undefined) || current.service_hours_json;
+    const sanitizedHours: ServiceHoursMap = { ...current.service_hours_json };
+    for (const dayKey of ['1', '2', '3', '4', '5', '6', '7']) {
+      const entry = rawHours?.[dayKey] || current.service_hours_json?.[dayKey];
+      if (!entry) continue;
+      const enabled = Boolean(entry.enabled);
+      const open = String(entry.open || '').trim();
+      const close = String(entry.close || '').trim();
+      const openMin = parseTimeToMinutes(open);
+      const closeMin = parseTimeToMinutes(close);
+      if (enabled) {
+        if (openMin === null || closeMin === null) {
+          return NextResponse.json(
+            { error: `Format jam layanan hari ${DAY_LABELS_ID[dayKey]} tidak valid (gunakan HH:MM).` },
+            { status: 400 }
+          );
+        }
+        if (closeMin <= openMin) {
+          return NextResponse.json(
+            { error: `Jam tutup hari ${DAY_LABELS_ID[dayKey]} harus lebih akhir daripada jam buka.` },
+            { status: 400 }
+          );
+        }
+      }
+      sanitizedHours[dayKey] = {
+        enabled,
+        open: openMin !== null ? open : '07:00',
+        close: closeMin !== null ? close : '15:00',
+      };
+    }
+
     const updatePayload: Record<string, unknown> = {
       id: 1,
-      service_hours_json: (body.serviceHours as ServiceHoursMap) || current.service_hours_json,
-      service_info_text: String(body.serviceInfoText ?? current.service_info_text).trim(),
-      guest_rules_text: String(body.guestRulesText ?? current.guest_rules_text).trim(),
+      service_hours_json: sanitizedHours,
+      service_info_text: String(body.serviceInfoText ?? current.service_info_text).trim().slice(0, 1500),
+      guest_rules_text: String(body.guestRulesText ?? current.guest_rules_text).trim().slice(0, 2000),
       // Toggle publik kesan/pesan khusus Admin
       show_public_feedback: access.canTogglePublicFeedback
         ? Boolean(body.showPublicFeedback ?? current.show_public_feedback)
@@ -154,7 +187,9 @@ export async function PUT(request: NextRequest) {
 
   if (action === 'delete_closed_date') {
     const closedId = String(body.id || '').trim();
-    if (!closedId) return NextResponse.json({ error: 'ID tidak valid.' }, { status: 400 });
+    if (!isValidLayananUuid(closedId)) {
+      return NextResponse.json({ error: 'ID tanggal tutup tidak valid.' }, { status: 400 });
+    }
     const { error } = await db.from('buku_tamu_closed_dates').delete().eq('id', closedId);
     if (error) {
       const resolved = resolveLayananDbError(error, 'Gagal menghapus tanggal tutup.');
@@ -176,6 +211,9 @@ export async function PUT(request: NextRequest) {
     }
 
     if (itemId) {
+      if (!isValidLayananUuid(itemId)) {
+        return NextResponse.json({ error: 'ID item master tidak valid.' }, { status: 400 });
+      }
       const { error } = await db
         .from(table)
         .update({ name, sort_order: sortOrder, is_active: isActive, updated_at: new Date().toISOString() })
@@ -201,7 +239,9 @@ export async function PUT(request: NextRequest) {
     const table = kind === 'unit' ? 'buku_tamu_units' : 'buku_tamu_categories';
     const refCol = kind === 'unit' ? 'unit_id' : 'category_id';
     const itemId = String(body.id || '').trim();
-    if (!itemId) return NextResponse.json({ error: 'ID tidak valid.' }, { status: 400 });
+    if (!isValidLayananUuid(itemId)) {
+      return NextResponse.json({ error: 'ID item master tidak valid.' }, { status: 400 });
+    }
 
     const { count } = await db
       .from('buku_tamu_visits')

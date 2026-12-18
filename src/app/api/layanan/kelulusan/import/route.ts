@@ -65,6 +65,12 @@ export async function POST(request: NextRequest) {
       { status: 400 }
     );
   }
+  if (rows.length > 2000) {
+    return NextResponse.json(
+      { error: 'Maksimal 2.000 baris per unggahan Excel. Bagi file menjadi beberapa bagian.' },
+      { status: 400 }
+    );
+  }
 
   const db = createLayananSupabaseAdminClient();
   const [{ data: period }, { data: existingRows }] = await Promise.all([
@@ -98,7 +104,7 @@ export async function POST(request: NextRequest) {
     const fullName = String(row.fullName ?? '').trim();
     const className = String(row.className ?? '').trim();
 
-    if (!nisn || !fullName || !className) {
+    if (!/^\d{6,15}$/.test(nisn) || !fullName || !className) {
       skipped += 1;
       continue;
     }
@@ -137,24 +143,28 @@ export async function POST(request: NextRequest) {
       if (!error) updated += 1;
       else skipped += 1;
     } else {
-      const { error } = await db.from('kelulusan_students').insert({
-        period_id: periodId,
-        verification_code: generateGraduationVerificationCode(period.academic_year_label),
-        nisn,
-        nis: row.nis ? String(row.nis).trim() : null,
-        exam_number: row.examNumber ? String(row.examNumber).trim() : null,
-        full_name: fullName,
-        class_name: className,
-        status,
-        pending_reason: pendingReason,
-        average_score: averageScore,
-        predicate: predicate || null,
-        student_note: row.studentNote ? String(row.studentNote).trim() : null,
-        updated_by: access.session.userId,
-      });
-      if (!error) {
+      const { data: insertedRow, error } = await db
+        .from('kelulusan_students')
+        .insert({
+          period_id: periodId,
+          verification_code: generateGraduationVerificationCode(period.academic_year_label),
+          nisn,
+          nis: row.nis ? String(row.nis).trim() : null,
+          exam_number: row.examNumber ? String(row.examNumber).trim() : null,
+          full_name: fullName,
+          class_name: className,
+          status,
+          pending_reason: pendingReason,
+          average_score: averageScore,
+          predicate: predicate || null,
+          student_note: row.studentNote ? String(row.studentNote).trim() : null,
+          updated_by: access.session.userId,
+        })
+        .select('id')
+        .single();
+      if (!error && insertedRow?.id) {
         inserted += 1;
-        existingByNisn.set(nisn, 'inserted');
+        existingByNisn.set(nisn, String(insertedRow.id));
       } else {
         const resolved = resolveLayananDbError(error, 'Sebagian baris gagal diimpor.');
         if (resolved.status === 503) {

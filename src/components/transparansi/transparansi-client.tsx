@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Settings2,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import type { FinanceTerminology, FinanceTransparencyConfig } from '@/lib/domain/finance-terminology';
 import { formatRupiah } from '@/components/portal/keuangan/kas-rkas/types';
@@ -127,7 +128,22 @@ export function TransparansiClient() {
   const [data, setData] = useState<PublicTransparencyPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [showAllKomiteModal, setShowAllKomiteModal] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!showAllKomiteModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAllKomiteModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showAllKomiteModal]);
 
   const loadData = useCallback(async (yr: number) => {
     abortRef.current?.abort();
@@ -250,6 +266,10 @@ export function TransparansiClient() {
   );
   const closingBadge = data.rkamRkas?.latestClosingBadge ?? null;
 
+  const yearOptions = Array.from(
+    new Set([data.fiscalYear, ...(data.availableYears || [])])
+  ).sort((a, b) => b - a);
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-12 space-y-6 sm:space-y-8 overflow-x-clip">
       {/* Hero Banner */}
@@ -268,9 +288,9 @@ export function TransparansiClient() {
               value={selectedYear}
               disabled={loading}
               onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="flex-1 sm:flex-none min-h-[40px] rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs font-bold text-white focus:outline-none focus:ring-2 focus:ring-emerald-300 disabled:opacity-60"
+              className="flex-1 sm:flex-none min-h-[40px] rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs font-bold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 disabled:opacity-60"
             >
-              {data.availableYears.map((yr) => (
+              {yearOptions.map((yr) => (
                 <option key={yr} value={yr} className="text-slate-900">
                   Tahun Anggaran {yr}
                 </option>
@@ -383,7 +403,10 @@ export function TransparansiClient() {
 
       {/* SEKSI 1: RKAM / RKAS & BOS/BOSP */}
       {data.rkamRkas && (
-        <section className="space-y-4">
+        <section
+          aria-busy={loading || undefined}
+          className={`space-y-4 transition-opacity duration-200 ${loading ? 'opacity-65' : 'opacity-100'}`}
+        >
           <div className="flex items-center gap-2">
             <Landmark className="w-5 h-5 text-emerald-700 shrink-0" />
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
@@ -606,17 +629,29 @@ export function TransparansiClient() {
                     Belum ada realisasi belanja komite pada tahun ini.
                   </p>
                 ) : (
-                  data.komiteSpp.komiteRealization.spendingBreakdown.slice(0, 6).map((item) => (
-                    <div
-                      key={item.category}
-                      className="flex items-center justify-between gap-2 text-xs py-1 border-b border-slate-100"
-                    >
-                      <span className="text-slate-700 truncate">{item.category}</span>
-                      <span className="font-bold text-slate-900 tabular-nums shrink-0">
-                        {formatRupiah(item.amount)}
-                      </span>
-                    </div>
-                  ))
+                  <>
+                    {data.komiteSpp.komiteRealization.spendingBreakdown.slice(0, 6).map((item) => (
+                      <div
+                        key={item.category}
+                        className="flex items-center justify-between gap-2 text-xs py-1 border-b border-slate-100"
+                      >
+                        <span className="text-slate-700 truncate">{item.category}</span>
+                        <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                          {formatRupiah(item.amount)}
+                        </span>
+                      </div>
+                    ))}
+                    {data.komiteSpp.komiteRealization.spendingBreakdown.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllKomiteModal(true)}
+                        className="w-full min-h-[36px] mt-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 text-emerald-800 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                      >
+                        Lihat Semua ({data.komiteSpp.komiteRealization.spendingBreakdown.length}{' '}
+                        Kategori)
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -714,33 +749,65 @@ export function TransparansiClient() {
                   fee administrasi dicatat secara akuntabel ke Buku Kas Umum lembaga.
                 </p>
               </div>
-              <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
-                <table className="w-full min-w-[440px] text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-slate-500 text-left">
-                      <th className="py-2 pr-3 font-semibold">Rentang Nominal Penarikan</th>
-                      <th className="py-2 pr-3 font-semibold">Keterangan</th>
-                      <th className="py-2 text-right font-semibold">Tarif Fee</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
+              {data.savings.stats.feeTiers.length === 0 ? (
+                <p className="text-xs text-slate-500 py-2">
+                  Belum ada aturan tarif fee penarikan yang terdaftar.
+                </p>
+              ) : (
+                <>
+                  {/* Mobile Responsive Cards (< sm) */}
+                  <div className="sm:hidden space-y-2">
                     {data.savings.stats.feeTiers.map((t) => (
-                      <tr key={t.tier_order}>
-                        <td className="py-2.5 pr-3 font-semibold text-slate-800 whitespace-nowrap">
-                          {formatRupiah(t.min_amount)} —{' '}
-                          {t.max_amount ? formatRupiah(t.max_amount) : 'Ke Atas'}
-                        </td>
-                        <td className="py-2.5 pr-3 text-slate-600">
-                          {t.label || `Tier ${t.tier_order}`}
-                        </td>
-                        <td className="py-2.5 text-right font-extrabold text-emerald-700 whitespace-nowrap">
+                      <div
+                        key={t.tier_order}
+                        className="rounded-xl border border-slate-200 bg-white p-3 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-bold text-slate-900 tabular-nums [overflow-wrap:anywhere]">
+                            {formatRupiah(t.min_amount)} —{' '}
+                            {t.max_amount ? formatRupiah(t.max_amount) : 'Ke Atas'}
+                          </p>
+                          <p className="text-[11px] text-slate-500 [overflow-wrap:anywhere]">
+                            {t.label || `Tier ${t.tier_order}`}
+                          </p>
+                        </div>
+                        <span className="font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg whitespace-nowrap tabular-nums shrink-0">
                           {t.fee_percentage}%
-                        </td>
-                      </tr>
+                        </span>
+                      </div>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </div>
+
+                  {/* Desktop Table (>= sm) */}
+                  <div className="hidden sm:block overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-500 text-left">
+                          <th className="py-2 pr-3 font-semibold">Rentang Nominal Penarikan</th>
+                          <th className="py-2 pr-3 font-semibold">Keterangan</th>
+                          <th className="py-2 text-right font-semibold">Tarif Fee</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {data.savings.stats.feeTiers.map((t) => (
+                          <tr key={t.tier_order}>
+                            <td className="py-2.5 pr-3 font-semibold text-slate-800 whitespace-nowrap tabular-nums">
+                              {formatRupiah(t.min_amount)} —{' '}
+                              {t.max_amount ? formatRupiah(t.max_amount) : 'Ke Atas'}
+                            </td>
+                            <td className="py-2.5 pr-3 text-slate-600">
+                              {t.label || `Tier ${t.tier_order}`}
+                            </td>
+                            <td className="py-2.5 text-right font-extrabold text-emerald-700 whitespace-nowrap tabular-nums">
+                              {t.fee_percentage}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </section>
@@ -758,7 +825,7 @@ export function TransparansiClient() {
               Sinergi Alumni, Komite, dan Masyarakat Umum mendukung siswa penerima manfaat.
             </p>
           </div>
-          <div className="grid grid-cols-3 sm:flex flex-wrap gap-3 sm:gap-5 text-xs w-full sm:w-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-3 sm:gap-5 text-xs w-full sm:w-auto">
             <div className="min-w-0">
               <p className="text-[10px] font-semibold text-teal-700">
                 Dihimpun ({data.fiscalYear})
@@ -773,7 +840,7 @@ export function TransparansiClient() {
                 {formatRupiah(data.philanthropy.totalOut)}
               </p>
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 col-span-2 sm:col-span-1">
               <p className="text-[10px] font-semibold text-teal-700">Orang Tua Asuh</p>
               <p className="text-sm sm:text-base font-black text-teal-950 tabular-nums">
                 {data.philanthropy.fosterStudentCount.toLocaleString('id-ID')} Siswa
@@ -781,6 +848,66 @@ export function TransparansiClient() {
             </div>
           </div>
         </section>
+      )}
+
+      {/* MODAL RINCIAN PEMANFAATAN DANA KOMITE */}
+      {showAllKomiteModal && data.komiteSpp && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="transparansi-komite-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAllKomiteModal(false);
+          }}
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
+          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[85dvh] flex flex-col overflow-hidden shadow-xl">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-5 py-4 shrink-0">
+              <div className="min-w-0">
+                <h3
+                  id="transparansi-komite-modal-title"
+                  className="text-sm sm:text-base font-bold text-slate-900 truncate"
+                >
+                  Rincian Pemanfaatan Dana {terminology.committeeLabel}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Tahun Anggaran {data.fiscalYear} • Total{' '}
+                  {formatRupiah(data.komiteSpp.komiteRealization.totalOut)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAllKomiteModal(false)}
+                aria-label="Tutup rincian pemanfaatan dana komite"
+                className="p-2 rounded-xl hover:bg-slate-100 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-slate-100 px-5 py-2">
+              {data.komiteSpp.komiteRealization.spendingBreakdown.map((item) => (
+                <div
+                  key={item.category}
+                  className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                >
+                  <span className="text-slate-700 [overflow-wrap:anywhere]">{item.category}</span>
+                  <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                    {formatRupiah(item.amount)}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end border-t border-slate-200 px-5 py-3 bg-slate-50/70 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowAllKomiteModal(false)}
+                className="min-h-[38px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

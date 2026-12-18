@@ -1067,7 +1067,7 @@ const EXACT_DUTY_ROUTE_RULES: Record<string, DutyRouteRule> = {
     requireDuty: 'PICKET',
   },
   '/portal/akademik/presensi/buku-tamu': {
-    allowedRoles: ADMIN_OPS_ROLES,
+    allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'KEPALA_TU', 'STAF_TU'],
     requireDuty: 'PICKET',
   },
   '/portal/akademik/presensi/jam-manual': {

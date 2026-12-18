@@ -88,9 +88,15 @@ export async function POST(request: NextRequest) {
         : 'LULUS';
   const pendingReason = body.pendingReason ? String(body.pendingReason).trim() : null;
 
-  if (!periodId || !nisn || !fullName || !className) {
+  if (!isValidLayananUuid(periodId) || !nisn || !fullName || !className) {
     return NextResponse.json(
-      { error: 'Periode, NISN, Nama Lengkap, dan Kelas wajib diisi.' },
+      { error: 'Periode, NISN, Nama Lengkap, dan Kelas wajib diisi dengan valid.' },
+      { status: 400 }
+    );
+  }
+  if (!/^\d{6,15}$/.test(nisn)) {
+    return NextResponse.json(
+      { error: 'Format NISN tidak valid (hanya angka, 6–15 digit).' },
       { status: 400 }
     );
   }
@@ -104,15 +110,25 @@ export async function POST(request: NextRequest) {
   const db = createLayananSupabaseAdminClient();
   const { data: period } = await db
     .from('kelulusan_periods')
-    .select('academic_year_label, predicate_rules_json')
+    .select('id, academic_year_label, predicate_rules_json')
     .eq('id', periodId)
     .maybeSingle();
+
+  if (!period) {
+    return NextResponse.json({ error: 'Periode kelulusan tidak ditemukan.' }, { status: 404 });
+  }
 
   const rawScore =
     body.averageScore !== '' && body.averageScore !== null && body.averageScore !== undefined
       ? Number(body.averageScore)
       : null;
-  const averageScore = rawScore !== null && Number.isFinite(rawScore) ? rawScore : null;
+  if (rawScore !== null && (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100)) {
+    return NextResponse.json(
+      { error: 'Nilai rata-rata harus berupa angka antara 0 sampai 100.' },
+      { status: 400 }
+    );
+  }
+  const averageScore = rawScore;
   const manualPredicate = body.predicate ? String(body.predicate).trim() : '';
   const predicate =
     manualPredicate ||
@@ -181,7 +197,7 @@ export async function PATCH(request: NextRequest) {
   const db = createLayananSupabaseAdminClient();
   const { data: existing } = await db
     .from('kelulusan_students')
-    .select('id, period_id')
+    .select('id, period_id, nisn, full_name, class_name')
     .eq('id', id)
     .maybeSingle();
   if (!existing) {
@@ -193,6 +209,26 @@ export async function PATCH(request: NextRequest) {
     .select('predicate_rules_json')
     .eq('id', existing.period_id)
     .maybeSingle();
+
+  const nisn =
+    body.nisn !== undefined ? String(body.nisn || '').replace(/\s+/g, '').trim() : existing.nisn;
+  const fullName =
+    body.fullName !== undefined ? String(body.fullName || '').trim() : existing.full_name;
+  const className =
+    body.className !== undefined ? String(body.className || '').trim() : existing.class_name;
+
+  if (!/^\d{6,15}$/.test(nisn)) {
+    return NextResponse.json(
+      { error: 'Format NISN tidak valid (hanya angka, 6–15 digit).' },
+      { status: 400 }
+    );
+  }
+  if (!fullName || !className) {
+    return NextResponse.json(
+      { error: 'Nama lengkap dan kelas peserta wajib diisi.' },
+      { status: 400 }
+    );
+  }
 
   const status: KelulusanStatus =
     body.status === 'TIDAK_LULUS'
@@ -213,7 +249,13 @@ export async function PATCH(request: NextRequest) {
     body.averageScore !== '' && body.averageScore !== null && body.averageScore !== undefined
       ? Number(body.averageScore)
       : null;
-  const averageScore = rawScore !== null && Number.isFinite(rawScore) ? rawScore : null;
+  if (rawScore !== null && (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100)) {
+    return NextResponse.json(
+      { error: 'Nilai rata-rata harus berupa angka antara 0 sampai 100.' },
+      { status: 400 }
+    );
+  }
+  const averageScore = rawScore;
   const manualPredicate = body.predicate ? String(body.predicate).trim() : '';
   const predicate =
     manualPredicate ||
@@ -225,11 +267,11 @@ export async function PATCH(request: NextRequest) {
   const { error } = await db
     .from('kelulusan_students')
     .update({
-      nisn: String(body.nisn || '').replace(/\s+/g, '').trim(),
+      nisn,
       nis: body.nis ? String(body.nis).trim() : null,
       exam_number: body.examNumber ? String(body.examNumber).trim() : null,
-      full_name: String(body.fullName || '').trim(),
-      class_name: String(body.className || '').trim(),
+      full_name: fullName,
+      class_name: className,
       status,
       pending_reason: status === 'DITUNDA' ? pendingReason : null,
       average_score: averageScore,

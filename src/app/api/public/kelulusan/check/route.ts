@@ -30,9 +30,9 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimitRes) return rateLimitRes;
 
-  let body: { nisn?: string; captcha?: unknown };
+  let body: { nisn?: string };
   try {
-    body = (await request.json()) as { nisn?: string; captcha?: unknown };
+    body = (await request.json()) as { nisn?: string };
   } catch {
     return NextResponse.json({ error: 'Format payload tidak valid.' }, { status: 400 });
   }

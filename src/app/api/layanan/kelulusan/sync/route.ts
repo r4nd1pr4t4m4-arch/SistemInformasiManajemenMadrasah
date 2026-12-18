@@ -77,12 +77,24 @@ export async function POST(request: NextRequest) {
 
   const periodId = String(body.periodId || '').trim();
   const classroomIds = Array.isArray(body.classroomIds)
-    ? body.classroomIds.map((x) => String(x).trim()).filter(Boolean)
+    ? Array.from(
+        new Set(
+          body.classroomIds
+            .map((x) => String(x || '').trim())
+            .filter((x) => isValidLayananUuid(x))
+        )
+      )
     : [];
 
   if (!isValidLayananUuid(periodId) || classroomIds.length === 0) {
     return NextResponse.json(
       { error: 'Pilih periode yang valid dan minimal satu kelas tingkat akhir untuk ditarik.' },
+      { status: 400 }
+    );
+  }
+  if (classroomIds.length > 50) {
+    return NextResponse.json(
+      { error: 'Maksimal 50 kelas dapat disinkronkan dalam satu kali proses.' },
       { status: 400 }
     );
   }

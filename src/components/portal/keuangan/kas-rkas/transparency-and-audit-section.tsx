@@ -51,6 +51,7 @@ export function TransparencyAndAuditSection({
   onSessionExpired?: () => void;
 }) {
   const [config, setConfig] = useState<FinanceTransparencyConfig>(DEFAULT_TRANSPARENCY_CONFIG);
+  const [loadingConfig, setLoadingConfig] = useState(canConfigureTransparency);
   const [savingConfig, setSavingConfig] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -59,6 +60,7 @@ export function TransparencyAndAuditSection({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    setLoadingConfig(true);
     try {
       const res = await fetch('/api/keuangan/transparency-settings', {
         cache: 'no-store',
@@ -69,14 +71,22 @@ export function TransparencyAndAuditSection({
         onSessionExpired?.();
         return;
       }
+      if (res.status === 403) {
+        onToast('Anda tidak memiliki izin mengakses pengaturan transparansi publik.', 'err');
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.config) {
         setConfig(data.config);
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
+    } finally {
+      if (abortRef.current === controller) {
+        setLoadingConfig(false);
+      }
     }
-  }, [canConfigureTransparency, onSessionExpired]);
+  }, [canConfigureTransparency, onSessionExpired, onToast]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -102,16 +112,23 @@ export function TransparencyAndAuditSection({
   }, [cashflowSeries]);
 
   async function handleSaveConfig() {
-    if (savingConfig || !canConfigureTransparency) return;
+    if (savingConfig || loadingConfig || !canConfigureTransparency) return;
     setSavingConfig(true);
     try {
       const res = await fetch('/api/keuangan/transparency-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(config),
+        body: JSON.stringify({
+          ...config,
+          public_note: config.public_note.slice(0, 600),
+        }),
       });
       if (res.status === 401) {
         onSessionExpired?.();
+        return;
+      }
+      if (res.status === 403) {
+        onToast('Anda tidak memiliki izin mengubah pengaturan transparansi publik.', 'err');
         return;
       }
       const data = await res.json().catch(() => ({}));
@@ -119,6 +136,7 @@ export function TransparencyAndAuditSection({
         onToast(data.error || 'Gagal menyimpan pengaturan transparansi publik.', 'err');
         return;
       }
+      if (data.config) setConfig(data.config);
       onToast('Pengaturan Transparansi Keuangan Publik (/transparansi) berhasil disimpan.');
     } catch {
       onToast('Gagal terhubung ke server saat menyimpan pengaturan transparansi.', 'err');
@@ -368,7 +386,7 @@ export function TransparencyAndAuditSection({
             <div>
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <Globe className="w-4 h-4 text-emerald-700" />
-                Pengaturan Papan Transparansi Keuangan Publik (`/transparansi`)
+                Pengaturan Papan Transparansi Keuangan Publik (/transparansi)
               </h3>
               <p className="text-xs text-slate-500">
                 Kendalikan data agregat apa saja yang ditayangkan di website resmi. Data pribadi
@@ -426,9 +444,10 @@ export function TransparencyAndAuditSection({
               >
                 <input
                   type="checkbox"
+                  disabled={loadingConfig || savingConfig}
                   checked={config[item.key]}
                   onChange={(e) => setConfig((prev) => ({ ...prev, [item.key]: e.target.checked }))}
-                  className="mt-0.5 rounded border-slate-300 text-emerald-600"
+                  className="mt-0.5 rounded border-slate-300 text-emerald-600 disabled:opacity-50"
                 />
                 <div>
                   <p className="font-bold text-slate-900">{item.title}</p>
@@ -439,15 +458,22 @@ export function TransparencyAndAuditSection({
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-              Catatan Resmi di Header Halaman Publik (Opsional)
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-[11px] font-semibold text-slate-700">
+                Catatan Resmi di Header Halaman Publik (Opsional)
+              </label>
+              <span className="text-[10px] text-slate-400 tabular-nums">
+                {config.public_note.length}/600
+              </span>
+            </div>
             <textarea
               rows={2}
+              maxLength={600}
+              disabled={loadingConfig || savingConfig}
               value={config.public_note}
               onChange={(e) => setConfig((prev) => ({ ...prev, public_note: e.target.value }))}
               placeholder="Contoh: Laporan keuangan ini diperbarui setiap akhir bulan setelah verifikasi Kepala Lembaga..."
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs disabled:opacity-60"
             />
           </div>
 
@@ -458,12 +484,16 @@ export function TransparencyAndAuditSection({
             </span>
             <button
               type="button"
-              disabled={savingConfig}
+              disabled={savingConfig || loadingConfig}
               onClick={() => void handleSaveConfig()}
               className="w-full sm:w-auto min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 inline-flex items-center justify-center gap-1.5 transition disabled:opacity-60"
             >
-              {savingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              Simpan Pengaturan Transparansi
+              {savingConfig || loadingConfig ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              {loadingConfig ? 'Memuat Pengaturan...' : 'Simpan Pengaturan Transparansi'}
             </button>
           </div>
         </div>

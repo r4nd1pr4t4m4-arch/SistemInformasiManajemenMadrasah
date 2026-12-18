@@ -529,7 +529,7 @@ export const ACCORDION_GROUPS: AccordionGroup[] = [
         path: '/portal/akademik/presensi/buku-tamu',
         label: 'Buku Tamu Hari Ini',
         icon: <BookOpenCheck className="w-3.5 h-3.5" />,
-        allowedRoles: ADMIN_OPS_ROLES,
+        allowedRoles: ['SUPERADMIN', 'OPERATOR', 'KEPALA_LEMBAGA', 'KEPALA_TU', 'STAF_TU'],
         requireTeacherDuty: 'PICKET',
       },
       {

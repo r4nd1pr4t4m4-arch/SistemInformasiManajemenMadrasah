@@ -72,7 +72,7 @@ export async function exportBukuTamuPdf(params: {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
 
-  // Muat gambar TTD privat secara paralel (batasi 80 baris pertama yang punya TTD agar tetap cepat)
+  // Muat gambar TTD privat secara paralel (batasi 120 baris pertama yang punya TTD agar tetap cepat)
   const signatureMap = new Map<string, string>();
   const withSig = visits.filter((v) => Boolean(v.signature_r2_key)).slice(0, 120);
   await Promise.all(

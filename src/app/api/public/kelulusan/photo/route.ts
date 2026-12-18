@@ -59,6 +59,33 @@ function extractR2KeyFromUrl(rawUrl: string): string | null {
   return null;
 }
 
+function isSafeRemoteImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('[::') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Same-origin image proxy untuk pas foto siswa pada Kartu Pengumuman Kelulusan.
  * Menjamin gambar tidak broken image dan tidak menimbulkan CORS canvas tainting saat ekspor PNG.
@@ -154,12 +181,15 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // 2. Jika berupa URL http(s), fetch server-side dengan timeout ketat
-    if (/^https?:\/\//i.test(photoUrl)) {
+    // 2. Jika berupa URL https publik yang aman (anti-SSRF), fetch server-side dengan timeout ketat
+    if (isSafeRemoteImageUrl(photoUrl)) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
       try {
-        const imgRes = await fetch(photoUrl, { signal: controller.signal });
+        const imgRes = await fetch(photoUrl, {
+          signal: controller.signal,
+          redirect: 'error',
+        });
         const ct = imgRes.headers.get('content-type') || '';
         if (imgRes.ok && ct.startsWith('image/')) {
           const arrBuf = await imgRes.arrayBuffer();

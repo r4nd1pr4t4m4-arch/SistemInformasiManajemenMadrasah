@@ -94,15 +94,18 @@ export async function GET(request: NextRequest) {
   };
 
   if (!config.enabled) {
-    return NextResponse.json({
-      enabled: false,
-      fiscalYear,
-      availableYears: [currentYear],
-      terminology,
-      config,
-      institution,
-      viewer,
-    });
+    return NextResponse.json(
+      {
+        enabled: false,
+        fiscalYear,
+        availableYears: [currentYear],
+        terminology,
+        config: viewer.canManageTransparency ? config : normalizeTransparencyConfig(null),
+        institution,
+        viewer,
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   }
 
   const [
@@ -202,9 +205,10 @@ export async function GET(request: NextRequest) {
   ]);
 
   const allBudgets = budgetsRes.error ? [] : budgetsRes.data || [];
-  const yearsSet = new Set<number>([currentYear, fiscalYear]);
+  const yearsSet = new Set<number>([currentYear]);
   for (const b of allBudgets) {
-    if (b.fiscal_year) yearsSet.add(Number(b.fiscal_year));
+    const yr = Number(b.fiscal_year);
+    if (Number.isInteger(yr) && yr >= 2020 && yr <= 2100) yearsSet.add(yr);
   }
   const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
 

@@ -91,7 +91,8 @@ export async function PATCH(
       );
     }
 
-    const { error: updErr } = await db
+    const expectedStatus = action === 'restore' ? 'DITOLAK' : 'MENUNGGU_VERIFIKASI';
+    const { data: updatedRow, error: updErr } = await db
       .from('buku_tamu_visits')
       .update({
         status: 'SEDANG_BERKUNJUNG',
@@ -102,11 +103,20 @@ export async function PATCH(
         updated_by: access.session.userId,
         updated_at: nowIso,
       })
-      .eq('id', id);
+      .eq('id', id)
+      .eq('status', expectedStatus)
+      .select('id')
+      .maybeSingle();
 
     if (updErr) {
       const resolved = resolveLayananDbError(updErr, 'Gagal memverifikasi kunjungan.');
       return NextResponse.json({ error: resolved.message }, { status: resolved.status });
+    }
+    if (!updatedRow) {
+      return NextResponse.json(
+        { error: 'Status kunjungan telah berubah. Muat ulang data untuk melihat status terbaru.' },
+        { status: 409 }
+      );
     }
 
     const tasks: Promise<void>[] = [
@@ -148,7 +158,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Alasan penolakan wajib diisi.' }, { status: 400 });
     }
 
-    const { error: updErr } = await db
+    const { data: updatedRow, error: updErr } = await db
       .from('buku_tamu_visits')
       .update({
         status: 'DITOLAK',
@@ -159,11 +169,20 @@ export async function PATCH(
         updated_by: access.session.userId,
         updated_at: nowIso,
       })
-      .eq('id', id);
+      .eq('id', id)
+      .eq('status', 'MENUNGGU_VERIFIKASI')
+      .select('id')
+      .maybeSingle();
 
     if (updErr) {
       const resolved = resolveLayananDbError(updErr, 'Gagal menolak kunjungan.');
       return NextResponse.json({ error: resolved.message }, { status: resolved.status });
+    }
+    if (!updatedRow) {
+      return NextResponse.json(
+        { error: 'Status kunjungan telah berubah. Muat ulang data untuk melihat status terbaru.' },
+        { status: 409 }
+      );
     }
 
     await logBukuTamuAudit({
@@ -185,7 +204,7 @@ export async function PATCH(
       );
     }
 
-    const { error: updErr } = await db
+    const { data: updatedRow, error: updErr } = await db
       .from('buku_tamu_visits')
       .update({
         status: 'SELESAI',
@@ -195,11 +214,20 @@ export async function PATCH(
         updated_by: access.session.userId,
         updated_at: nowIso,
       })
-      .eq('id', id);
+      .eq('id', id)
+      .eq('status', 'SEDANG_BERKUNJUNG')
+      .select('id')
+      .maybeSingle();
 
     if (updErr) {
       const resolved = resolveLayananDbError(updErr, 'Gagal memproses check-out.');
       return NextResponse.json({ error: resolved.message }, { status: resolved.status });
+    }
+    if (!updatedRow) {
+      return NextResponse.json(
+        { error: 'Kunjungan ini sudah di-check-out atau statusnya telah berubah.' },
+        { status: 409 }
+      );
     }
 
     await logBukuTamuAudit({
@@ -269,6 +297,13 @@ export async function PATCH(
       updated_by: access.session.userId,
       updated_at: nowIso,
     };
+
+    if (Object.prototype.hasOwnProperty.call(body, 'categoryId') && categoryId && !catRes.data) {
+      return NextResponse.json({ error: 'Kategori tamu yang dipilih tidak valid.' }, { status: 400 });
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'unitId') && unitId && !unitRes.data) {
+      return NextResponse.json({ error: 'Unit tujuan yang dipilih tidak valid.' }, { status: 400 });
+    }
 
     if (catRes.data) {
       updatePayload.category_id = catRes.data.id;

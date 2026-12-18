@@ -3,7 +3,7 @@ import {
   createLayananSupabaseAdminClient,
   isLayananSupabaseConfigured,
 } from '@/lib/supabase/layanan-admin';
-import { getCurrentUserWithRoles } from '@/lib/auth/session';
+import { getLayananAccessProfile } from '@/lib/layanan/access';
 import { getWibNowParts } from '@/lib/layanan/wib';
 
 /**
@@ -11,16 +11,21 @@ import { getWibNowParts } from '@/lib/layanan/wib';
  * di halaman Laporan Harian Guru Piket (/portal/akademik/presensi/laporan-piket).
  */
 export async function GET(request: NextRequest) {
-  const session = await getCurrentUserWithRoles();
-  if (!session) {
+  const access = await getLayananAccessProfile();
+  if (!access) {
     return NextResponse.json({ available: false, reason: 'UNAUTHORIZED' }, { status: 401 });
   }
+  if (!access.canOperateBukuTamuToday && !access.canViewAllBukuTamu) {
+    return NextResponse.json({ available: false, reason: 'FORBIDDEN' }, { status: 403 });
+  }
+
+  const todayWib = getWibNowParts().dateStr;
 
   if (!isLayananSupabaseConfigured()) {
     return NextResponse.json({
       available: false,
       reason: 'NOT_CONFIGURED',
-      date: getWibNowParts().dateStr,
+      date: todayWib,
       totalVisits: 0,
       totalGuests: 0,
       visits: [],
@@ -29,9 +34,9 @@ export async function GET(request: NextRequest) {
 
   const requestedDate = request.nextUrl.searchParams.get('date')?.trim();
   const dateStr =
-    requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
+    access.canViewAllBukuTamu && requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
       ? requestedDate
-      : getWibNowParts().dateStr;
+      : todayWib;
 
   try {
     const db = createLayananSupabaseAdminClient();

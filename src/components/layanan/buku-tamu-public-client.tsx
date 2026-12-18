@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpenCheck,
@@ -12,6 +12,7 @@ import {
   Loader2,
   LogOut,
   Plus,
+  RefreshCw,
   Search,
   Star,
   Trash2,
@@ -151,8 +152,12 @@ export function BukuTamuPublicClient() {
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [duplicateVisitCode, setDuplicateVisitCode] = useState<string | null>(null);
   const [submittedCode, setSubmittedCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const configAbortRef = useRef<AbortController | null>(null);
+  const statusAbortRef = useRef<AbortController | null>(null);
 
   // Status check state
   const [savedLastCode, setSavedLastCode] = useState<string>('');
@@ -172,28 +177,50 @@ export function BukuTamuPublicClient() {
 
   const captcha = useSmartCaptcha(true, { action: 'buku_tamu' });
 
-  const loadConfig = useCallback(async () => {
-    setLoadingConfig(true);
-    setConfigError(null);
+  const loadConfig = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    configAbortRef.current?.abort();
+    const controller = new AbortController();
+    configAbortRef.current = controller;
+
+    if (!silent) {
+      setLoadingConfig(true);
+      setConfigError(null);
+    }
     try {
-      const res = await fetch('/api/public/buku-tamu/config', { cache: 'no-store' });
-      const data = (await res.json()) as PublicConfigResponse;
+      const res = await fetch('/api/public/buku-tamu/config', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const data = (await res.json().catch(() => ({}))) as PublicConfigResponse;
+      if (controller.signal.aborted) return;
       if (!res.ok) {
-        setConfigError(data.error || 'Layanan Buku Tamu belum tersedia.');
-        setConfig(null);
+        if (!silent) {
+          setConfigError(data.error || 'Layanan Buku Tamu belum tersedia.');
+          setConfig(null);
+        }
       } else {
         setConfig(data);
+        setConfigError(null);
         if (data.categories.length > 0) {
-          setCategoryId((prev) => prev || data.categories[0].id);
+          setCategoryId((prev) =>
+            prev && data.categories.some((c) => c.id === prev) ? prev : data.categories[0].id
+          );
         }
         if (data.units.length > 0) {
-          setUnitId((prev) => prev || data.units[0].id);
+          setUnitId((prev) =>
+            prev && data.units.some((u) => u.id === prev) ? prev : data.units[0].id
+          );
         }
       }
     } catch {
-      setConfigError('Gagal memuat data layanan Buku Tamu.');
+      if (!controller.signal.aborted && !silent) {
+        setConfigError('Gagal memuat data layanan Buku Tamu. Periksa koneksi internet Anda.');
+      }
     } finally {
-      setLoadingConfig(false);
+      if (!controller.signal.aborted && !silent) {
+        setLoadingConfig(false);
+      }
     }
   }, []);
 
@@ -210,8 +237,26 @@ export function BukuTamuPublicClient() {
         // ignore storage errors
       }
     }, 0);
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(t);
+      configAbortRef.current?.abort();
+      statusAbortRef.current?.abort();
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
   }, [loadConfig]);
+
+  useEffect(() => {
+    if (!showFeedbackConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submittingFeedback) {
+        setShowFeedbackConfirm(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showFeedbackConfirm, submittingFeedback]);
 
   const filteredGtk = useMemo(() => {
     const list = config?.gtkList || [];
@@ -254,14 +299,60 @@ export function BukuTamuPublicClient() {
     setMembers([]);
     setSignatureDataUrl('');
     setSubmitError(null);
+    setDuplicateVisitCode(null);
     setSubmittedCode(null);
     setCopiedCode(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitError(null);
+    setDuplicateVisitCode(null);
 
+    const trimmedName = guestName.trim();
+    const trimmedInstitution = institutionName.trim();
+    const trimmedPhone = phoneNumber.trim();
+    const cleanedPhoneDigits = trimmedPhone.replace(/[^0-9+]/g, '');
+    const trimmedPurpose = purpose.trim();
+
+    if (trimmedName.length < 2) {
+      setSubmitError('Nama lengkap tamu minimal 2 karakter.');
+      return;
+    }
+    if (!trimmedInstitution) {
+      setSubmitError('Asal instansi / alamat wajib diisi.');
+      return;
+    }
+    if (cleanedPhoneDigits.length < 8) {
+      setSubmitError('Nomor HP/WhatsApp tidak valid (minimal 8 digit).');
+      return;
+    }
+    if (!categoryId || !unitId) {
+      setSubmitError('Kategori tamu dan unit tujuan wajib dipilih.');
+      return;
+    }
+    if (trimmedPurpose.length < 3) {
+      setSubmitError('Keperluan kunjungan minimal 3 karakter.');
+      return;
+    }
+    if (visitType === 'ROMBONGAN') {
+      if (members.length < 1) {
+        setSubmitError('Kunjungan rombongan minimal menyertakan 1 anggota selain ketua.');
+        return;
+      }
+      for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m.full_name.trim()) {
+          setSubmitError(`Nama lengkap Anggota #${i + 1} wajib diisi.`);
+          return;
+        }
+        if (!m.same_institution_as_leader && !(m.institution_name || '').trim()) {
+          setSubmitError(`Nama asal instansi Anggota #${i + 1} wajib diisi.`);
+          return;
+        }
+      }
+    }
     if (!signatureDataUrl) {
       setSubmitError('Tanda tangan digital wajib dibubuhkan sebelum mengirim.');
       return;
@@ -272,7 +363,6 @@ export function BukuTamuPublicClient() {
       const captchaPayload = await captcha.executeCaptcha();
       if (!captchaPayload) {
         setSubmitError('Verifikasi keamanan (CAPTCHA) belum selesai. Silakan coba lagi.');
-        setSubmitting(false);
         return;
       }
 
@@ -284,23 +374,24 @@ export function BukuTamuPublicClient() {
         },
         body: JSON.stringify({
           visitType,
-          guestName,
-          institutionName,
-          phoneNumber,
+          guestName: trimmedName,
+          institutionName: trimmedInstitution,
+          phoneNumber: trimmedPhone,
           categoryId,
           unitId,
           targetGtkProfileId: targetGtkProfileId || null,
-          purpose,
+          purpose: trimmedPurpose,
           members: visitType === 'ROMBONGAN' ? members : [],
           signatureDataUrl,
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setSubmitError(data.error || 'Gagal mengirim buku tamu.');
         if (data.visitCode) {
           setStatusCodeInput(data.visitCode);
+          setDuplicateVisitCode(data.visitCode);
         }
         return;
       }
@@ -313,7 +404,7 @@ export function BukuTamuPublicClient() {
       } catch {
         // ignore
       }
-      loadConfig();
+      void loadConfig({ silent: true });
     } catch {
       setSubmitError('Terjadi kesalahan jaringan. Silakan coba lagi.');
     } finally {
@@ -325,44 +416,66 @@ export function BukuTamuPublicClient() {
     try {
       await navigator.clipboard.writeText(code);
       setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 2000);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedCode(false);
+        copiedTimerRef.current = null;
+      }, 2000);
     } catch {
       // ignore
     }
   };
 
-  const handleLookupStatus = async (overrideCode?: string) => {
+  const handleLookupStatus = async (overrideCode?: string, options?: { keepFeedbackSuccess?: boolean }) => {
     const code = (overrideCode ?? statusCodeInput).trim().toUpperCase();
     if (!code) {
       setStatusError('Masukkan kode kunjungan Anda.');
       return;
     }
+
+    statusAbortRef.current?.abort();
+    const controller = new AbortController();
+    statusAbortRef.current = controller;
+
     setStatusCodeInput(code);
     setStatusLoading(true);
     setStatusError(null);
-    setFeedbackSuccess(null);
+    if (!options?.keepFeedbackSuccess) {
+      setFeedbackSuccess(null);
+    }
     setShowFeedbackConfirm(false);
 
     try {
       const res = await fetch(`/api/public/buku-tamu/status?code=${encodeURIComponent(code)}`, {
         cache: 'no-store',
+        signal: controller.signal,
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
       if (!res.ok) {
         setStatusError(data.error || 'Kode kunjungan tidak ditemukan.');
         setStatusVisit(null);
       } else {
         setStatusVisit(data.visit);
+        setRating(5);
+        setFeedbackText('');
+        setFeedbackAnonymous(false);
       }
     } catch {
-      setStatusError('Gagal memeriksa status kunjungan.');
+      if (!controller.signal.aborted) {
+        setStatusError('Gagal memeriksa status kunjungan. Periksa koneksi internet Anda.');
+      }
     } finally {
-      setStatusLoading(false);
+      if (!controller.signal.aborted) {
+        setStatusLoading(false);
+      }
     }
   };
 
   const handleSelfCheckout = async () => {
-    if (!statusVisit) return;
+    if (!statusVisit || checkingOut) return;
     setCheckingOut(true);
     setStatusError(null);
     try {
@@ -371,12 +484,12 @@ export function BukuTamuPublicClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: statusVisit.visit_code }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setStatusError(data.error || 'Gagal melakukan check-out.');
       } else {
         await handleLookupStatus(statusVisit.visit_code);
-        loadConfig();
+        void loadConfig({ silent: true });
       }
     } catch {
       setStatusError('Terjadi kesalahan jaringan saat check-out.');
@@ -386,7 +499,7 @@ export function BukuTamuPublicClient() {
   };
 
   const handleConfirmSubmitFeedback = async () => {
-    if (!statusVisit) return;
+    if (!statusVisit || submittingFeedback) return;
     setSubmittingFeedback(true);
     setStatusError(null);
     try {
@@ -396,18 +509,20 @@ export function BukuTamuPublicClient() {
         body: JSON.stringify({
           code: statusVisit.visit_code,
           rating,
-          feedbackText,
+          feedbackText: feedbackText.trim(),
           isAnonymous: feedbackAnonymous,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setStatusError(data.error || 'Gagal mengirim rating & kesan/pesan.');
       } else {
         setShowFeedbackConfirm(false);
+        setFeedbackText('');
+        setFeedbackAnonymous(false);
         setFeedbackSuccess('Terima kasih! Rating dan kesan/pesan Anda berhasil tersimpan.');
-        await handleLookupStatus(statusVisit.visit_code);
-        loadConfig();
+        await handleLookupStatus(statusVisit.visit_code, { keepFeedbackSuccess: true });
+        void loadConfig({ silent: true });
       }
     } catch {
       setStatusError('Terjadi kesalahan jaringan saat mengirim ulasan.');
@@ -428,10 +543,20 @@ export function BukuTamuPublicClient() {
   if (configError || !config) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-14">
-        <div className="rounded-3xl border border-amber-200 bg-amber-50 p-6 text-center space-y-3">
+        <div className="rounded-3xl border border-amber-200 bg-amber-50 p-6 sm:p-8 text-center space-y-4">
           <AlertCircle className="w-10 h-10 text-amber-600 mx-auto" />
-          <h1 className="text-lg font-bold text-slate-900">Layanan Buku Tamu Belum Tersedia</h1>
-          <p className="text-sm text-slate-600">{configError || 'Silakan hubungi petugas madrasah.'}</p>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold text-slate-900">Layanan Buku Tamu Belum Tersedia</h1>
+            <p className="text-sm text-slate-600">{configError || 'Silakan hubungi petugas madrasah.'}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadConfig()}
+            className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Coba Muat Ulang
+          </button>
         </div>
       </div>
     );
@@ -582,9 +707,27 @@ export function BukuTamuPublicClient() {
           ) : (
             <form onSubmit={handleSubmit} className="space-y-5">
               {submitError && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                  <span>{submitError}</span>
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                    <span className="break-words">{submitError}</span>
+                  </div>
+                  {duplicateVisitCode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('status');
+                        void handleLookupStatus(duplicateVisitCode);
+                      }}
+                      className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      Cek Status {duplicateVisitCode}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -863,9 +1006,12 @@ export function BukuTamuPublicClient() {
 
               {/* Keperluan */}
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-700">
-                  Keperluan Kunjungan <span className="text-rose-600">*</span>
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700">
+                    Keperluan Kunjungan <span className="text-rose-600">*</span>
+                  </label>
+                  <span className="text-[11px] text-slate-400">{purpose.length}/600</span>
+                </div>
                 <textarea
                   required
                   rows={3}
@@ -873,7 +1019,7 @@ export function BukuTamuPublicClient() {
                   value={purpose}
                   onChange={(e) => setPurpose(e.target.value)}
                   placeholder="Jelaskan secara singkat maksud dan tujuan kunjungan Anda..."
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
                 />
               </div>
 
@@ -922,24 +1068,30 @@ export function BukuTamuPublicClient() {
             <p className="text-xs text-slate-600">
               Masukkan Kode Kunjungan (contoh: <span className="font-mono font-semibold">BT-261217-K7M4</span>) untuk melihat status verifikasi, melakukan Check-Out mandiri, atau mengisi kesan/pesan layanan.
             </p>
-            <div className="flex flex-col sm:flex-row gap-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleLookupStatus();
+              }}
+              className="flex flex-col sm:flex-row gap-2"
+            >
               <input
                 type="text"
                 value={statusCodeInput}
                 onChange={(e) => setStatusCodeInput(e.target.value.toUpperCase())}
                 placeholder="Masukkan Kode Kunjungan (BT-...)"
-                className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-mono uppercase text-slate-900 focus:border-emerald-500 focus:outline-none"
+                aria-label="Kode Kunjungan"
+                className="flex-1 min-w-0 rounded-xl border border-slate-300 px-4 py-2.5 min-h-[42px] text-sm font-mono uppercase text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
               />
               <button
-                type="button"
-                onClick={() => handleLookupStatus()}
+                type="submit"
                 disabled={statusLoading}
-                className="inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold px-5 py-2.5 rounded-xl"
+                className="inline-flex items-center justify-center gap-2 min-h-[42px] bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               >
                 {statusLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
                 Cek Status
               </button>
-            </div>
+            </form>
             {savedLastCode && savedLastCode !== statusCodeInput && (
               <button
                 type="button"
@@ -959,6 +1111,18 @@ export function BukuTamuPublicClient() {
           {feedbackSuccess && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
               {feedbackSuccess}
+            </div>
+          )}
+
+          {!statusVisit && !statusLoading && !statusError && (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center space-y-1.5">
+              <Search className="w-6 h-6 text-slate-400 mx-auto" />
+              <p className="text-xs font-semibold text-slate-700">
+                Belum ada kode kunjungan yang diperiksa
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Masukkan kode kunjungan yang Anda terima setelah mengisi Buku Tamu untuk memantau verifikasi petugas, melakukan Check-Out mandiri, atau memberi ulasan layanan.
+              </p>
             </div>
           )}
 
@@ -1021,7 +1185,12 @@ export function BukuTamuPublicClient() {
                   <div className="text-xs text-slate-700">
                     Daftar: {formatWibLocal(statusVisit.submitted_at)}
                     {statusVisit.verified_at && (
-                      <div>Verifikasi: {formatWibLocal(statusVisit.verified_at)}</div>
+                      <div>
+                        Verifikasi: {formatWibLocal(statusVisit.verified_at)}
+                        {statusVisit.verified_by_name && (
+                          <span className="text-slate-500"> ({statusVisit.verified_by_name})</span>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

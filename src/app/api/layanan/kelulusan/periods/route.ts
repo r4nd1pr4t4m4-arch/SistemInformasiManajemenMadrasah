@@ -194,6 +194,16 @@ export async function PATCH(request: NextRequest) {
   }
 
   const db = createLayananSupabaseAdminClient();
+  const { data: existingPeriod } = await db
+    .from('kelulusan_periods')
+    .select('id, open_at, close_at')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (!existingPeriod) {
+    return NextResponse.json({ error: 'Periode kelulusan tidak ditemukan.' }, { status: 404 });
+  }
+
   const nowIso = new Date().toISOString();
   const action = String(body.action || 'update');
 
@@ -215,6 +225,12 @@ export async function PATCH(request: NextRequest) {
       const resolved = resolveLayananDbError(error, 'Gagal mengaktifkan periode.');
       return NextResponse.json({ error: resolved.message }, { status: resolved.status });
     }
+    await logKelulusanAudit({
+      periodId: id,
+      action: 'PERIOD_ACTIVATE',
+      actorUserId: access.session.userId,
+      actorName: access.session.fullName,
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -232,6 +248,12 @@ export async function PATCH(request: NextRequest) {
       const resolved = resolveLayananDbError(error, 'Gagal menutup/mengarsipkan periode.');
       return NextResponse.json({ error: resolved.message }, { status: resolved.status });
     }
+    await logKelulusanAudit({
+      periodId: id,
+      action: 'PERIOD_ARCHIVE',
+      actorUserId: access.session.userId,
+      actorName: access.session.fullName,
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -239,9 +261,20 @@ export async function PATCH(request: NextRequest) {
     updated_by: access.session.userId,
     updated_at: nowIso,
   };
-  if (body.title !== undefined) updateData.title = String(body.title).trim();
-  if (body.academicYearLabel !== undefined)
-    updateData.academic_year_label = String(body.academicYearLabel).trim();
+  if (body.title !== undefined) {
+    const trimmedTitle = String(body.title).trim();
+    if (!trimmedTitle) {
+      return NextResponse.json({ error: 'Judul periode tidak boleh kosong.' }, { status: 400 });
+    }
+    updateData.title = trimmedTitle;
+  }
+  if (body.academicYearLabel !== undefined) {
+    const trimmedYear = String(body.academicYearLabel).trim();
+    if (!trimmedYear) {
+      return NextResponse.json({ error: 'Tahun pelajaran tidak boleh kosong.' }, { status: 400 });
+    }
+    updateData.academic_year_label = trimmedYear;
+  }
   if (body.openAt !== undefined) updateData.open_at = String(body.openAt).trim();
   if (body.closeAt !== undefined)
     updateData.close_at = body.closeAt ? String(body.closeAt).trim() : null;
@@ -257,10 +290,16 @@ export async function PATCH(request: NextRequest) {
     updateData.predicate_rules_json = sanitizePredicateRules(body.predicateRules);
   }
 
-  if (updateData.open_at && updateData.close_at) {
-    const oMs = new Date(String(updateData.open_at)).getTime();
-    const cMs = new Date(String(updateData.close_at)).getTime();
-    if (Number.isNaN(oMs) || Number.isNaN(cMs) || cMs <= oMs) {
+  const effectiveOpenAt = String(updateData.open_at ?? existingPeriod.open_at);
+  const effectiveCloseAt =
+    updateData.close_at !== undefined ? updateData.close_at : existingPeriod.close_at;
+  const oMs = new Date(effectiveOpenAt).getTime();
+  if (Number.isNaN(oMs)) {
+    return NextResponse.json({ error: 'Format Waktu Buka tidak valid.' }, { status: 400 });
+  }
+  if (effectiveCloseAt) {
+    const cMs = new Date(String(effectiveCloseAt)).getTime();
+    if (Number.isNaN(cMs) || cMs <= oMs) {
       return NextResponse.json(
         { error: 'Waktu Tutup harus lebih akhir dari Waktu Buka.' },
         { status: 400 }

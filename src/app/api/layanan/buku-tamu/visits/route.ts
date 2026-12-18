@@ -18,7 +18,17 @@ import {
   getWibNowParts,
   validateVisitMembers,
 } from '@/lib/layanan/wib';
+import { isValidLayananUuid } from '@/lib/layanan/kelulusan-helpers';
 import type { BukuTamuVisitMember, BukuTamuVisitType } from '@/lib/layanan/types';
+
+const ALLOWED_STATUS_FILTERS = new Set([
+  'ALL',
+  'VERIFIED_ONLY',
+  'MENUNGGU_VERIFIKASI',
+  'SEDANG_BERKUNJUNG',
+  'SELESAI',
+  'DITOLAK',
+]);
 
 export async function GET(request: NextRequest) {
   const access = await getLayananAccessProfile();
@@ -44,12 +54,25 @@ export async function GET(request: NextRequest) {
   const scope = sp.get('scope') || (access.canViewAllBukuTamu ? 'all' : 'today');
   const todayOnly = !access.canViewAllBukuTamu || scope === 'today';
 
-  const dateFrom = todayOnly ? wib.dateStr : sp.get('dateFrom')?.trim() || '';
-  const dateTo = todayOnly ? wib.dateStr : sp.get('dateTo')?.trim() || '';
-  const statusFilter = sp.get('status')?.trim() || '';
-  const categoryId = sp.get('categoryId')?.trim() || '';
-  const unitId = sp.get('unitId')?.trim() || '';
-  const q = sp.get('q')?.trim() || '';
+  const rawDateFrom = sp.get('dateFrom')?.trim() || '';
+  const rawDateTo = sp.get('dateTo')?.trim() || '';
+  const dateFrom = todayOnly
+    ? wib.dateStr
+    : /^\d{4}-\d{2}-\d{2}$/.test(rawDateFrom)
+      ? rawDateFrom
+      : '';
+  const dateTo = todayOnly
+    ? wib.dateStr
+    : /^\d{4}-\d{2}-\d{2}$/.test(rawDateTo)
+      ? rawDateTo
+      : '';
+  const rawStatus = sp.get('status')?.trim() || '';
+  const statusFilter = ALLOWED_STATUS_FILTERS.has(rawStatus) ? rawStatus : '';
+  const rawCategoryId = sp.get('categoryId')?.trim() || '';
+  const categoryId = isValidLayananUuid(rawCategoryId) ? rawCategoryId : '';
+  const rawUnitId = sp.get('unitId')?.trim() || '';
+  const unitId = isValidLayananUuid(rawUnitId) ? rawUnitId : '';
+  const q = sp.get('q')?.trim().slice(0, 120) || '';
   const prevAlertsOnly = sp.get('prevAlertsOnly') === 'true' && access.canViewAllBukuTamu;
 
   let query = db

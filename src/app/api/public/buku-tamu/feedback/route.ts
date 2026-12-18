@@ -76,7 +76,7 @@ export async function POST(request: NextRequest) {
   }
 
   const nowIso = new Date().toISOString();
-  const { error: updErr } = await db
+  const { data: updatedRow, error: updErr } = await db
     .from('buku_tamu_visits')
     .update({
       rating,
@@ -85,11 +85,21 @@ export async function POST(request: NextRequest) {
       feedback_submitted_at: nowIso,
       updated_at: nowIso,
     })
-    .eq('id', existing.id);
+    .eq('id', existing.id)
+    .eq('status', 'SELESAI')
+    .is('rating', null)
+    .select('id')
+    .maybeSingle();
 
   if (updErr) {
     const resolved = resolveLayananDbError(updErr, 'Gagal menyimpan rating & kesan/pesan.');
     return NextResponse.json({ error: resolved.message }, { status: resolved.status });
+  }
+  if (!updatedRow) {
+    return NextResponse.json(
+      { error: 'Rating & kesan/pesan untuk kode kunjungan ini sudah pernah dikirim sebelumnya.' },
+      { status: 409 }
+    );
   }
 
   await logBukuTamuAudit({

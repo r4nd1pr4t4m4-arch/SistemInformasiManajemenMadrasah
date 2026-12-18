@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
@@ -11,6 +11,7 @@ import {
   Info,
   Loader2,
   QrCode,
+  RefreshCw,
   Search,
   Share2,
   ShieldCheck,
@@ -92,32 +93,58 @@ export function KelulusanPublicClient() {
   const [photoFallbackUsed, setPhotoFallbackUsed] = useState(false);
   const [sharingPng, setSharingPng] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const infoAbortRef = useRef<AbortController | null>(null);
+  const countdownReloadedForRef = useRef<string | null>(null);
 
   const captcha = useSmartCaptcha(true, { action: 'kelulusan' });
 
-  const loadInfo = useCallback(async () => {
-    setLoading(true);
+  const loadInfo = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    infoAbortRef.current?.abort();
+    const controller = new AbortController();
+    infoAbortRef.current = controller;
+
+    if (!silent) setLoading(true);
     try {
-      const res = await fetch('/api/public/kelulusan/info', { cache: 'no-store' });
-      const data = (await res.json()) as PublicInfoResponse;
-      setInfo(data);
-      if (data.serverNowIso) {
-        const serverMs = new Date(data.serverNowIso).getTime();
-        if (!Number.isNaN(serverMs)) {
-          setClockOffsetMs(serverMs - Date.now());
+      const res = await fetch('/api/public/kelulusan/info', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const data = (await res.json().catch(() => ({}))) as PublicInfoResponse;
+      if (controller.signal.aborted) return;
+      if (!res.ok) {
+        setInfo({
+          configured: false,
+          phase: 'NO_PERIOD',
+          serverNowIso: new Date().toISOString(),
+          institution: { name: 'Madrasah', address: null },
+          period: null,
+          error: data.error || 'Gagal memuat jadwal pengumuman kelulusan.',
+        });
+      } else {
+        setInfo(data);
+        if (data.serverNowIso) {
+          const serverMs = new Date(data.serverNowIso).getTime();
+          if (!Number.isNaN(serverMs)) {
+            setClockOffsetMs(serverMs - Date.now());
+          }
         }
       }
     } catch {
-      setInfo({
-        configured: false,
-        phase: 'NO_PERIOD',
-        serverNowIso: new Date().toISOString(),
-        institution: { name: 'Madrasah', address: null },
-        period: null,
-        error: 'Gagal memuat jadwal pengumuman kelulusan.',
-      });
+      if (!controller.signal.aborted && !silent) {
+        setInfo({
+          configured: false,
+          phase: 'NO_PERIOD',
+          serverNowIso: new Date().toISOString(),
+          institution: { name: 'Madrasah', address: null },
+          period: null,
+          error: 'Gagal memuat jadwal pengumuman kelulusan. Periksa koneksi internet Anda.',
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && !silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -125,26 +152,42 @@ export function KelulusanPublicClient() {
     const t = window.setTimeout(() => {
       void loadInfo();
     }, 0);
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(t);
+      infoAbortRef.current?.abort();
+    };
   }, [loadInfo]);
 
-  // Countdown tick
+  // Countdown tick (anti infinite reload loop)
   useEffect(() => {
     if (info?.phase !== 'COUNTDOWN' || !info.period?.open_at) return;
-    const targetMs = new Date(info.period.open_at).getTime();
+    const openAtKey = info.period.open_at;
+    const targetMs = new Date(openAtKey).getTime();
+    if (Number.isNaN(targetMs)) return;
+
+    let timer: number | null = null;
     const tick = () => {
       const syncedNow = Date.now() + clockOffsetMs;
       const diff = targetMs - syncedNow;
       if (diff <= 0) {
         setRemainingMs(0);
-        loadInfo();
+        if (timer !== null) {
+          window.clearInterval(timer);
+          timer = null;
+        }
+        if (countdownReloadedForRef.current !== openAtKey) {
+          countdownReloadedForRef.current = openAtKey;
+          void loadInfo({ silent: true });
+        }
       } else {
         setRemainingMs(diff);
       }
     };
     tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
+    timer = window.setInterval(tick, 1000);
+    return () => {
+      if (timer !== null) window.clearInterval(timer);
+    };
   }, [info?.phase, info?.period?.open_at, clockOffsetMs, loadInfo]);
 
   // Generate QR preview when result has verificationUrl
@@ -173,6 +216,7 @@ export function KelulusanPublicClient() {
 
   const handleCheck = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (checking) return;
     setCheckError(null);
     setShareFeedback(null);
     setPhotoFallbackUsed(false);
@@ -188,7 +232,6 @@ export function KelulusanPublicClient() {
       const captchaPayload = await captcha.executeCaptcha();
       if (!captchaPayload) {
         setCheckError('Verifikasi keamanan (CAPTCHA) belum selesai. Silakan coba lagi.');
-        setChecking(false);
         return;
       }
 
@@ -200,7 +243,7 @@ export function KelulusanPublicClient() {
         },
         body: JSON.stringify({ nisn: cleaned }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setCheckError(data.error || 'Data kelulusan tidak ditemukan.');
         setResult(null);
@@ -257,7 +300,7 @@ export function KelulusanPublicClient() {
   };
 
   const handleShareOrDownloadPng = async (preferNativeShare: boolean) => {
-    if (!result) return;
+    if (!result || sharingPng) return;
     setSharingPng(true);
     setShareFeedback(null);
     try {
@@ -328,19 +371,35 @@ export function KelulusanPublicClient() {
         )}
       </section>
 
-      {/* NO_PERIOD / CLOSED */}
+      {/* NO_PERIOD / CLOSED / ERROR */}
       {(phase === 'NO_PERIOD' || phase === 'CLOSED') && (
-        <section className="rounded-3xl border border-slate-200 bg-white p-8 sm:p-12 text-center space-y-4 shadow-sm">
-          <div className="w-16 h-16 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
-            <Clock className="w-8 h-8" />
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-12 text-center space-y-4 shadow-sm">
+          <div
+            className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto ${
+              info?.error ? 'bg-amber-100 text-amber-600' : 'bg-slate-100 text-slate-500'
+            }`}
+          >
+            {info?.error ? <AlertCircle className="w-8 h-8" /> : <Clock className="w-8 h-8" />}
           </div>
           <h2 className="text-lg sm:text-xl font-bold text-slate-900">
-            Saat ini belum ada jadwal pengumuman kelulusan yang aktif
+            {info?.error
+              ? 'Layanan Pengumuman Kelulusan Sedang Tidak Tersedia'
+              : 'Saat ini belum ada jadwal pengumuman kelulusan yang aktif'}
           </h2>
           <p className="text-sm text-slate-600 max-w-lg mx-auto">
-            Pengumuman kelulusan akan ditampilkan secara otomatis pada laman ini sesuai jadwal
-            resmi yang ditetapkan madrasah.
+            {info?.error ||
+              'Pengumuman kelulusan akan ditampilkan secara otomatis pada laman ini sesuai jadwal resmi yang ditetapkan madrasah.'}
           </p>
+          {info?.error && (
+            <button
+              type="button"
+              onClick={() => void loadInfo()}
+              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Coba Muat Ulang
+            </button>
+          )}
         </section>
       )}
 
@@ -402,16 +461,18 @@ export function KelulusanPublicClient() {
                 <input
                   type="text"
                   inputMode="numeric"
+                  maxLength={15}
                   required
+                  aria-label="NISN Peserta Didik"
                   value={nisn}
                   onChange={(e) => setNisn(e.target.value)}
                   placeholder="Masukkan NISN Anda (contoh: 0091234567)"
-                  className="flex-1 rounded-xl border border-slate-300 px-4 py-3 text-sm font-mono text-slate-900 focus:border-emerald-500 focus:outline-none"
+                  className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-slate-300 px-4 py-3 text-sm font-mono text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
                 />
                 <button
                   type="submit"
                   disabled={checking}
-                  className="inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold px-6 py-3 rounded-xl shadow-sm"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold px-6 py-3 rounded-xl shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {checking ? (
                     <>
@@ -506,25 +567,25 @@ export function KelulusanPublicClient() {
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-3 text-sm pt-1">
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-[11px] text-slate-500">NISN</div>
-                        <div className="font-mono font-bold text-slate-900">{result.nisn}</div>
+                        <div className="font-mono font-bold text-slate-900 break-all">{result.nisn}</div>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-[11px] text-slate-500">NIS</div>
-                        <div className="font-mono font-bold text-slate-900">
+                        <div className="font-mono font-bold text-slate-900 break-all">
                           {result.nis || '-'}
                         </div>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-[11px] text-slate-500">Nomor Peserta</div>
-                        <div className="font-mono font-bold text-slate-900">
+                        <div className="font-mono font-bold text-slate-900 break-all">
                           {result.exam_number || '-'}
                         </div>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-[11px] text-slate-500">Kelas</div>
-                        <div className="font-bold text-slate-900">{result.class_name}</div>
+                        <div className="font-bold text-slate-900 break-words">{result.class_name}</div>
                       </div>
                     </div>
                   </div>
