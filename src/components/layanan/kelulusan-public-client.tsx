@@ -24,6 +24,7 @@ import {
   useSmartCaptcha,
 } from '@/components/security/smart-captcha';
 import { generateKelulusanCardPngBlob } from '@/lib/layanan/kelulusan-export';
+import { useToast } from '@/components/providers/toast-provider';
 import type { KelulusanPublicPhase, KelulusanStatus } from '@/lib/layanan/types';
 
 interface PublicInfoResponse {
@@ -80,6 +81,7 @@ function formatWibLong(iso: string): string {
 }
 
 export function KelulusanPublicClient() {
+  const toast = useToast();
   const [info, setInfo] = useState<PublicInfoResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
@@ -87,12 +89,10 @@ export function KelulusanPublicClient() {
 
   const [nisn, setNisn] = useState('');
   const [checking, setChecking] = useState(false);
-  const [checkError, setCheckError] = useState<string | null>(null);
   const [result, setResult] = useState<CheckResultData | null>(null);
   const [qrPreviewUrl, setQrPreviewUrl] = useState<string | null>(null);
   const [photoFallbackUsed, setPhotoFallbackUsed] = useState(false);
   const [sharingPng, setSharingPng] = useState(false);
-  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const infoAbortRef = useRef<AbortController | null>(null);
   const countdownReloadedForRef = useRef<string | null>(null);
 
@@ -217,13 +217,11 @@ export function KelulusanPublicClient() {
   const handleCheck = async (e: React.FormEvent) => {
     e.preventDefault();
     if (checking) return;
-    setCheckError(null);
-    setShareFeedback(null);
     setPhotoFallbackUsed(false);
 
     const cleaned = nisn.replace(/\s+/g, '').trim();
     if (!/^\d{6,15}$/.test(cleaned)) {
-      setCheckError('Masukkan NISN yang valid (angka, minimal 6 digit).');
+      toast.error('Masukkan NISN yang valid (angka, minimal 6 digit).');
       return;
     }
 
@@ -231,7 +229,7 @@ export function KelulusanPublicClient() {
     try {
       const captchaPayload = await captcha.executeCaptcha();
       if (!captchaPayload) {
-        setCheckError('Verifikasi keamanan (CAPTCHA) belum selesai. Silakan coba lagi.');
+        toast.error('Verifikasi keamanan (CAPTCHA) belum selesai. Silakan coba lagi.');
         return;
       }
 
@@ -245,13 +243,13 @@ export function KelulusanPublicClient() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setCheckError(data.error || 'Data kelulusan tidak ditemukan.');
+        toast.error(data.error || 'Data kelulusan tidak ditemukan.');
         setResult(null);
       } else {
         setResult(data.result);
       }
     } catch {
-      setCheckError('Terjadi kesalahan jaringan. Silakan coba lagi.');
+      toast.error('Terjadi kesalahan jaringan. Silakan coba lagi.');
     } finally {
       setChecking(false);
     }
@@ -302,7 +300,6 @@ export function KelulusanPublicClient() {
   const handleShareOrDownloadPng = async (preferNativeShare: boolean) => {
     if (!result || sharingPng) return;
     setSharingPng(true);
-    setShareFeedback(null);
     try {
       const blob = await buildPngBlob();
       if (!blob) return;
@@ -321,14 +318,14 @@ export function KelulusanPublicClient() {
           text: `Kartu Pengumuman Kelulusan ${result.full_name} (${info?.institution.name || 'Madrasah'}).`,
           files: [file],
         });
-        setShareFeedback('Kartu pengumuman berhasil dibagikan.');
+        toast.success('Kartu pengumuman berhasil dibagikan.');
       } else {
         triggerDownload(blob, fileName);
-        setShareFeedback('Kartu pengumuman (PNG) berhasil disimpan ke perangkat Anda.');
+        toast.success('Kartu pengumuman (PNG) berhasil disimpan ke perangkat Anda.');
       }
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
-        setShareFeedback('Gagal membuat gambar kartu pengumuman. Silakan coba lagi.');
+        toast.error('Gagal membuat gambar kartu pengumuman. Silakan coba lagi.');
       }
     } finally {
       setSharingPng(false);
@@ -489,13 +486,6 @@ export function KelulusanPublicClient() {
               </div>
               <SmartCaptchaBadge captcha={captcha} />
             </form>
-
-            {checkError && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{checkError}</span>
-              </div>
-            )}
           </section>
 
           {/* KARTU HASIL PENGUMUMAN */}
@@ -522,8 +512,8 @@ export function KelulusanPublicClient() {
                 <div className="text-xs font-semibold uppercase tracking-widest opacity-90">
                   {info.institution.name}
                 </div>
-                <div className="text-2xl sm:text-3xl font-extrabold tracking-tight flex items-center justify-center gap-2">
-                  {result.status === 'LULUS' && <CheckCircle2 className="w-7 h-7" />}
+                <div className="text-xl sm:text-3xl font-extrabold tracking-tight flex items-center justify-center gap-2 break-words">
+                  {result.status === 'LULUS' && <CheckCircle2 className="w-6 h-6 sm:w-7 sm:h-7 shrink-0" />}
                   {result.status === 'LULUS'
                     ? 'DINYATAKAN LULUS'
                     : result.status === 'DITUNDA'
@@ -557,12 +547,12 @@ export function KelulusanPublicClient() {
                     )}
                   </div>
 
-                  <div className="flex-1 w-full space-y-3">
-                    <div>
+                  <div className="flex-1 w-full min-w-0 space-y-3">
+                    <div className="min-w-0">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                         Nama Lengkap
                       </div>
-                      <div className="text-xl font-extrabold text-slate-900">
+                      <div className="text-lg sm:text-xl font-extrabold text-slate-900 break-words [overflow-wrap:anywhere]">
                         {result.full_name}
                       </div>
                     </div>
@@ -598,10 +588,10 @@ export function KelulusanPublicClient() {
                       <AlertCircle className="w-4 h-4 text-amber-700" />
                       Penjelasan Alasan Penundaan
                     </h3>
-                    <p className="text-xs text-amber-900/90 whitespace-pre-line">
+                    <p className="text-xs text-amber-900/90 whitespace-pre-line break-words">
                       {result.statusMessage}
                     </p>
-                    <div className="rounded-xl bg-white border border-amber-200 p-3.5 text-sm font-semibold text-slate-900 whitespace-pre-line">
+                    <div className="rounded-xl bg-white border border-amber-200 p-3.5 text-sm font-semibold text-slate-900 whitespace-pre-line break-words [overflow-wrap:anywhere]">
                       {result.pending_reason || 'Silakan menghubungi Tata Usaha / Wali Kelas.'}
                     </div>
                   </div>
@@ -609,22 +599,22 @@ export function KelulusanPublicClient() {
                   <>
                     {/* Nilai Rata-Rata & Predikat (LULUS & TIDAK_LULUS) */}
                     {(result.average_score !== null || result.predicate) && (
-                      <div className="grid grid-cols-2 gap-3">
-                        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 text-center">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 text-center min-w-0">
                           <div className="text-[11px] font-semibold text-slate-500 uppercase">
                             Nilai Rata-Rata Ujian
                           </div>
-                          <div className="text-2xl font-extrabold text-slate-900 mt-1">
+                          <div className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-1">
                             {result.average_score ?? '-'}
                           </div>
                         </div>
-                        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 text-center">
+                        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 text-center min-w-0">
                           <div className="text-[11px] font-semibold text-slate-500 uppercase">
                             Predikat
                           </div>
-                          <div className="text-2xl font-extrabold text-emerald-700 mt-1 flex items-center justify-center gap-1.5">
-                            <Award className="w-5 h-5" />
-                            {result.predicate || '-'}
+                          <div className="text-xl sm:text-2xl font-extrabold text-emerald-700 mt-1 flex items-center justify-center gap-1.5 break-words">
+                            <Award className="w-5 h-5 shrink-0" />
+                            <span className="min-w-0 break-words">{result.predicate || '-'}</span>
                           </div>
                         </div>
                       </div>
@@ -632,7 +622,7 @@ export function KelulusanPublicClient() {
 
                     {/* Ucapan / Pesan Status */}
                     <div
-                      className={`rounded-2xl p-4 text-sm whitespace-pre-line border ${
+                      className={`rounded-2xl p-4 text-sm whitespace-pre-line break-words border ${
                         result.status === 'LULUS'
                           ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
                           : 'bg-slate-50 border-slate-200 text-slate-800'
@@ -640,7 +630,7 @@ export function KelulusanPublicClient() {
                     >
                       {result.statusMessage}
                       {result.student_note && (
-                        <div className="mt-2 pt-2 border-t border-slate-200/70 text-xs text-slate-700">
+                        <div className="mt-2 pt-2 border-t border-slate-200/70 text-xs text-slate-700 break-words [overflow-wrap:anywhere]">
                           <strong>Catatan Khusus:</strong> {result.student_note}
                         </div>
                       )}
@@ -702,12 +692,6 @@ export function KelulusanPublicClient() {
                           </button>
                         </div>
                       </div>
-                    )}
-
-                    {shareFeedback && (
-                      <p className="text-xs font-semibold text-emerald-700 text-center">
-                        {shareFeedback}
-                      </p>
                     )}
                   </>
                 )}

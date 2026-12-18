@@ -31,6 +31,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { SignaturePad } from './signature-pad';
+import { useToast, type ToastType } from '@/components/providers/toast-provider';
 import {
   exportBukuTamuExcel,
   exportBukuTamuPdf,
@@ -61,11 +62,6 @@ interface PermissionsState {
   canTogglePublicFeedback: boolean;
   canDeletePermanent: boolean;
   isReadOnly: boolean;
-}
-
-interface ToastState {
-  type: 'success' | 'error';
-  message: string;
 }
 
 interface ConfirmDialogState {
@@ -126,12 +122,11 @@ function getStatusBadgeMeta(status: BukuTamuVisit['status']): { label: string; c
 }
 
 export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
+  const globalToast = useToast();
   const [activeTab, setActiveTab] = useState<'visits' | 'settings'>('visits');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const visitsAbortRef = useRef<AbortController | null>(null);
   const settingsAbortRef = useRef<AbortController | null>(null);
 
@@ -183,10 +178,8 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
   // Modals
   const [showManualModal, setShowManualModal] = useState(false);
   const [editingVisit, setEditingVisit] = useState<BukuTamuVisit | null>(null);
-  const [modalError, setModalError] = useState<string | null>(null);
   const [rejectingVisit, setRejectingVisit] = useState<BukuTamuVisit | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
-  const [rejectError, setRejectError] = useState<string | null>(null);
   const [signatureModalVisit, setSignatureModalVisit] = useState<BukuTamuVisit | null>(null);
   const [signatureLoadState, setSignatureLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
@@ -207,22 +200,17 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
   const [fSignature, setFSignature] = useState('');
   const [savingForm, setSavingForm] = useState(false);
 
-  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    setToast({ type, message });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 4000);
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: ToastType = 'success') => {
+      globalToast.showToast(type, message);
+    },
+    [globalToast]
+  );
 
   const closeManualModal = useCallback(() => {
     if (savingForm) return;
     setShowManualModal(false);
     setEditingVisit(null);
-    setModalError(null);
     setFSignature('');
   }, [savingForm]);
 
@@ -230,7 +218,6 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
     if (rejectingVisit && busyId === rejectingVisit.id) return;
     setRejectingVisit(null);
     setRejectionReason('');
-    setRejectError(null);
   }, [rejectingVisit, busyId]);
 
   const closeSignatureModal = useCallback(() => {
@@ -254,7 +241,8 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
         setRejectingVisit(null);
         setSignatureModalVisit(null);
         setConfirmDialog(null);
-        setError('Sesi login Anda telah berakhir. Silakan login kembali untuk melanjutkan.');
+        setError(null);
+        showToast('Sesi login Anda telah berakhir. Silakan login kembali untuk melanjutkan.', 'warning');
         return true;
       }
       if (status === 403) {
@@ -274,14 +262,11 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
     return () => window.clearTimeout(t);
   }, [searchQ]);
 
-  // Cleanup timer & abort controller saat unmount
+  // Cleanup abort controller saat unmount
   useEffect(() => {
     return () => {
       visitsAbortRef.current?.abort();
       settingsAbortRef.current?.abort();
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
     };
   }, []);
 
@@ -534,16 +519,15 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
   const handleSubmitReject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canOperateCurrent) {
-      setRejectError('Anda tidak memiliki izin menolak kunjungan.');
+      showToast('Anda tidak memiliki izin menolak kunjungan.', 'error');
       return;
     }
     if (!rejectingVisit || busyId) return;
     const trimmedReason = rejectionReason.trim();
     if (!trimmedReason) {
-      setRejectError('Alasan penolakan wajib diisi.');
+      showToast('Alasan penolakan wajib diisi.', 'error');
       return;
     }
-    setRejectError(null);
     setBusyId(rejectingVisit.id);
     try {
       const res = await fetch(`/api/layanan/buku-tamu/visits/${rejectingVisit.id}`, {
@@ -554,16 +538,15 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
       const data = await res.json().catch(() => ({}));
       if (handleAuthStatus(res.status, data.error)) return;
       if (!res.ok) {
-        setRejectError(data.error || 'Gagal menolak kunjungan.');
+        showToast(data.error || 'Gagal menolak kunjungan.', 'error');
       } else {
         setRejectingVisit(null);
         setRejectionReason('');
-        setRejectError(null);
         showToast('Kunjungan ditandai Ditolak.');
         void fetchVisits();
       }
     } catch {
-      setRejectError('Terjadi kesalahan jaringan saat menolak kunjungan.');
+      showToast('Terjadi kesalahan jaringan saat menolak kunjungan.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -637,7 +620,6 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
       return;
     }
     setEditingVisit(null);
-    setModalError(null);
     setFVisitType('INDIVIDU');
     setFGuestName('');
     setFInstitution('');
@@ -658,7 +640,6 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
       return;
     }
     setEditingVisit(visit);
-    setModalError(null);
     setFVisitType(visit.visit_type);
     setFGuestName(visit.guest_name);
     setFInstitution(visit.institution_name);
@@ -676,11 +657,11 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
     e.preventDefault();
     if (savingForm) return;
     if (!canOperateCurrent) {
-      setModalError('Anda tidak memiliki izin menyimpan data kunjungan.');
+      showToast('Anda tidak memiliki izin menyimpan data kunjungan.', 'error');
       return;
     }
     if (editingVisit && editingVisit.status === 'SELESAI' && !permissions.canOperateAll) {
-      setModalError('Kunjungan yang sudah selesai hanya dapat dikoreksi oleh Admin atau TU.');
+      showToast('Kunjungan yang sudah selesai hanya dapat dikoreksi oleh Admin atau TU.', 'error');
       return;
     }
 
@@ -689,28 +670,27 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
     const trimmedPurpose = fPurpose.trim();
 
     if (!trimmedName || !trimmedInst || !fCategoryId || !fUnitId || !trimmedPurpose) {
-      setModalError('Nama tamu, asal instansi, kategori, unit tujuan, dan keperluan wajib diisi.');
+      showToast('Nama tamu, asal instansi, kategori, unit tujuan, dan keperluan wajib diisi.', 'error');
       return;
     }
     if (fVisitType === 'ROMBONGAN') {
       if (fMembers.length < 1) {
-        setModalError('Kunjungan rombongan minimal memiliki 1 anggota selain ketua.');
+        showToast('Kunjungan rombongan minimal memiliki 1 anggota selain ketua.', 'error');
         return;
       }
       for (let i = 0; i < fMembers.length; i++) {
         const m = fMembers[i];
         if (!m.full_name.trim()) {
-          setModalError(`Nama lengkap anggota rombongan ke-${i + 1} wajib diisi.`);
+          showToast(`Nama lengkap anggota rombongan ke-${i + 1} wajib diisi.`, 'error');
           return;
         }
         if (!m.same_institution_as_leader && !(m.institution_name || '').trim()) {
-          setModalError(`Asal instansi anggota rombongan ke-${i + 1} wajib diisi.`);
+          showToast(`Asal instansi anggota rombongan ke-${i + 1} wajib diisi.`, 'error');
           return;
         }
       }
     }
 
-    setModalError(null);
     setSavingForm(true);
     try {
       const payload = {
@@ -740,11 +720,10 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
       const data = await res.json().catch(() => ({}));
       if (handleAuthStatus(res.status, data.error)) return;
       if (!res.ok) {
-        setModalError(data.error || 'Gagal menyimpan data kunjungan.');
+        showToast(data.error || 'Gagal menyimpan data kunjungan.', 'error');
       } else {
         setShowManualModal(false);
         setEditingVisit(null);
-        setModalError(null);
         setFSignature('');
         showToast(
           editingVisit
@@ -754,7 +733,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
         void fetchVisits();
       }
     } catch {
-      setModalError('Terjadi kesalahan jaringan saat menyimpan data kunjungan.');
+      showToast('Terjadi kesalahan jaringan saat menyimpan data kunjungan.', 'error');
     } finally {
       setSavingForm(false);
     }
@@ -767,7 +746,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
         ? visits.filter((v) => v.status === 'SEDANG_BERKUNJUNG' || v.status === 'SELESAI')
         : visits;
     if (targetVisits.length === 0) {
-      showToast('Tidak ada data kunjungan yang sesuai filter untuk diekspor.', 'error');
+      showToast('Tidak ada data kunjungan yang sesuai filter untuk diekspor.', 'warning');
       return;
     }
     setExportingPdf(true);
@@ -779,6 +758,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
             ? todayDateWib
             : 'Semua Periode';
       await exportBukuTamuPdf({ visits: targetVisits, institution: institutionInfo, periodLabel });
+      showToast('PDF Buku Tamu berhasil diekspor.');
     } catch {
       showToast('Gagal mengekspor PDF Buku Tamu.', 'error');
     } finally {
@@ -793,11 +773,12 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
         ? visits.filter((v) => v.status === 'SEDANG_BERKUNJUNG' || v.status === 'SELESAI')
         : visits;
     if (targetVisits.length === 0) {
-      showToast('Tidak ada data kunjungan yang sesuai filter untuk diekspor.', 'error');
+      showToast('Tidak ada data kunjungan yang sesuai filter untuk diekspor.', 'warning');
       return;
     }
     try {
       exportBukuTamuExcel(targetVisits);
+      showToast('Excel Buku Tamu berhasil diekspor.');
     } catch {
       showToast('Gagal mengekspor Excel Buku Tamu.', 'error');
     }
@@ -812,6 +793,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
         institution: institutionInfo,
         publicUrl: `${origin}/buku-tamu`,
       });
+      showToast('Poster QR PDF Buku Tamu berhasil dibuat.');
     } catch {
       showToast('Gagal membuat Poster QR PDF.', 'error');
     } finally {
@@ -1121,35 +1103,6 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
             <LogIn className="w-3.5 h-3.5" />
             Login Ulang
           </Link>
-        </div>
-      )}
-
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          className={`rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-3 ${
-            toast.type === 'error'
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            )}
-            <span className="break-words">{toast.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
       )}
 
@@ -1547,7 +1500,6 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
                                 onClick={() => {
                                   setRejectingVisit(v);
                                   setRejectionReason('');
-                                  setRejectError(null);
                                 }}
                                 disabled={busyId === v.id}
                                 className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 text-xs font-semibold"
@@ -1767,7 +1719,6 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
                                       onClick={() => {
                                         setRejectingVisit(v);
                                         setRejectionReason('');
-                                        setRejectError(null);
                                       }}
                                       disabled={busyId === v.id}
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 text-[11px] font-semibold transition"
@@ -2298,16 +2249,6 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
               onSubmit={handleSaveManualOrEdit}
               className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-4 text-xs"
             >
-              {modalError && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 flex items-start gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                  <span>{modalError}</span>
-                </div>
-              )}
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-slate-700">Jenis Kunjungan</label>
@@ -2567,7 +2508,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
         >
           <form
             onSubmit={handleSubmitReject}
-            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-xl"
+            className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-4 shadow-xl"
           >
             <div className="flex items-center justify-between gap-2">
               <h3
@@ -2586,14 +2527,6 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {rejectError && (
-              <div
-                role="alert"
-                className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
-              >
-                {rejectError}
-              </div>
-            )}
             <p className="text-xs text-slate-600">
               Tuliskan alasan penolakan untuk tamu <strong>{rejectingVisit.guest_name}</strong>:
             </p>
@@ -2644,7 +2577,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
           }}
           className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-xl">
+          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3
@@ -2689,7 +2622,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
                     alt={`Tanda tangan ${signatureModalVisit.guest_name}`}
                     onLoad={() => setSignatureLoadState('loaded')}
                     onError={() => setSignatureLoadState('error')}
-                    className={`max-h-56 w-auto object-contain bg-white rounded-xl border border-slate-200 ${
+                    className={`max-h-56 max-w-full w-auto object-contain bg-white rounded-xl border border-slate-200 ${
                       signatureLoadState === 'loaded' ? 'block' : 'hidden'
                     }`}
                   />
@@ -2711,7 +2644,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
           }}
           className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-xl">
+          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-4 shadow-xl">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
@@ -2728,7 +2661,7 @@ export function BukuTamuPortalClient({ mode }: BukuTamuPortalClientProps) {
                 </p>
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={closeConfirmDialog}

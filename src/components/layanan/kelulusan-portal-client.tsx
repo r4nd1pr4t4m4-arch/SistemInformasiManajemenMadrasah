@@ -32,6 +32,7 @@ import {
   exportKelulusanExcel,
   exportKelulusanPdf,
 } from '@/lib/layanan/kelulusan-export';
+import { useToast, type ToastType } from '@/components/providers/toast-provider';
 import { computeGraduationPredicate } from '@/lib/layanan/wib';
 import {
   DEFAULT_PREDICATE_RULES,
@@ -53,11 +54,6 @@ interface ClassroomOption {
   id: string;
   name: string;
   grade_level: number;
-}
-
-interface ToastState {
-  type: 'success' | 'error';
-  message: string;
 }
 
 interface ConfirmDialogState {
@@ -112,12 +108,11 @@ function getStatusBadgeClass(status: KelulusanStatus): string {
 }
 
 export function KelulusanPortalClient() {
+  const globalToast = useToast();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [studentsError, setStudentsError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const periodsAbortRef = useRef<AbortController | null>(null);
   const studentsAbortRef = useRef<AbortController | null>(null);
   const syncAbortRef = useRef<AbortController | null>(null);
@@ -141,7 +136,6 @@ export function KelulusanPortalClient() {
   // Period Modal
   const [showPeriodModal, setShowPeriodModal] = useState(false);
   const [editingPeriod, setEditingPeriod] = useState<KelulusanPeriod | null>(null);
-  const [periodModalError, setPeriodModalError] = useState<string | null>(null);
   const [pTitle, setPTitle] = useState('');
   const [pYear, setPYear] = useState('');
   const [pOpenAt, setPOpenAt] = useState('');
@@ -158,7 +152,6 @@ export function KelulusanPortalClient() {
   // Student Modal
   const [showStudentModal, setShowStudentModal] = useState(false);
   const [editingStudent, setEditingStudent] = useState<KelulusanStudent | null>(null);
-  const [studentModalError, setStudentModalError] = useState<string | null>(null);
   const [sNisn, setSNisn] = useState('');
   const [sNis, setSNis] = useState('');
   const [sExamNumber, setSExamNumber] = useState('');
@@ -174,7 +167,6 @@ export function KelulusanPortalClient() {
   // Sync Modal
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [loadingClassrooms, setLoadingClassrooms] = useState(false);
-  const [syncModalError, setSyncModalError] = useState<string | null>(null);
   const [classrooms, setClassrooms] = useState<ClassroomOption[]>([]);
   const [selectedClassroomIds, setSelectedClassroomIds] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
@@ -187,36 +179,29 @@ export function KelulusanPortalClient() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importing, setImporting] = useState(false);
 
-  const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    setToast({ type, message });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 4500);
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: ToastType = 'success') => {
+      globalToast.showToast(type, message);
+    },
+    [globalToast]
+  );
 
   const closePeriodModal = useCallback(() => {
     if (savingPeriod) return;
     setShowPeriodModal(false);
     setEditingPeriod(null);
-    setPeriodModalError(null);
   }, [savingPeriod]);
 
   const closeStudentModal = useCallback(() => {
     if (savingStudent) return;
     setShowStudentModal(false);
     setEditingStudent(null);
-    setStudentModalError(null);
   }, [savingStudent]);
 
   const closeSyncModal = useCallback(() => {
     if (syncing) return;
     syncAbortRef.current?.abort();
     setShowSyncModal(false);
-    setSyncModalError(null);
     setSelectedClassroomIds([]);
   }, [syncing]);
 
@@ -236,7 +221,9 @@ export function KelulusanPortalClient() {
         setShowStudentModal(false);
         setShowSyncModal(false);
         setConfirmDialog(null);
-        setError('Sesi login Anda telah berakhir. Silakan login kembali untuk melanjutkan.');
+        setError(null);
+        setStudentsError(null);
+        showToast('Sesi login Anda telah berakhir. Silakan login kembali untuk melanjutkan.', 'warning');
         return true;
       }
       if (status === 403) {
@@ -254,9 +241,6 @@ export function KelulusanPortalClient() {
       periodsAbortRef.current?.abort();
       studentsAbortRef.current?.abort();
       syncAbortRef.current?.abort();
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
     };
   }, []);
 
@@ -466,7 +450,6 @@ export function KelulusanPortalClient() {
       return;
     }
     setEditingPeriod(null);
-    setPeriodModalError(null);
     const nowYear = new Date().getFullYear();
     setPTitle(`Pengumuman Kelulusan Tahun Pelajaran ${nowYear - 1}/${nowYear}`);
     setPYear(`${nowYear - 1}/${nowYear}`);
@@ -498,7 +481,6 @@ export function KelulusanPortalClient() {
       return;
     }
     setEditingPeriod(p);
-    setPeriodModalError(null);
     setPTitle(p.title);
     setPYear(p.academic_year_label);
     setPOpenAt(toWibDatetimeLocalInput(p.open_at));
@@ -521,30 +503,29 @@ export function KelulusanPortalClient() {
     e.preventDefault();
     if (savingPeriod) return;
     if (!permissions.canManage) {
-      setPeriodModalError('Anda tidak memiliki izin menyimpan periode kelulusan.');
+      showToast('Anda tidak memiliki izin menyimpan periode kelulusan.', 'error');
       return;
     }
 
     const trimmedTitle = pTitle.trim();
     const trimmedYear = pYear.trim();
     if (!trimmedTitle || !trimmedYear || !pOpenAt) {
-      setPeriodModalError('Judul periode, Tahun Pelajaran, dan Waktu Buka wajib diisi.');
+      showToast('Judul periode, Tahun Pelajaran, dan Waktu Buka wajib diisi.', 'error');
       return;
     }
     const openIso = fromWibDatetimeLocalInput(pOpenAt);
     const closeIso = pCloseAt ? fromWibDatetimeLocalInput(pCloseAt) : null;
     if (closeIso && new Date(closeIso).getTime() <= new Date(openIso).getTime()) {
-      setPeriodModalError('Waktu Tutup harus lebih akhir daripada Waktu Buka.');
+      showToast('Waktu Tutup harus lebih akhir daripada Waktu Buka.', 'error');
       return;
     }
     for (const r of pRules) {
       if (r.label.trim() && r.max < r.min) {
-        setPeriodModalError(`Rentang nilai predikat "${r.label}" tidak valid (Max < Min).`);
+        showToast(`Rentang nilai predikat "${r.label}" tidak valid (Max < Min).`, 'error');
         return;
       }
     }
 
-    setPeriodModalError(null);
     setSavingPeriod(true);
     try {
       const payload = {
@@ -570,17 +551,16 @@ export function KelulusanPortalClient() {
       const data = await res.json().catch(() => ({}));
       if (handleAuthStatus(res.status, data.error)) return;
       if (!res.ok) {
-        setPeriodModalError(data.error || 'Gagal menyimpan periode.');
+        showToast(data.error || 'Gagal menyimpan periode.', 'error');
       } else {
         setShowPeriodModal(false);
         setEditingPeriod(null);
-        setPeriodModalError(null);
         showToast(editingPeriod ? 'Pengaturan periode diperbarui.' : 'Periode baru berhasil dibuat.');
         await fetchPeriods();
         if (data.period?.id) setSelectedPeriodId(data.period.id);
       }
     } catch {
-      setPeriodModalError('Terjadi kesalahan jaringan saat menyimpan periode.');
+      showToast('Terjadi kesalahan jaringan saat menyimpan periode.', 'error');
     } finally {
       setSavingPeriod(false);
     }
@@ -654,7 +634,6 @@ export function KelulusanPortalClient() {
     syncAbortRef.current = controller;
 
     setSelectedClassroomIds([]);
-    setSyncModalError(null);
     setClassrooms([]);
     setLoadingClassrooms(true);
     setShowSyncModal(true);
@@ -667,13 +646,13 @@ export function KelulusanPortalClient() {
       if (controller.signal.aborted) return;
       if (handleAuthStatus(res.status, data.error)) return;
       if (!res.ok) {
-        setSyncModalError(data.error || 'Gagal memuat daftar kelas dari DB utama.');
+        showToast(data.error || 'Gagal memuat daftar kelas dari DB utama.', 'error');
       } else {
         setClassrooms(data.classrooms || []);
       }
     } catch {
       if (!controller.signal.aborted) {
-        setSyncModalError('Terjadi kesalahan jaringan saat memuat daftar kelas.');
+        showToast('Terjadi kesalahan jaringan saat memuat daftar kelas.', 'error');
       }
     } finally {
       if (!controller.signal.aborted) {
@@ -686,7 +665,6 @@ export function KelulusanPortalClient() {
     if (!permissions.canManage || !selectedPeriodId || selectedClassroomIds.length === 0 || syncing) {
       return;
     }
-    setSyncModalError(null);
     setSyncing(true);
     try {
       const res = await fetch('/api/layanan/kelulusan/sync', {
@@ -700,7 +678,7 @@ export function KelulusanPortalClient() {
       const data = await res.json().catch(() => ({}));
       if (handleAuthStatus(res.status, data.error)) return;
       if (!res.ok) {
-        setSyncModalError(data.error || 'Gagal sinkronisasi data siswa.');
+        showToast(data.error || 'Gagal sinkronisasi data siswa.', 'error');
       } else {
         setShowSyncModal(false);
         setSelectedClassroomIds([]);
@@ -712,7 +690,7 @@ export function KelulusanPortalClient() {
         void fetchStudents(selectedPeriodId);
       }
     } catch {
-      setSyncModalError('Terjadi kesalahan jaringan saat sinkronisasi siswa.');
+      showToast('Terjadi kesalahan jaringan saat sinkronisasi siswa.', 'error');
     } finally {
       setSyncing(false);
     }
@@ -779,7 +757,6 @@ export function KelulusanPortalClient() {
       return;
     }
     setEditingStudent(null);
-    setStudentModalError(null);
     setSNisn('');
     setSNis('');
     setSExamNumber('');
@@ -799,7 +776,6 @@ export function KelulusanPortalClient() {
       return;
     }
     setEditingStudent(s);
-    setStudentModalError(null);
     setSNisn(s.nisn);
     setSNis(s.nis || '');
     setSExamNumber(s.exam_number || '');
@@ -819,32 +795,31 @@ export function KelulusanPortalClient() {
     e.preventDefault();
     if (savingStudent || !selectedPeriodId) return;
     if (!permissions.canManage) {
-      setStudentModalError('Anda tidak memiliki izin menyimpan data peserta.');
+      showToast('Anda tidak memiliki izin menyimpan data peserta.', 'error');
       return;
     }
 
     const cleanedNisn = sNisn.replace(/\s+/g, '').trim();
     if (!/^\d{6,15}$/.test(cleanedNisn)) {
-      setStudentModalError('Format NISN tidak valid (hanya angka, 6–15 digit).');
+      showToast('Format NISN tidak valid (hanya angka, 6–15 digit).', 'error');
       return;
     }
     if (!sFullName.trim() || !sClassName.trim()) {
-      setStudentModalError('Nama lengkap dan kelas peserta wajib diisi.');
+      showToast('Nama lengkap dan kelas peserta wajib diisi.', 'error');
       return;
     }
     if (sStatus === 'DITUNDA' && !sPendingReason.trim()) {
-      setStudentModalError('Penjelasan alasan penundaan wajib diisi untuk status DITUNDA.');
+      showToast('Penjelasan alasan penundaan wajib diisi untuk status DITUNDA.', 'error');
       return;
     }
     if (sAverageScore.trim() !== '') {
       const scoreNum = Number(sAverageScore);
       if (!Number.isFinite(scoreNum) || scoreNum < 0 || scoreNum > 100) {
-        setStudentModalError('Nilai rata-rata harus berada di antara 0 sampai 100.');
+        showToast('Nilai rata-rata harus berada di antara 0 sampai 100.', 'error');
         return;
       }
     }
 
-    setStudentModalError(null);
     setSavingStudent(true);
     try {
       const payload = {
@@ -869,16 +844,15 @@ export function KelulusanPortalClient() {
       const data = await res.json().catch(() => ({}));
       if (handleAuthStatus(res.status, data.error)) return;
       if (!res.ok) {
-        setStudentModalError(data.error || 'Gagal menyimpan data peserta.');
+        showToast(data.error || 'Gagal menyimpan data peserta.', 'error');
       } else {
         setShowStudentModal(false);
         setEditingStudent(null);
-        setStudentModalError(null);
         showToast(editingStudent ? 'Data peserta diperbarui.' : 'Peserta baru ditambahkan.');
         void fetchStudents(selectedPeriodId);
       }
     } catch {
-      setStudentModalError('Terjadi kesalahan jaringan saat menyimpan data peserta.');
+      showToast('Terjadi kesalahan jaringan saat menyimpan data peserta.', 'error');
     } finally {
       setSavingStudent(false);
     }
@@ -917,7 +891,7 @@ export function KelulusanPortalClient() {
   const handleExportPdf = () => {
     if (!selectedPeriod) return;
     if (filteredStudents.length === 0) {
-      showToast('Tidak ada data peserta sesuai filter untuk diekspor.', 'error');
+      showToast('Tidak ada data peserta sesuai filter untuk diekspor.', 'warning');
       return;
     }
     try {
@@ -927,6 +901,7 @@ export function KelulusanPortalClient() {
         academicYearLabel: selectedPeriod.academic_year_label,
         institutionName,
       });
+      showToast('PDF rekap kelulusan berhasil diekspor.');
     } catch {
       showToast('Gagal mengekspor PDF rekap kelulusan.', 'error');
     }
@@ -935,13 +910,23 @@ export function KelulusanPortalClient() {
   const handleExportExcel = () => {
     if (!selectedPeriod) return;
     if (filteredStudents.length === 0) {
-      showToast('Tidak ada data peserta sesuai filter untuk diekspor.', 'error');
+      showToast('Tidak ada data peserta sesuai filter untuk diekspor.', 'warning');
       return;
     }
     try {
       exportKelulusanExcel(filteredStudents, selectedPeriod.title);
+      showToast('Excel rekap kelulusan berhasil diekspor.');
     } catch {
       showToast('Gagal mengekspor Excel rekap kelulusan.', 'error');
+    }
+  };
+
+  const handleDownloadTemplate = () => {
+    try {
+      downloadKelulusanTemplateExcel();
+      showToast('Template Excel kelulusan berhasil diunduh.');
+    } catch {
+      showToast('Gagal mengunduh template Excel kelulusan.', 'error');
     }
   };
 
@@ -1018,35 +1003,6 @@ export function KelulusanPortalClient() {
             <LogIn className="w-3.5 h-3.5" />
             Login Ulang
           </Link>
-        </div>
-      )}
-
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          className={`rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-3 ${
-            toast.type === 'error'
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            )}
-            <span className="break-words">{toast.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Tutup notifikasi"
-            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
       )}
 
@@ -1241,7 +1197,7 @@ export function KelulusanPortalClient() {
                   />
                   <button
                     type="button"
-                    onClick={downloadKelulusanTemplateExcel}
+                    onClick={handleDownloadTemplate}
                     className="inline-flex items-center gap-1.5 min-h-[38px] bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3 py-2 rounded-xl transition"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -1684,16 +1640,6 @@ export function KelulusanPortalClient() {
               onSubmit={handleSavePeriod}
               className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-4 text-xs"
             >
-              {periodModalError && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 flex items-start gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                  <span>{periodModalError}</span>
-                </div>
-              )}
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
                   <label className="font-semibold text-slate-700">Judul Pengumuman *</label>
@@ -1938,15 +1884,6 @@ export function KelulusanPortalClient() {
             </div>
 
             <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-3">
-              {syncModalError && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
-                >
-                  {syncModalError}
-                </div>
-              )}
-
               <p className="text-xs text-slate-600">
                 Pilih kelas tingkat akhir yang akan ditarik ke periode ini. Data pas foto profil siswa
                 akan ikut disinkronkan secara otomatis tanpa menimpa nilai/status yang sudah Anda edit.
@@ -2061,16 +1998,6 @@ export function KelulusanPortalClient() {
               onSubmit={handleSaveStudent}
               className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-3 text-xs"
             >
-              {studentModalError && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 flex items-start gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                  <span>{studentModalError}</span>
-                </div>
-              )}
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-slate-700">NISN *</label>
@@ -2226,7 +2153,7 @@ export function KelulusanPortalClient() {
           }}
           className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-xl">
+          <div className="bg-white rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-4 shadow-xl">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
@@ -2243,7 +2170,7 @@ export function KelulusanPortalClient() {
                 </p>
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={closeConfirmDialog}

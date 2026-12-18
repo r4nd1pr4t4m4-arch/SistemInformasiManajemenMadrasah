@@ -20,6 +20,7 @@ import {
   Users,
 } from 'lucide-react';
 import { SignaturePad } from './signature-pad';
+import { useToast } from '@/components/providers/toast-provider';
 import {
   encodeCaptchaHeader,
   SmartCaptchaBadge,
@@ -133,6 +134,7 @@ function emptyMember(): BukuTamuVisitMember {
 }
 
 export function BukuTamuPublicClient() {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'form' | 'status'>('form');
   const [config, setConfig] = useState<PublicConfigResponse | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
@@ -151,7 +153,6 @@ export function BukuTamuPublicClient() {
   const [members, setMembers] = useState<BukuTamuVisitMember[]>([]);
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
   const [duplicateVisitCode, setDuplicateVisitCode] = useState<string | null>(null);
   const [submittedCode, setSubmittedCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -163,7 +164,6 @@ export function BukuTamuPublicClient() {
   const [savedLastCode, setSavedLastCode] = useState<string>('');
   const [statusCodeInput, setStatusCodeInput] = useState('');
   const [statusLoading, setStatusLoading] = useState(false);
-  const [statusError, setStatusError] = useState<string | null>(null);
   const [statusVisit, setStatusVisit] = useState<StatusVisitData | null>(null);
   const [checkingOut, setCheckingOut] = useState(false);
 
@@ -173,7 +173,6 @@ export function BukuTamuPublicClient() {
   const [showFeedbackConfirm, setShowFeedbackConfirm] = useState(false);
   const [feedbackAnonymous, setFeedbackAnonymous] = useState(false);
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
 
   const captcha = useSmartCaptcha(true, { action: 'buku_tamu' });
 
@@ -298,7 +297,6 @@ export function BukuTamuPublicClient() {
     setPurpose('');
     setMembers([]);
     setSignatureDataUrl('');
-    setSubmitError(null);
     setDuplicateVisitCode(null);
     setSubmittedCode(null);
     setCopiedCode(false);
@@ -307,7 +305,6 @@ export function BukuTamuPublicClient() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
-    setSubmitError(null);
     setDuplicateVisitCode(null);
 
     const trimmedName = guestName.trim();
@@ -317,44 +314,44 @@ export function BukuTamuPublicClient() {
     const trimmedPurpose = purpose.trim();
 
     if (trimmedName.length < 2) {
-      setSubmitError('Nama lengkap tamu minimal 2 karakter.');
+      toast.error('Nama lengkap tamu minimal 2 karakter.');
       return;
     }
     if (!trimmedInstitution) {
-      setSubmitError('Asal instansi / alamat wajib diisi.');
+      toast.error('Asal instansi / alamat wajib diisi.');
       return;
     }
     if (cleanedPhoneDigits.length < 8) {
-      setSubmitError('Nomor HP/WhatsApp tidak valid (minimal 8 digit).');
+      toast.error('Nomor HP/WhatsApp tidak valid (minimal 8 digit).');
       return;
     }
     if (!categoryId || !unitId) {
-      setSubmitError('Kategori tamu dan unit tujuan wajib dipilih.');
+      toast.error('Kategori tamu dan unit tujuan wajib dipilih.');
       return;
     }
     if (trimmedPurpose.length < 3) {
-      setSubmitError('Keperluan kunjungan minimal 3 karakter.');
+      toast.error('Keperluan kunjungan minimal 3 karakter.');
       return;
     }
     if (visitType === 'ROMBONGAN') {
       if (members.length < 1) {
-        setSubmitError('Kunjungan rombongan minimal menyertakan 1 anggota selain ketua.');
+        toast.error('Kunjungan rombongan minimal menyertakan 1 anggota selain ketua.');
         return;
       }
       for (let i = 0; i < members.length; i++) {
         const m = members[i];
         if (!m.full_name.trim()) {
-          setSubmitError(`Nama lengkap Anggota #${i + 1} wajib diisi.`);
+          toast.error(`Nama lengkap Anggota #${i + 1} wajib diisi.`);
           return;
         }
         if (!m.same_institution_as_leader && !(m.institution_name || '').trim()) {
-          setSubmitError(`Nama asal instansi Anggota #${i + 1} wajib diisi.`);
+          toast.error(`Nama asal instansi Anggota #${i + 1} wajib diisi.`);
           return;
         }
       }
     }
     if (!signatureDataUrl) {
-      setSubmitError('Tanda tangan digital wajib dibubuhkan sebelum mengirim.');
+      toast.error('Tanda tangan digital wajib dibubuhkan sebelum mengirim.');
       return;
     }
 
@@ -362,7 +359,7 @@ export function BukuTamuPublicClient() {
     try {
       const captchaPayload = await captcha.executeCaptcha();
       if (!captchaPayload) {
-        setSubmitError('Verifikasi keamanan (CAPTCHA) belum selesai. Silakan coba lagi.');
+        toast.error('Verifikasi keamanan (CAPTCHA) belum selesai. Silakan coba lagi.');
         return;
       }
 
@@ -388,10 +385,12 @@ export function BukuTamuPublicClient() {
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setSubmitError(data.error || 'Gagal mengirim buku tamu.');
         if (data.visitCode) {
           setStatusCodeInput(data.visitCode);
           setDuplicateVisitCode(data.visitCode);
+          toast.warning(data.error || 'Kunjungan serupa sudah terdaftar. Gunakan kode kunjungan Anda untuk cek status.');
+        } else {
+          toast.error(data.error || 'Gagal mengirim buku tamu.');
         }
         return;
       }
@@ -406,7 +405,7 @@ export function BukuTamuPublicClient() {
       }
       void loadConfig({ silent: true });
     } catch {
-      setSubmitError('Terjadi kesalahan jaringan. Silakan coba lagi.');
+      toast.error('Terjadi kesalahan jaringan. Silakan coba lagi.');
     } finally {
       setSubmitting(false);
     }
@@ -416,6 +415,7 @@ export function BukuTamuPublicClient() {
     try {
       await navigator.clipboard.writeText(code);
       setCopiedCode(true);
+      toast.success('Kode kunjungan berhasil disalin.');
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
       }
@@ -424,14 +424,14 @@ export function BukuTamuPublicClient() {
         copiedTimerRef.current = null;
       }, 2000);
     } catch {
-      // ignore
+      toast.error('Gagal menyalin kode kunjungan.');
     }
   };
 
-  const handleLookupStatus = async (overrideCode?: string, options?: { keepFeedbackSuccess?: boolean }) => {
+  const handleLookupStatus = async (overrideCode?: string) => {
     const code = (overrideCode ?? statusCodeInput).trim().toUpperCase();
     if (!code) {
-      setStatusError('Masukkan kode kunjungan Anda.');
+      toast.error('Masukkan kode kunjungan Anda.');
       return;
     }
 
@@ -441,10 +441,6 @@ export function BukuTamuPublicClient() {
 
     setStatusCodeInput(code);
     setStatusLoading(true);
-    setStatusError(null);
-    if (!options?.keepFeedbackSuccess) {
-      setFeedbackSuccess(null);
-    }
     setShowFeedbackConfirm(false);
 
     try {
@@ -455,7 +451,7 @@ export function BukuTamuPublicClient() {
       const data = await res.json().catch(() => ({}));
       if (controller.signal.aborted) return;
       if (!res.ok) {
-        setStatusError(data.error || 'Kode kunjungan tidak ditemukan.');
+        toast.error(data.error || 'Kode kunjungan tidak ditemukan.');
         setStatusVisit(null);
       } else {
         setStatusVisit(data.visit);
@@ -465,7 +461,7 @@ export function BukuTamuPublicClient() {
       }
     } catch {
       if (!controller.signal.aborted) {
-        setStatusError('Gagal memeriksa status kunjungan. Periksa koneksi internet Anda.');
+        toast.error('Gagal memeriksa status kunjungan. Periksa koneksi internet Anda.');
       }
     } finally {
       if (!controller.signal.aborted) {
@@ -477,7 +473,6 @@ export function BukuTamuPublicClient() {
   const handleSelfCheckout = async () => {
     if (!statusVisit || checkingOut) return;
     setCheckingOut(true);
-    setStatusError(null);
     try {
       const res = await fetch('/api/public/buku-tamu/checkout', {
         method: 'POST',
@@ -486,13 +481,14 @@ export function BukuTamuPublicClient() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setStatusError(data.error || 'Gagal melakukan check-out.');
+        toast.error(data.error || 'Gagal melakukan check-out.');
       } else {
+        toast.success('Check-out mandiri berhasil dicatat.');
         await handleLookupStatus(statusVisit.visit_code);
         void loadConfig({ silent: true });
       }
     } catch {
-      setStatusError('Terjadi kesalahan jaringan saat check-out.');
+      toast.error('Terjadi kesalahan jaringan saat check-out.');
     } finally {
       setCheckingOut(false);
     }
@@ -501,7 +497,6 @@ export function BukuTamuPublicClient() {
   const handleConfirmSubmitFeedback = async () => {
     if (!statusVisit || submittingFeedback) return;
     setSubmittingFeedback(true);
-    setStatusError(null);
     try {
       const res = await fetch('/api/public/buku-tamu/feedback', {
         method: 'POST',
@@ -515,17 +510,17 @@ export function BukuTamuPublicClient() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setStatusError(data.error || 'Gagal mengirim rating & kesan/pesan.');
+        toast.error(data.error || 'Gagal mengirim rating & kesan/pesan.');
       } else {
         setShowFeedbackConfirm(false);
         setFeedbackText('');
         setFeedbackAnonymous(false);
-        setFeedbackSuccess('Terima kasih! Rating dan kesan/pesan Anda berhasil tersimpan.');
-        await handleLookupStatus(statusVisit.visit_code, { keepFeedbackSuccess: true });
+        toast.success('Terima kasih! Rating dan kesan/pesan Anda berhasil tersimpan.');
+        await handleLookupStatus(statusVisit.visit_code);
         void loadConfig({ silent: true });
       }
     } catch {
-      setStatusError('Terjadi kesalahan jaringan saat mengirim ulasan.');
+      toast.error('Terjadi kesalahan jaringan saat mengirim ulasan.');
     } finally {
       setSubmittingFeedback(false);
     }
@@ -706,28 +701,29 @@ export function BukuTamuPublicClient() {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-5">
-              {submitError && (
+              {duplicateVisitCode && (
                 <div
-                  role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+                  role="status"
+                  className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
                 >
                   <div className="flex items-start gap-2 min-w-0">
-                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                    <span className="break-words">{submitError}</span>
+                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" />
+                    <span className="break-words">
+                      Kunjungan Anda sudah tercatat dengan kode{' '}
+                      <strong className="font-mono">{duplicateVisitCode}</strong>.
+                    </span>
                   </div>
-                  {duplicateVisitCode && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab('status');
-                        void handleLookupStatus(duplicateVisitCode);
-                      }}
-                      className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition"
-                    >
-                      <Search className="w-3.5 h-3.5" />
-                      Cek Status {duplicateVisitCode}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('status');
+                      void handleLookupStatus(duplicateVisitCode);
+                    }}
+                    className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    Cek Status {duplicateVisitCode}
+                  </button>
                 </div>
               )}
 
@@ -1103,18 +1099,7 @@ export function BukuTamuPublicClient() {
             )}
           </div>
 
-          {statusError && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-              {statusError}
-            </div>
-          )}
-          {feedbackSuccess && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-              {feedbackSuccess}
-            </div>
-          )}
-
-          {!statusVisit && !statusLoading && !statusError && (
+          {!statusVisit && !statusLoading && (
             <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center space-y-1.5">
               <Search className="w-6 h-6 text-slate-400 mx-auto" />
               <p className="text-xs font-semibold text-slate-700">
@@ -1156,33 +1141,37 @@ export function BukuTamuPublicClient() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm min-w-0">
+                <div className="min-w-0">
                   <div className="text-xs text-slate-500">Nama Tamu / Ketua</div>
-                  <div className="font-semibold text-slate-900">
+                  <div className="font-semibold text-slate-900 break-words [overflow-wrap:anywhere]">
                     {statusVisit.guest_name}
                     {statusVisit.total_guests > 1 && ` (${statusVisit.total_guests} orang)`}
                   </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs text-slate-500">Asal Instansi</div>
-                  <div className="font-semibold text-slate-900">{statusVisit.institution_name}</div>
+                  <div className="font-semibold text-slate-900 break-words [overflow-wrap:anywhere]">
+                    {statusVisit.institution_name}
+                  </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs text-slate-500">Pihak yang Ditemui</div>
-                  <div className="font-semibold text-slate-900">
+                  <div className="font-semibold text-slate-900 break-words [overflow-wrap:anywhere]">
                     {statusVisit.unit_name_snapshot}
                     {statusVisit.target_gtk_name_snapshot &&
                       ` — ${statusVisit.target_gtk_name_snapshot}`}
                   </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs text-slate-500">Keperluan</div>
-                  <div className="text-slate-800">{statusVisit.purpose}</div>
+                  <div className="text-slate-800 break-words [overflow-wrap:anywhere]">
+                    {statusVisit.purpose}
+                  </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs text-slate-500">Waktu Daftar / Verifikasi</div>
-                  <div className="text-xs text-slate-700">
+                  <div className="text-xs text-slate-700 break-words">
                     Daftar: {formatWibLocal(statusVisit.submitted_at)}
                     {statusVisit.verified_at && (
                       <div>
@@ -1194,7 +1183,7 @@ export function BukuTamuPublicClient() {
                     )}
                   </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs text-slate-500">Waktu Check-Out</div>
                   <div className="text-xs text-slate-700">
                     {formatWibLocal(statusVisit.checked_out_at)}
@@ -1203,7 +1192,7 @@ export function BukuTamuPublicClient() {
               </div>
 
               {statusVisit.status === 'DITOLAK' && statusVisit.rejection_reason && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs text-rose-800">
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs text-rose-800 break-words [overflow-wrap:anywhere]">
                   <strong>Catatan Petugas:</strong> {statusVisit.rejection_reason}
                 </div>
               )}
@@ -1236,7 +1225,7 @@ export function BukuTamuPublicClient() {
                   <h3 className="text-sm font-bold text-slate-900">
                     Beri Rating & Kesan/Pesan Layanan
                   </h3>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {[1, 2, 3, 4, 5].map((star) => (
                       <button
                         key={star}
@@ -1309,7 +1298,7 @@ export function BukuTamuPublicClient() {
                           </span>
                         </label>
                       </div>
-                      <div className="flex items-center gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
                         <button
                           type="button"
                           onClick={handleConfirmSubmitFeedback}
